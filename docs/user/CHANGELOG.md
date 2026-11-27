@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.10
+
+### Fixes
+
+- The installation command and the deployment example use the Menagerie 0.5.2 image, and the install guide says how to upgrade from 0.5.1.
+
 ## 0.2.9
 
 ### Features
