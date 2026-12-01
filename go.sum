@@ -597,10 +597,8 @@ github.com/vbatts/tar-split v0.12.3 h1:Cd46rkGXI3Td4yrVNwU8ripbxFaQbmesqhjBUUYAJ
 github.com/vbatts/tar-split v0.12.3/go.mod h1:sQOc6OlqGCr7HkGx/IDBeKiTIvqhmj8KffNhEXG4Nq0=
 github.com/vektah/gqlparser/v2 v2.5.36 h1:CN9mKVHgMkc+XftdOWIhb4HEL8wKSYkFAqhf8booa7s=
 github.com/vektah/gqlparser/v2 v2.5.36/go.mod h1:cAJ9qwVgPaUkWv6Gn8vn0mqOE0Ui5Pn56wNy5396XWo=
-github.com/wyrd-company/devcontainer-builder v0.3.0 h1:NQZ2wGB2Kk2S+i9BsZD1KxFQ9waEttbYT6HdQjHmCU8=
-github.com/wyrd-company/devcontainer-builder v0.3.0/go.mod h1:8Jtw6GHJrRxm+qe0TrI8PbhqaWLCSES89nS8dwamEw0=
-github.com/wyrd-company/wyrwood v0.7.0 h1:hK11A/kvg4KKhfuHhGRaeYsxllYJ4aMslFiAj0VVKQ0=
-github.com/wyrd-company/wyrwood v0.7.0/go.mod h1:FCwJyr0KceEPnB86KKBPKbMEIaEx1vZEYl5IsbwSff8=
+github.com/wyrd-company/devcontainer-builder v0.3.1 h1:r+dKrNcp0NN9kMncIFGiJMa6I9rcthuLdjPGvBdEo/8=
+github.com/wyrd-company/devcontainer-builder v0.3.1/go.mod h1:8Jtw6GHJrRxm+qe0TrI8PbhqaWLCSES89nS8dwamEw0=
 github.com/wyrd-company/wyrwood v0.7.1 h1:e2+6vixS//xYr3mFZVzja8/syvo4dGXfZ1TuJGEwvfA=
 github.com/wyrd-company/wyrwood v0.7.1/go.mod h1:GZw4suXllHh2YKsNCuVqerjZUjfFZm5tSkh8BmiWToo=
 github.com/xanzy/ssh-agent v0.3.3 h1:+/15pJfg/RsTxqYcX6fHqOXZwwMP+2VyYWJeWM2qQFM=
