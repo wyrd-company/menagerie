@@ -19,7 +19,7 @@ assets:
 products:
   menagerie:
     name: menagerie
-    version: 0.5.2
+    version: 0.5.3
     docs-version: 0.2.10
     tagline: Manage workspaces and fleets of development containers through a web UI.
     blurb: >-
