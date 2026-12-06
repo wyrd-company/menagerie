@@ -157,7 +157,18 @@ func startOpenBao(t *testing.T, dir string) (*openbao.Client, string) {
 			t.Fatal(err)
 		}
 	}
-	must(sys.EnableAuthWithOptions("approle", &openbao.EnableAuthOptions{Type: "approle"}))
+	// Exercise case-sensitive AppRole aliases in the Wyrwood acceptance flows.
+	// The Go client mount config does not yet expose case_sensitive_alias.
+	_, err = client.Logical().Write("sys/auth/approle", map[string]any{
+		"type":   "approle",
+		"config": map[string]any{"case_sensitive_alias": true},
+	})
+	must(err)
+	tune, err := client.Logical().Read("sys/auth/approle/tune")
+	must(err)
+	if tune == nil || tune.Data["case_sensitive_alias"] != true {
+		t.Fatal("OpenBao AppRole mount did not enable case-sensitive aliases")
+	}
 	must(sys.Mount("kv", &openbao.MountInput{Type: "kv", Options: map[string]string{"version": "2"}}))
 	must(sys.Mount("transit", &openbao.MountInput{Type: "transit"}))
 	must(sys.Mount("ssh", &openbao.MountInput{Type: "ssh"}))
