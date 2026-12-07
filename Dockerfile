@@ -21,7 +21,7 @@ RUN pnpm build && test -f dist/index.html
 # The workspace service, the start-up helper that prepares its folders, and
 # the workspace-commit client the workspace sockets give each devcontainer,
 # static binaries.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:f18c3d73a184fb0582828510722e723b63a93f7188d11dd223d9be6f6880e65d AS workspace-service
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS workspace-service
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
