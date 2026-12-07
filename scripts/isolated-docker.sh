@@ -94,7 +94,8 @@ case "$cmd" in
       exit 1
     }
     dind_exec info --format 'driver {{.Driver}} {{json .DriverStatus}} mirrors {{json .RegistryConfig.Mirrors}}'
-    docker run -d --name "$run-runner" "${labels[@]}" --network "container:$run-dind" \
+    # This runner starts sleep directly and has no s6 services to check.
+    docker run -d --name "$run-runner" "${labels[@]}" --network "container:$run-dind" --no-healthcheck \
       -v "$run-work:$work" --entrypoint sleep "$runner_image" infinity >/dev/null
     docker exec "$run-runner" mkdir -p "$work/tmp" "$work/bin"
     docker inspect "$run-dind" --format 'dind image {{.Config.Image}} {{.Image}}'

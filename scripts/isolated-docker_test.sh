@@ -4,6 +4,7 @@
 #    but without the run's label, survive down.
 # 2. A Task suite started while another run holds its state folder fails
 #    without touching that run.
+# The runner also needs to disable the image's s6 health check because it starts sleep.
 # This test owns, and removes, every object it creates.
 set -euo pipefail
 
@@ -49,6 +50,10 @@ cleanup_active() {
 trap 'cleanup_active; cleanup' EXIT
 "$script" up "$active" >/dev/null
 held=$(cat "$active/run")
+if [ "$(docker container inspect --format '{{json .Config.Healthcheck.Test}}' "$held-runner")" != '["NONE"]' ]; then
+  echo "FAIL the runner inherited the image's health check" >&2
+  exit 1
+fi
 if MENAGERIE_SCRATCH=$scratch task -d "$repo" test:docker >"$scratch/second.log" 2>&1; then
   echo "FAIL a second test:docker on a held state folder succeeded" >&2
   exit 1
