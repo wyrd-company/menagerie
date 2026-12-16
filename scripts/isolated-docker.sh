@@ -35,7 +35,7 @@
 set -euo pipefail
 
 dind_image=${DIND_IMAGE:-docker:29.9.3-dind@sha256:7bf70dcb85c822e3fa6f2d332143e474b99147b9d7b39102b0cfe8b04a7dd61b}
-runner_image=${RUNNER_IMAGE:-ghcr.io/wyrd-company/devcontainers/base:noble@sha256:ac9c0a16970f4dbb8246f4daa92227976f25ee5a2e757db54dcdfac38d6acc89}
+runner_image=${RUNNER_IMAGE:-ghcr.io/wyrd-company/devcontainers/base:noble@sha256:22ee0015ccaf326990ef0a9f2930eb8008cee370e5033b71bec3bb0203f08631}
 work=/menagerie-work
 # Test-only bound on the daemon's start; it listened in under 5 s on the
 # shared host and on CI.

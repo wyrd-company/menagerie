@@ -262,7 +262,7 @@ echo "check-credentials: the Xolotl key reads through vault.sock, and ssh-agent.
 `, provisionedKeyPolicy))
 	writeTo(t, dir, "template/.devcontainer/devcontainer.json", fmt.Sprintf(`{
   "name": "sample",
-  "image": "ghcr.io/wyrd-company/devcontainers/base:noble@sha256:ac9c0a16970f4dbb8246f4daa92227976f25ee5a2e757db54dcdfac38d6acc89",
+  "image": "ghcr.io/wyrd-company/devcontainers/base:noble@sha256:22ee0015ccaf326990ef0a9f2930eb8008cee370e5033b71bec3bb0203f08631",
   "features": {"ghcr.io/wyrd-company/devcontainers/t3code-server:latest": {}},
   "mounts": [{"source": "/run/wyrwood/containers/devcontainer-{{ workspace }}", "target": "/run/wyrwood", "type": "bind"}],
   "customizations": {
