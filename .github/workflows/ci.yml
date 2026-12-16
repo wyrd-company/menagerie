@@ -37,7 +37,7 @@ jobs:
           go-version-file: go.mod
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
           components: clippy, rustfmt
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -63,7 +63,7 @@ jobs:
           go-version-file: go.mod
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
           # The hook test formats Rust files with rustfmt.
           components: rustfmt
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -94,7 +94,7 @@ jobs:
           go-version-file: go.mod
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: web/package.json
@@ -118,7 +118,7 @@ jobs:
           fetch-tags: true
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
       - run: task tools:install:intentional
       - run: task release:rehearse
@@ -184,7 +184,7 @@ jobs:
           go-version-file: go.mod
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
       - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
       - run: task test:templateservice
       - run: task test:templateservice:docker
@@ -203,7 +203,7 @@ jobs:
           go-version-file: go.mod
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: web/package.json
