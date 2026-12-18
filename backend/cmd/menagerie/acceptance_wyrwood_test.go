@@ -41,7 +41,7 @@ import (
 
 const (
 	// registryImage is the private registry the devcontainer images come from.
-	registryImage = "registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+	registryImage = "registry:3.1.4@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
 	// privateBase is pushed to the private registry as the devcontainer image.
 	privateBase = "busybox:1.37"
 	// The binding's tokens live one minute, Wyrwood's shortest lifetime, so
