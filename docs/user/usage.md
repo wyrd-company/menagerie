@@ -648,6 +648,10 @@ Deleting workspace files can disrupt other containers that use them.
 
 A binding or key that Menagerie can't reach causes `provisioning-unavailable`.
 
+The job stops before changing anything. Check the [provisioning settings].
+
+[provisioning settings]: configuration.md#provisioning
+
 The console shows these phases:
 
 1. `read-definition` reads the workspace's recorded bindings and keys.
