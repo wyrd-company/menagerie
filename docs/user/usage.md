@@ -642,15 +642,15 @@ does. When `initializeCommand` fails, the job fails with
 
 **Delete** on a row asks you to type the workspace's name, and removes the
 workspace from the host. Ignored files, such as cloned repositories, are not in
-the backup and are lost. The console shows these phases:
+the backup and are lost.
 
-1. `read-definition`: what the workspace holds comes from Menagerie's data, never
-   from its definition, so a definition edited so that it no longer parses, or no
-   longer declares its binding and key, still has both removed. The job fails as
-   `delete-refused` while a running container outside the workspace mounts its
-   folder, and as `provisioning-unavailable` when the workspace holds a binding
-   or a key that [`provisioning`](configuration.md#provisioning) cannot reach.
-   Nothing changes.
+Deleting workspace files can disrupt other containers that use them.
+
+A binding or key that Menagerie can't reach causes `provisioning-unavailable`.
+
+The console shows these phases:
+
+1. `read-definition` reads the workspace's recorded bindings and keys.
 2. `stop`: the devcontainer, and for Compose every service of its project.
 3. `commit` and `backup`: tracked and new files, as a commit does. A folder with
    no applied record, such as one whose generation failed, has no backup. A

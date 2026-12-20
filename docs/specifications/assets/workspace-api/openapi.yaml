@@ -1310,7 +1310,6 @@ components:
             - fetch-failed
             - not-applicable
             - apply-failed
-            - delete-refused
             - delete-unfinished
         message:
           type: string

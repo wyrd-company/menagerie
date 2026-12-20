@@ -4,6 +4,7 @@
 package devcontainer_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	dockerclient "github.com/docker/docker/client"
 
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // A file only root can remove, a repository, and a link out of the folder: the
@@ -99,9 +102,6 @@ func TestRemoveContainersTakesEveryServiceAndKeepsNamedVolumes(t *testing.T) {
 			named = m.Name
 		}
 	}
-	if own, err := h.rt.MountingOutside(h.ctx, folder, &logProgress{t: t}); err != nil || len(own) != 0 {
-		t.Fatalf("own containers count as others: %v %v", own, err)
-	}
 	if err := h.rt.Stop(h.ctx, folder, &logProgress{t: t}); err != nil {
 		t.Fatal(err)
 	}
@@ -118,25 +118,44 @@ func TestRemoveContainersTakesEveryServiceAndKeepsNamedVolumes(t *testing.T) {
 	}
 }
 
-func TestMountingOutsideFindsAContainerOfAnotherWorkspace(t *testing.T) {
-	h := newHarness(t)
-	folder := h.workspace("mounted-space", map[string]string{
-		".devcontainer/devcontainer.json": `{"image": "` + baseImage + `"}`,
-	})
-	other := h.workspace("mounting-space", map[string]string{
-		".devcontainer/devcontainer.json": `{"image": "` + baseImage + `", "mounts": ["type=bind,source=` + folder + `,target=/elsewhere"]}`,
-	})
-	h.mustRun(h.rt.Start, folder)
-	if got, err := h.rt.MountingOutside(h.ctx, folder, &logProgress{t: t}); err != nil || len(got) != 0 {
-		t.Fatalf("own container: %v %v", got, err)
-	}
-	h.mustRun(h.rt.Start, other)
-	got, err := h.rt.MountingOutside(h.ctx, folder, &logProgress{t: t})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := h.status(other).ContainerID
-	if !slices.Equal(got, []string{id[:12]}) {
-		t.Errorf("mounting %v, want %s", got, id[:12])
+func TestDeleteWithAnExternalBindMount(t *testing.T) {
+	for _, name := range []string{"read-only-root", "writable-subfolder"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			folder := h.workspace("mounted-space", map[string]string{
+				"mounted/file": "contents\n",
+			})
+			source, options := "/", ",readonly"
+			if name == "writable-subfolder" {
+				source, options = filepath.Join(folder, "mounted"), ""
+			}
+			other := h.workspace("mounting-space", map[string]string{
+				".devcontainer/devcontainer.json": `{"image": "` + baseImage + `", "mounts": ["type=bind,source=` + source + `,target=/elsewhere` + options + `"]}`,
+			})
+			h.mustRun(h.rt.Start, other)
+			id := h.status(other).ContainerID
+			if got, err := h.rt.Mounting(h.ctx, folder); err != nil || !slices.Equal(got, []string{id[:12]}) {
+				t.Fatalf("mounting %v, want %s: %v", got, id[:12], err)
+			}
+
+			data, err := store.Open(filepath.Join(h.root, "menagerie.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer data.Close()
+			if err := data.Update(h.ctx, func(tx *store.Tx) error { return tx.AddWorkspace(filepath.Base(folder)) }); err != nil {
+				t.Fatal(err)
+			}
+			steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(h.rt), Data: data})
+			if err := steps.Delete(h.ctx, folder, &logProgress{t: t}, func(context.Context) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("folder stays: %v", err)
+			}
+			if !h.inspect(id).State.Running {
+				t.Errorf("container with the external mount stopped")
+			}
+		})
 	}
 }

@@ -55,7 +55,7 @@ func nothingRemoved(err error) bool {
 	if !errors.As(err, &failure) {
 		return false
 	}
-	return failure.Kind == provisioning.KindUnavailable || failure.Kind == provisioning.KindDeleteRefused || failure.Kind == KindBackupFailed
+	return failure.Kind == provisioning.KindUnavailable || failure.Kind == KindBackupFailed
 }
 
 // saveBeforeDelete commits and backs up what the backup can hold. A folder with

@@ -39,9 +39,6 @@ const (
 	KindInvalid     = "provisioning-invalid"
 	KindUnavailable = "provisioning-unavailable"
 	KindNotReady    = "provisioning-not-ready"
-	// KindDeleteRefused is a delete refused while a container can still write
-	// to the workspace folder.
-	KindDeleteRefused = "delete-refused"
 	// KindDeleteUnfinished is a job refused on a folder that a delete began to
 	// remove.
 	KindDeleteUnfinished = "delete-unfinished"
@@ -73,7 +70,6 @@ type Runtime interface {
 	ContainerHolder(ctx context.Context, name string) (folder string, found bool, err error)
 	BeginStart(folder string, p devcontainer.Progress) (BringUp, error)
 	BeginRebuild(folder string, p devcontainer.Progress) (BringUp, error)
-	MountingOutside(ctx context.Context, folder string, p devcontainer.Progress) ([]string, error)
 	RemoveContainers(ctx context.Context, folder string, p devcontainer.Progress) error
 	RemoveFolder(ctx context.Context, folder string, p devcontainer.Progress, emptied func() error) error
 }

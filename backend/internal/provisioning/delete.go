@@ -19,9 +19,8 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
-// Delete removes a workspace from the host. It refuses while another running
-// container mounts the folder, reads what the workspace holds from Menagerie's
-// data, never from its definition, stops the devcontainer and runs save, which
+// Delete removes a workspace from the host. It reads what the workspace holds
+// from Menagerie's data, stops the devcontainer and runs save, which
 // commits and backs the workspace up. A failure there removes nothing. It then
 // unbinds, removes the containers, revokes the keys, and removes the socket
 // folder and the workspace folder, and last the workspace's data. Each step
@@ -30,13 +29,6 @@ import (
 // steps without the stop, the backup and the folder's removal.
 func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
 	p.Phase("read-definition")
-	others, err := s.opts.Runtime.MountingOutside(ctx, folder, p)
-	if err != nil {
-		return fmt.Errorf("listing the running containers failed: %w; nothing was removed", err)
-	}
-	if err := refuseMounted(others, p); err != nil {
-		return err
-	}
 	workspace := filepath.Base(folder)
 	held, err := s.opts.Data.Held(ctx, workspace)
 	if err != nil {
@@ -110,20 +102,9 @@ func (s *Steps) reaches(held store.Held) error {
 }
 
 // saveBeforeRemoval stops the devcontainer and runs save, unless an earlier
-// delete already backed the folder up and began to remove it. A container that
-// still mounts the folder after the stop refuses the delete.
+// delete already backed the folder up and began to remove it.
 func (s *Steps) saveBeforeRemoval(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
 	if err := s.opts.Runtime.Stop(ctx, folder, p); err != nil {
-		return err
-	}
-	// A container that started since the first check, or that the stop left,
-	// could still write to the folder.
-	still, err := s.opts.Runtime.Mounting(ctx, folder)
-	if err != nil {
-		return fmt.Errorf("listing the running containers failed: %w; nothing was removed", err)
-	}
-	if err := refuseMounted(still, p); err != nil {
-		fmt.Fprintln(p.Log(""), stoppedNotice)
 		return err
 	}
 	began, err := s.opts.Data.Removing(ctx, filepath.Base(folder))
@@ -186,15 +167,3 @@ func (s *Steps) refuseRemoving(ctx context.Context, folder string) error {
 // stoppedNotice is the console line of a delete that stopped the devcontainer
 // and removed nothing.
 const stoppedNotice = "nothing was removed, and the devcontainer is stopped; start it to go on working, or delete it again"
-
-// refuseMounted fails a delete while a running container mounts the folder, and
-// the console names each by its short id.
-func refuseMounted(ids []string, p devcontainer.Progress) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	for _, id := range ids {
-		fmt.Fprintf(p.Log(""), "running container %s mounts the workspace folder\n", id)
-	}
-	return &jobs.Failure{Kind: KindDeleteRefused, Err: errors.New("a running container other than the workspace's own mounts the workspace folder; nothing was removed")}
-}

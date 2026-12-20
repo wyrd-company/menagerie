@@ -873,32 +873,6 @@ func (r *Runtime) Mounting(ctx context.Context, folder string) ([]string, error)
 	return mounting(list, folder, r.opts.Own), nil
 }
 
-// MountingOutside is Mounting without the workspace's own containers: those
-// labelled for its folder and those of its Compose project.
-func (r *Runtime) MountingOutside(ctx context.Context, folder string, p Progress) ([]string, error) {
-	list, err := r.client.ContainerList(ctx, container.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	var name string
-	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
-	switch {
-	case errors.Is(err, dockercompose.ErrProjectNotFound):
-	case err != nil:
-		return nil, err
-	default:
-		name = project.Name
-	}
-	others := make([]container.Summary, 0, len(list))
-	for _, c := range list {
-		if c.Labels[labelLocalFolder] == folder || (name != "" && c.Labels[dockercompose.LabelProject] == name) {
-			continue
-		}
-		others = append(others, c)
-	}
-	return mounting(others, folder, r.opts.Own), nil
-}
-
 // mounting returns the short ids of the containers in list, other than
 // own, with a bind mount whose source is folder, is inside it, or
 // contains it.
