@@ -297,21 +297,22 @@ for name in $wrappers; do
   expect "$name passes its owner token to up and to the deferred down" 0 '^true$' owner_wired "$name"
 done
 
-# The pre-commit hook formats and lints only the staged files. An unrelated
-# unstaged edit keeps its bytes, and a partially staged file keeps its
-# unstaged hunk unformatted.
+# The pre-commit hook handles a staged filename with spaces and quotes.
+# An unrelated unstaged edit keeps its bytes, and a partially staged file
+# keeps its unstaged hunk unformatted.
 hook_case() { # hook_case <dir>: prints the outcome lines the expectations read
   local d=$1
+  local staged_file="backend/internal/jobs/sample 'single' and \"double\".go"
   cp "$repo/.config/lefthook.yml" "$d/.config/lefthook.yml"
   cp "$repo/taskfile.yml" "$d/taskfile.yml"
   git -C "$d" add .config/lefthook.yml taskfile.yml
   git_test -C "$d" commit -q --allow-empty -m "test: hooks under test"
   printf 'func   unrelated() {}\n' >>"$d/backend/internal/jobs/run.go"
   cp "$d/backend/internal/jobs/run.go" "$scratch/unrelated.before"
-  printf 'package jobs\n\nfunc sampleStaged() {  }\n' >"$d/backend/internal/jobs/sample_hook.go"
+  printf 'package jobs\n\nfunc sampleStaged() {  }\n' >"$d/$staged_file"
   printf '\nA staged sentence.\n' >>"$d/README.md"
-  git -C "$d" add backend/internal/jobs/sample_hook.go README.md
-  printf '\nfunc   sampleUnstaged() {}\n' >>"$d/backend/internal/jobs/sample_hook.go"
+  git -C "$d" add -- "$staged_file" README.md
+  printf '\nfunc   sampleUnstaged() {}\n' >>"$d/$staged_file"
   # Rust: a parent module partially staged, one of its child modules with
   # only an unstaged edit, and another child module staged.
   printf '\nfn   sample_staged() {}\n' >>"$d/template-service/src/lib.rs"
@@ -334,9 +335,9 @@ hook_case() { # hook_case <dir>: prints the outcome lines the expectations read
   git -C "$d" show :template-service/src/lib.rs | grep -q sample_unstaged && echo "rust-unstaged-hunk-staged=yes" || echo "rust-unstaged-hunk-staged=no"
   cmp -s "$scratch/unrelated.before" "$d/backend/internal/jobs/run.go" && echo "unrelated=unchanged" || echo "unrelated=changed"
   git -C "$d" diff --cached --quiet -- backend/internal/jobs/run.go && echo "unrelated-index=unchanged" || echo "unrelated-index=changed"
-  git -C "$d" show :backend/internal/jobs/sample_hook.go | grep -qx 'func sampleStaged() {}' && echo "staged=formatted" || echo "staged=unformatted"
-  grep -qx 'func   sampleUnstaged() {}' "$d/backend/internal/jobs/sample_hook.go" && echo "unstaged-hunk=kept" || echo "unstaged-hunk=lost"
-  git -C "$d" show :backend/internal/jobs/sample_hook.go | grep -q sampleUnstaged && echo "unstaged-hunk-staged=yes" || echo "unstaged-hunk-staged=no"
+  git -C "$d" show ":$staged_file" | grep -qx 'func sampleStaged() {}' && echo "staged=formatted" || echo "staged=unformatted"
+  grep -qx 'func   sampleUnstaged() {}' "$d/$staged_file" && echo "unstaged-hunk=kept" || echo "unstaged-hunk=lost"
+  git -C "$d" show ":$staged_file" | grep -q sampleUnstaged && echo "unstaged-hunk-staged=yes" || echo "unstaged-hunk-staged=no"
 }
 h=$scratch/hooks
 clone_at_head "$h"
@@ -344,7 +345,7 @@ hook_out=$(hook_case "$h")
 expect "the pre-commit hook passes on staged files" 0 '^hook=passed$' echo "$hook_out"
 expect "the hook leaves an unrelated unstaged file's bytes" 0 '^unrelated=unchanged$' echo "$hook_out"
 expect "the hook leaves an unrelated file unstaged" 0 '^unrelated-index=unchanged$' echo "$hook_out"
-expect "the hook formats the staged hunk" 0 '^staged=formatted$' echo "$hook_out"
+expect "the hook formats and stages a file with spaces and quotes" 0 '^staged=formatted$' echo "$hook_out"
 expect "the hook keeps the unstaged hunk as it was" 0 '^unstaged-hunk=kept$' echo "$hook_out"
 expect "the hook does not stage the unstaged hunk" 0 '^unstaged-hunk-staged=no$' echo "$hook_out"
 expect "the hook leaves an unstaged Rust child module's bytes" 0 '^rust-child=unchanged$' echo "$hook_out"
@@ -356,6 +357,18 @@ expect "the hook does not stage the Rust parent's unstaged hunk" 0 '^rust-unstag
 printf 'fn   sample_lint() {}\n' >>"$h/template-service/src/numbers.rs"
 expect "lint:staged refuses an unformatted Rust file" 1 'not rustfmt-formatted: template-service/src/numbers.rs' "$h/scripts/staged.sh" lint template-service/src/numbers.rs
 expect "lint:staged passes a formatted Rust file" 0 '^$' "$h/scripts/staged.sh" lint template-service/src/create.rs
+
+# Lefthook passes the commit-message file to Task as one argument.
+commit_msg_hook() (
+  cd "$h" || exit 1
+  local message_file=".git/message 'single' and \"double\""
+  printf '%s\n' "$1" >"$message_file" &&
+    lefthook run commit-msg --no-auto-install -- "$message_file"
+)
+expect "commit-msg accepts a valid subject from a path with spaces and quotes" 0 'conventional-commit' \
+  commit_msg_hook "test: a valid subject"
+expect "commit-msg reports the invalid subject read from that path" 1 'not a conventional commit subject: Invalid subject$' \
+  commit_msg_hook "Invalid subject"
 
 # check-workflows.mjs refuses a job that runs a task before its checkout,
 # and a job that lacks a tool its task needs.
