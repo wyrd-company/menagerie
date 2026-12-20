@@ -104,5 +104,6 @@ Toha build from the generic `sample-kit` template; `PRODUCER` names the build.
 
 ## Dependency notes
 
-TypeScript stays on 6.0.3 because `typescript-eslint` 8.72.2 declares the peer
-range `>=4.8.4 <6.1.0`. Move to TypeScript 7 when `typescript-eslint` supports it.
+The `typescript-eslint` 8.76.0 peer range for TypeScript is `>=4.8.4 <6.1.0`.
+
+Keep TypeScript at 6.0.3 until `typescript-eslint` supports TypeScript 7.
