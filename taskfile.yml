@@ -51,7 +51,7 @@ vars:
   WYRWOOD_VERSION: 0.7.1
   # The Xolotl release the demo's provisioning uses.
   # renovate: datasource=docker depName=ghcr.io/wyrd-company/xolotl
-  XOLOTL_VERSION: 0.6.1
+  XOLOTL_VERSION: 0.8.0
   # The YAML this repository's tooling owns; package documents have their
   # own owners and checks.
   REPOSITORY_YAML: >-
