@@ -355,7 +355,7 @@ tasks:
     desc: Install lefthook, which the Git hooks and the hook test use
     cmds:
       # renovate: datasource=go depName=github.com/evilmartians/lefthook/v2
-      - go install github.com/evilmartians/lefthook/v2@v2.2.2
+      - go install github.com/evilmartians/lefthook/v2@v2.3.3
       - '[ -z "${GITHUB_PATH:-}" ] || go env GOPATH | sed "s|$|/bin|" >> "$GITHUB_PATH"'
 
   tools:install:intentional:
