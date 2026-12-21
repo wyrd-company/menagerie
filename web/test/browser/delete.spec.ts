@@ -27,6 +27,7 @@ test("deletes a workspace only after its name is typed", async ({ page }) => {
   const form = await openDelete(page, "sample-alpha");
   await expect(form).toContainText("Ignored files");
   await expect(form).toContainText("are not backed up");
+  await expect(form).toContainText("Other containers that use files in this folder");
   const confirm = form.getByRole("button", { name: "Delete workspace" });
 
   await expect(confirm).toBeDisabled();

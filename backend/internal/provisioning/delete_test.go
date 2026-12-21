@@ -126,26 +126,6 @@ func TestAFailedSaveRemovesNothing(t *testing.T) {
 	}
 }
 
-func TestDeleteRefusesAContainerOutsideTheWorkspace(t *testing.T) {
-	h := newHost(t)
-	h.mountingOutside = []string{"abc123"}
-	wantKind(t, h.deleteSample(h.steps()), KindDeleteRefused)
-	h.wantCalls(t)
-	if !strings.Contains(h.logged.String(), "abc123") {
-		t.Errorf("console %q", h.logged.String())
-	}
-}
-
-func TestDeleteRefusesAContainerThatStillMountsAfterTheStop(t *testing.T) {
-	h := newHost(t)
-	h.mounting = []string{"abc123"}
-	wantKind(t, h.deleteSample(h.steps()), KindDeleteRefused)
-	h.wantCalls(t, "stop")
-	if !strings.Contains(h.logged.String(), "devcontainer is stopped") {
-		t.Errorf("console %q", h.logged.String())
-	}
-}
-
 // A workspace that holds no name and no key calls neither service, whatever
 // its definition declares.
 func TestDeleteOfAWorkspaceThatHoldsNothingCallsNeitherService(t *testing.T) {

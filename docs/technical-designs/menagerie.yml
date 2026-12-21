@@ -10,6 +10,7 @@ relationships:
     - issue-a-key-to-every-provisioned-workspace
     - choose-a-backup-repository-per-workspace
     - choose-a-credential-per-backup-repository
+    - let-managers-delete-mounted-workspaces
   mitigates:
     - menagerie-data-loss
 objective: >-
@@ -972,9 +973,8 @@ proposed-design:
     name and the access group, and the grant still bounds what the operator
     key can bind.
   delete-flow: >-
-    Delete removes a workspace from the host. It refuses while another
-    running container mounts the folder, a path inside it, or a folder that
-    contains it. `read-definition` reads what the workspace holds from
+    Delete removes a workspace from the host. It proceeds regardless of bind mounts in other containers. The web interface describes the effect on other containers that use the workspace's files and asks the manager to type the workspace name before submitting the request.
+    `read-definition` reads what the workspace holds from
     Menagerie's data, never from its definition, and fails as
     `provisioning-unavailable`, with nothing changed, when it holds a name
     or a key and the configuration lacks the section that reaches it. `stop` stops the

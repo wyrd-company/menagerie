@@ -425,7 +425,8 @@ export function WorkspaceList({ jobId }: { jobId: string | null }) {
                           Delete removes the container and the folder of{" "}
                           <span className="mono">{ws.name}</span>. Tracked and new files are backed
                           up first. Ignored files, such as cloned repositories, are not backed up
-                          and are lost.
+                          and are lost. Other containers that use files in this folder may stop
+                          working after deletion.
                         </p>
                       )}
                       <input

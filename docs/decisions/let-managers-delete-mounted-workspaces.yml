@@ -1,0 +1,22 @@
+$schema: https://refinery.systems/ontology/decision-record
+status: accepted
+relationships:
+  contextualizes:
+    - menagerie
+    - workspace-api
+description: >-
+  A running container can bind-mount the host root, the workspace or a path inside it. Deleting the workspace removes files the container can see through those mounts.
+considered-options:
+  "1": >-
+    Let the manager confirm removal after a warning in the web interface. Treat an API delete request as confirmation.
+  "2": >-
+    Refuse deletion while a running container has an overlapping bind mount.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    A host service such as the OpenTelemetry collector can see every workspace through a root bind mount. The workspace manager decides whether to remove the files even when another container depends on them.
+expected-outcomes:
+  positive:
+    - A workspace manager can delete a workspace while the collector and other containers keep running.
+  negative:
+    - A separate container that depends on the deleted files can stop working.
