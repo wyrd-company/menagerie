@@ -51,8 +51,7 @@
         "github.com/coreos/go-oidc/v3",
         "golang.org/x/oauth2"
       ],
-      "groupName": "OIDC client",
-      "prBodyNotes": ["Run `task test:pocketid` before merging."]
+      "groupName": "OIDC client"
     },
     {
       "description": "Only the regex manager moves Menagerie's own image pin, so the deployment example is not updated twice",
