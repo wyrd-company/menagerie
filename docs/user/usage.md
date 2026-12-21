@@ -644,7 +644,8 @@ does. When `initializeCommand` fails, the job fails with
 workspace from the host. Ignored files, such as cloned repositories, are not in
 the backup and are lost.
 
-Deleting workspace files can disrupt other containers that use them.
+<!-- markdownlint-disable-next-line MD013 -->
+Deleting workspace files can disrupt other containers that use them through bind mounts, including mounts of a parent folder or a folder inside the workspace. The web interface warns you before you confirm. When you submit a delete job through the API, Menagerie treats the request as confirmation.
 
 A binding or key that Menagerie can't reach causes `provisioning-unavailable`.
 

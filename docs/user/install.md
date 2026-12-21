@@ -411,6 +411,16 @@ needs the backup. A start that finds no data takes back what the workspaces,
 their definitions, their containers and Wyrwood still hold, as the first start
 after an upgrade does.
 
+### Workspace deletion in 0.5.4
+
+<!-- markdownlint-disable MD013 -->
+
+When upgrading from 0.5.3 or earlier, review any automation that submits workspace delete jobs. Starting in 0.5.4, another container's bind mount no longer blocks deletion, even if it covers the workspace through a parent folder such as the host root. Docker can leave that container running while files it relies on disappear.
+
+Before upgrading, update any caller that relied on the old refusal. Have it check for containers that depend on the workspace files and skip the delete until those dependencies are moved or removed. Menagerie treats `POST /api/jobs` with `"operation": "delete"` as confirmation. For manual deletes, review the warning before confirming in the [web interface](usage.md#delete-a-workspace).
+
+<!-- markdownlint-enable MD013 -->
+
 ### Upgrading from 0.5.1
 
 Release 0.5.2 lets each [backup repository](usage.md#backup-repositories) and
