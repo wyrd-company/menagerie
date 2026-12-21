@@ -1,0 +1,44 @@
+name: Publish the Menagerie release and docs
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Menagerie code release tag
+        type: string
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID:
+        required: true
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  release:
+    name: Publish the GitHub Release
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-tags: true
+      - env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.ref }}
+        run: scripts/github-release.sh
+
+  docs:
+    name: Publish the release docs
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      ref: ${{ inputs.ref }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}

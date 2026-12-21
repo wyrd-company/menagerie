@@ -1,0 +1,42 @@
+name: Smoke test the Menagerie candidate image
+description: Check the candidate image version and run its binary help commands.
+inputs:
+  image:
+    description: Registry image name
+    required: true
+  digest:
+    description: Expected candidate image digest
+    required: true
+  image-ref:
+    description: Candidate image reference pinned by digest
+    required: true
+  version:
+    description: Expected Menagerie version in the image label
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check the candidate
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        DIGEST: ${{ inputs.digest }}
+        IMAGE_REF: ${{ inputs.image-ref }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        test "$IMAGE_REF" = "$IMAGE@$DIGEST"
+        docker pull "$IMAGE_REF"
+        actual_version=$(docker image inspect \
+          --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE_REF")
+        if [[ "$actual_version" != "$VERSION" ]]; then
+          echo "::error::Expected image version $VERSION, found $actual_version"
+          exit 1
+        fi
+        docker run --rm --network none --entrypoint /bin/sh "$IMAGE_REF" -ec '
+          test -x /init
+          test -x /command/s6-svstat
+          test -x /usr/local/bin/menagerie-template-service
+          test -x /usr/local/bin/workspace-commit
+          /usr/local/bin/menagerie -help
+          /usr/local/bin/menagerie-folders -help
+        '
