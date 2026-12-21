@@ -39,6 +39,12 @@
   ],
   "packageRules": [
     {
+      "description": "Keep gix on the 0.90 series until Toha can move with it so the template service resolves one gix version",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["gix"],
+      "allowedVersions": "~0.90.0"
+    },
+    {
       "description": "Pocket ID upgrades can change the API the sign-in gate drives: run task test:pocketid and task test:image",
       "matchPackageNames": ["ghcr.io/pocket-id/pocket-id"],
       "prBodyNotes": [
