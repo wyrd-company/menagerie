@@ -39,6 +39,12 @@
   ],
   "packageRules": [
     {
+      "description": "Keep TypeScript on the 6.0 series until typescript-eslint supports a newer compiler",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "~6.0.0"
+    },
+    {
       "description": "Keep gix on the 0.90 series until Toha can move with it so the template service resolves one gix version",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["gix"],
