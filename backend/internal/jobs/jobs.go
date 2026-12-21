@@ -187,6 +187,7 @@ func (m *Manager) Start(workspace, operation string, runner Runner) (*Job, error
 		state:     Running,
 		created:   m.now(),
 		changed:   make(chan struct{}),
+		done:      make(chan struct{}),
 		cancel:    cancel,
 		jobLimit:  m.opts.Limits.forOperation(operation),
 	}
@@ -282,6 +283,7 @@ type Job struct {
 	apply    json.RawMessage
 	events   []Event
 	changed  chan struct{}
+	done     chan struct{}
 
 	cancel   context.CancelCauseFunc
 	jobLimit time.Duration
@@ -296,6 +298,9 @@ type Job struct {
 
 // ID returns the job's identifier.
 func (j *Job) ID() string { return j.id }
+
+// Done is closed after the runner has returned and the workspace slot is released.
+func (j *Job) Done() <-chan struct{} { return j.done }
 
 // Snapshot returns the job's current public view.
 func (j *Job) Snapshot() Snapshot {
@@ -433,6 +438,7 @@ func (j *Job) finish(runErr error) {
 	}
 	j.state, j.err, j.finished = state, jobErr, &now
 	j.appendLocked(EventResult, raw)
+	close(j.done)
 	if state == Failed && m.opts.Alerts != nil {
 		m.opts.Alerts.JobFailed(j.snapshotLocked())
 	}

@@ -13,14 +13,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
 
-// Interviews takes the answers of interview jobs.
+// Interviews takes answers and cancellation requests for interview jobs.
 type Interviews interface {
 	// Answer submits one batch to the job's interview and returns the next
 	// interview reply's exact text. A job that is not waiting for answers
 	// returns a *RequestError with job-not-waiting.
 	Answer(ctx context.Context, jobID string, session, submission json.RawMessage) (json.RawMessage, error)
+	// Cancel admits a cancellation in place of an answer.
+	Cancel(jobID string) bool
 }
 
 // ErrNotWaiting is the job-not-waiting refusal.
@@ -80,4 +84,26 @@ func (s *Server) answerJob(w http.ResponseWriter, r *http.Request) {
 func isObject(raw json.RawMessage) bool {
 	trimmed := bytes.TrimLeft(raw, " \t\r\n")
 	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.opts.Jobs.Get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: "no job with this id in this process"})
+		return
+	}
+	if job.Snapshot().Operation != OperationCreate || s.opts.Interviews == nil || !s.opts.Interviews.Cancel(job.ID()) {
+		writeError(w, http.StatusConflict, apiError{Kind: ErrNotWaiting.Kind, Message: "only a create waiting for answers can be cancelled"})
+		return
+	}
+	select {
+	case <-r.Context().Done():
+		return
+	case <-job.Done():
+	}
+	if job.Snapshot().State != jobs.Ended {
+		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: "could not cancel the create; see the job log"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

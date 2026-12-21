@@ -110,6 +110,7 @@ func (s *Server) routes() []struct {
 		{Route{http.MethodGet, "/api/jobs/{id}"}, s.getJob},
 		{Route{http.MethodGet, "/api/jobs/{id}/events"}, s.jobEvents},
 		{Route{http.MethodPost, "/api/jobs/{id}/answers"}, s.answerJob},
+		{Route{http.MethodPost, "/api/jobs/{id}/cancel"}, s.cancelJob},
 	}
 }
 

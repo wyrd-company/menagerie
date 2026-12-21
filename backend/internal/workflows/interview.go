@@ -21,13 +21,13 @@ import (
 
 type jobsRunner = jobs.Runner
 
-// interview is a job's answer mailbox. The runner opens it while it waits
-// for answers; one answer at a time is admitted and handed to the runner,
-// which calls the template service and returns the reply.
+// interview is a job's answer mailbox. While the runner waits, the mailbox
+// admits either one answer or a cancellation.
 type interview struct {
-	mu      sync.Mutex
-	waiting bool
-	turns   chan turn
+	mu        sync.Mutex
+	waiting   bool
+	turns     chan turn
+	cancelled chan struct{}
 }
 
 type turn struct {
@@ -49,9 +49,7 @@ const EventInterview = "interview"
 // job-not-waiting; a template service refusal keeps its status and kind,
 // and the job keeps waiting.
 func (w *Workflows) Answer(ctx context.Context, jobID string, session, submission json.RawMessage) (json.RawMessage, error) {
-	w.mu.Lock()
-	iv := w.interviews[jobID]
-	w.mu.Unlock()
+	iv := w.interviewFor(jobID)
 	if iv == nil {
 		return nil, api.ErrNotWaiting
 	}
@@ -74,8 +72,30 @@ func (w *Workflows) Answer(ctx context.Context, jobID string, session, submissio
 	}
 }
 
+// Cancel takes the waiting interview's turn so that an answer cannot advance it.
+func (w *Workflows) Cancel(jobID string) bool {
+	iv := w.interviewFor(jobID)
+	if iv == nil {
+		return false
+	}
+	iv.mu.Lock()
+	defer iv.mu.Unlock()
+	if !iv.waiting {
+		return false
+	}
+	iv.waiting = false
+	close(iv.cancelled)
+	return true
+}
+
+func (w *Workflows) interviewFor(jobID string) *interview {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.interviews[jobID]
+}
+
 func (w *Workflows) open(jobID string) *interview {
-	iv := &interview{turns: make(chan turn, 1)}
+	iv := &interview{turns: make(chan turn, 1), cancelled: make(chan struct{})}
 	w.mu.Lock()
 	w.interviews[jobID] = iv
 	w.mu.Unlock()
@@ -105,8 +125,8 @@ type interviewSteps struct {
 
 // interview runs a template interview to its completed reply. Each reply
 // is appended as an interview event. While questions remain the job waits
-// for answers, with no expiry. A flow stop or abort returns jobs.ErrEnded:
-// nothing has been written.
+// for answers, with no expiry. A cancellation, flow stop or abort returns
+// jobs.ErrEnded: nothing has been written.
 func (w *Workflows) interview(ctx context.Context, run *jobs.Run, steps interviewSteps) (*templates.Reply, error) {
 	run.Phase("interview")
 	reply, err := steps.start(ctx)
@@ -136,6 +156,9 @@ func (w *Workflows) interview(ctx context.Context, run *jobs.Run, steps intervie
 		var t turn
 		select {
 		case t = <-iv.turns:
+		case <-iv.cancelled:
+			fmt.Fprintln(run.Log(""), "create cancelled before writing the workspace")
+			return nil, jobs.ErrEnded
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}

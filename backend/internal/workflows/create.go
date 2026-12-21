@@ -38,7 +38,7 @@ type creation struct {
 	policies []string
 }
 
-func (c *creation) run(ctx context.Context, run *jobs.Run) error {
+func (c *creation) run(ctx context.Context, run *jobs.Run) (runErr error) {
 	// The workspace's data, marked as being created, keeps the name from
 	// another create and from discovery while the interview waits. A create
 	// that ends before it made the folder removes it, also when the job's
@@ -76,6 +76,9 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 		}
 		if err := c.w.opts.Data.AbandonCreate(context.WithoutCancel(ctx), c.name); err != nil {
 			fmt.Fprintf(run.Log(""), "removing the data of the create that ended failed: %v; the next start removes it\n", err)
+			if errors.Is(runErr, jobs.ErrEnded) {
+				runErr = fmt.Errorf("release the workspace name: %w", err)
+			}
 		}
 	}()
 

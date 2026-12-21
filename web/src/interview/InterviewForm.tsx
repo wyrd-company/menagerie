@@ -13,8 +13,10 @@ interface Props {
   /** A batch number shown to the person; it counts batches seen in this job. */
   ordinal: number;
   submitting: boolean;
+  cancelling?: boolean;
   submitError: string | null;
   onSubmit: (submission: Submission) => void;
+  onCancel?: () => void;
 }
 
 function propertyKey(document: BatchDocument): string {
@@ -27,7 +29,17 @@ function propertyKey(document: BatchDocument): string {
  * them. Any other batch starts from its own defaults.
  */
 export function InterviewForm(props: Props) {
-  const { document, documentText, ordinal, submitting, submitError, onSubmit } = props;
+  const {
+    document,
+    documentText,
+    ordinal,
+    submitting,
+    cancelling = false,
+    submitError,
+    onSubmit,
+    onCancel,
+  } = props;
+  const busy = submitting || cancelling;
   const fields = useMemo(() => readFields(document, documentText), [document, documentText]);
   const [form, setForm] = useState<FormState>(() => initialForm(fields));
   const [shownDocument, setShownDocument] = useState(document);
@@ -76,7 +88,7 @@ export function InterviewForm(props: Props) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     // One answers request at a time: the session it carries is only valid once.
-    if (submitting) return;
+    if (busy) return;
     setChecked(true);
     const blocking = fields.filter((f) => (own(localProblems, f.id) ?? []).length > 0);
     if (blocking.length > 0) {
@@ -94,7 +106,7 @@ export function InterviewForm(props: Props) {
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e);
       }}
-      aria-busy={submitting}
+      aria-busy={busy}
     >
       <header className="interview-head">
         <p className="eyebrow">Question batch {ordinal}</p>
@@ -149,12 +161,17 @@ export function InterviewForm(props: Props) {
         </p>
       ) : null}
       <div className="interview-actions">
-        <button type="submit" className="primary" disabled={submitting}>
+        <button type="submit" className="primary" disabled={busy}>
           {submitting ? "Sending answers…" : "Send answers"}
         </button>
         <span className="keyhint">
           <kbd>Ctrl</kbd> + <kbd>Enter</kbd>
         </span>
+        {onCancel ? (
+          <button type="button" className="ghost" disabled={busy} onClick={onCancel}>
+            {cancelling ? "Cancelling create…" : "Cancel create"}
+          </button>
+        ) : null}
       </div>
     </form>
   );

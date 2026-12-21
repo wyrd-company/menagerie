@@ -570,10 +570,11 @@ description: >-
   service refusal answers with its status and kind, such as 409
   `session-mismatch`, and an unreachable template service 503
   `template-service-unavailable`; in both cases the job keeps waiting. A
-  flow `stop` or `abort` ends the job as `ended` with nothing written. The
-  result event of a job that reached generation or apply adds `apply`: the
-  template service's `{"outcome","files","recordPath","messages","hooks",
-  "conflicts"}`.
+  flow `stop` or `abort` ends the job as `ended` with nothing written.
+
+  `POST /api/jobs/{id}/cancel` takes no body. It cancels a create interview while it is waiting for answers, with the same one-request-at-a-time rule as answers. It returns 204 once the job has ended as `ended` and the workspace name is available again. An unknown job returns 404 `job-not-found`; a job other than a create waiting for answers returns 409 `job-not-waiting`.
+
+  The result event of a job that reached generation or apply adds `apply`, containing the template service's `{"outcome","files","recordPath","messages","hooks","conflicts"}`.
 
 
   Template hooks. Each generate or apply carries a new hook token, which
