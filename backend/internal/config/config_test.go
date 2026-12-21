@@ -21,10 +21,6 @@ oidc:
   issuer: https://id.example.test
   client-id: example-client
   redirect-url: https://menagerie.example.test/auth/callback
-templates:
-  - id: sample-template
-    name: Sample template
-    address: git@example.test:example/sample-template.git
 `
 
 func TestParseValidDocument(t *testing.T) {
@@ -37,9 +33,6 @@ func TestParseValidDocument(t *testing.T) {
 	}
 	if cfg.Listen != DefaultListen || cfg.TemplateService.Socket != DefaultTemplateSocket {
 		t.Errorf("defaults: %q %q", cfg.Listen, cfg.TemplateService.Socket)
-	}
-	if len(cfg.Templates) != 1 || cfg.Templates[0].ID != "sample-template" || cfg.Templates[0].Address == "" {
-		t.Errorf("templates %+v", cfg.Templates)
 	}
 	if cfg.OIDC.Issuer != "https://id.example.test" || cfg.OIDC.ClientID != "example-client" ||
 		cfg.OIDC.RedirectURL != "https://menagerie.example.test/auth/callback" || cfg.OIDC.Scopes != nil {
@@ -411,7 +404,7 @@ func TestParseRejects(t *testing.T) {
 	cases := []struct {
 		name, doc, want string
 	}{
-		{"unknown field", valid + "workspace-rooot: /x\n", "line 13: the document has no field workspace-rooot"},
+		{"unknown field", valid + "workspace-rooot: /x\n", "line 9: the document has no field workspace-rooot"},
 		{"empty", "", "document is empty"},
 		{"two documents", valid + "---\n" + valid, "single YAML document"},
 		{"relative root", strings.Replace(valid, "/srv/workspaces/", "srv/workspaces", 1), "workspace-root must be an absolute path"},
@@ -425,13 +418,9 @@ func TestParseRejects(t *testing.T) {
 		{"missing redirect", strings.Replace(valid, "  redirect-url: https://menagerie.example.test/auth/callback\n", "", 1), "oidc.redirect-url is required"},
 		{"redirect path", strings.Replace(valid, "example.test/auth/callback", "example.test/callback", 1), "oidc.redirect-url must have the path /auth/callback"},
 		{"redirect scheme", strings.Replace(valid, "redirect-url: https:", "redirect-url: ftp:", 1), "oidc.redirect-url must use http or https"},
-		{"empty scopes", strings.Replace(valid, "templates:", "  scopes: []\ntemplates:", 1), "oidc.scopes must not be empty when given"},
-		{"scopes without openid", strings.Replace(valid, "templates:", "  scopes: [profile, groups]\ntemplates:", 1), "oidc.scopes must include openid"},
-		{"client secret", strings.Replace(valid, "templates:", "  client-secret: x\ntemplates:", 1), "line 9: oidc has no field client-secret"},
-		{"bad template id", strings.Replace(valid, "id: sample-template", "id: Sample_Template", 1), "templates[0].id must be"},
-		{"duplicate template", valid + "  - id: sample-template\n    name: Again\n    address: a\n", `templates[1].id "sample-template" is not unique`},
-		{"template name", strings.Replace(valid, "    name: Sample template\n", "", 1), "templates[0].name is required"},
-		{"template address", strings.Replace(valid, "    address: git@example.test:example/sample-template.git\n", "", 1), "templates[0].address is required"},
+		{"empty scopes", valid + "  scopes: []\n", "oidc.scopes must not be empty when given"},
+		{"scopes without openid", valid + "  scopes: [profile, groups]\n", "oidc.scopes must include openid"},
+		{"client secret", valid + "  client-secret: x\n", "line 9: oidc has no field client-secret"},
 		{"missing kv mount", valid + strings.Replace(registryCredentials, "  kv-mount: kv\n", "", 1), "registry-credentials.kv-mount is required"},
 		{"kv mount slashes", valid + strings.Replace(registryCredentials, "kv-mount: kv", "kv-mount: /kv/", 1), "registry-credentials.kv-mount \"/kv/\" must be"},
 		{"duplicate hub alias", valid + strings.Replace(registryCredentials, "ghcr.io", "docker.io", 1), "registries[1].registry names docker.io, as registries[0] does"},
@@ -460,16 +449,16 @@ func TestParseRejects(t *testing.T) {
 		{"empty long-running", valid + "alerts:\n  webhook: https://hooks.example.test\n  long-running: \"\"\n", "alerts.long-running must be a duration"},
 		{"null long-running", valid + "alerts:\n  webhook: https://hooks.example.test\n  long-running:\n", "alerts.long-running must be a duration"},
 		{"phase limit", valid + "job-limits:\n  phases:\n    build: 0m\n", "job-limits.phases.build must be a positive duration"},
-		{"unknown limit field", valid + "job-limits:\n  maximum: 1h\n", "line 14: job-limits has no field maximum"},
+		{"unknown limit field", valid + "job-limits:\n  maximum: 1h\n", "line 10: job-limits has no field maximum"},
 		{"long-running without webhook", valid + "alerts:\n  long-running: 45m\n", "alerts.webhook is required"},
 		{"long-running units", valid + "alerts:\n  webhook: https://hooks.example.test\n  long-running: 2d\n", "alerts.long-running must be whole hours"},
 		{"webhook host", valid + "alerts:\n  webhook: https:///hook\n", "alerts.webhook must be an http or https URL with a host"},
-		{"limit list", valid + "job-limits:\n  default: [2h]\n", "line 14: job-limits.default must be a duration such as 45m"},
-		{"limits scalar", valid + "job-limits: 2h\n", "line 13: job-limits must be a mapping"},
-		{"local-env mapping", valid + "local-env: {}\n", "line 13: local-env must be a list"},
+		{"limit list", valid + "job-limits:\n  default: [2h]\n", "line 10: job-limits.default must be a duration such as 45m"},
+		{"limits scalar", valid + "job-limits: 2h\n", "line 9: job-limits must be a mapping"},
+		{"local-env mapping", valid + "local-env: {}\n", "line 9: local-env must be a list"},
 		{"unknown tagged value", valid + "listen: !!int x\n", "a value tagged !!int is not one"},
-		{"duplicate key", valid + "job-limits:\n  default: 1h\n  default: 2h\n", "line 15: a key is given again, first at line 14"},
-		{"syntax", valid + "listen: : x\n", "line 13: mapping values are not allowed in this context"},
+		{"duplicate key", valid + "job-limits:\n  default: 1h\n  default: 2h\n", "line 11: a key is given again, first at line 10"},
+		{"syntax", valid + "listen: : x\n", "line 9: mapping values are not allowed in this context"},
 		{"flow syntax", valid + "local-env: [TZ\n", "did not find expected ',' or ']'"},
 	}
 	for _, tc := range cases {
@@ -509,20 +498,19 @@ func TestParseCandidateFolder(t *testing.T) {
 
 func TestParseRunnerImages(t *testing.T) {
 	cfg, err := Parse([]byte(valid))
-	if err != nil || cfg.RunnerImage != "" || cfg.Templates[0].RunnerImage != "" || cfg.TemplateService.HookRunnerSocket != DefaultHookRunnerSocket {
+	if err != nil || cfg.RunnerImage != "" || cfg.TemplateService.HookRunnerSocket != DefaultHookRunnerSocket {
 		t.Fatalf("absent: %+v %v", cfg, err)
 	}
-	doc := valid + "    runner-image: ghcr.io/example/runner:1\nrunner-image: alpine:3.22\ntemplate-service: {hook-runner-socket: /run/sample/hooks.sock}\n"
+	doc := valid + "runner-image: alpine:3.22\ntemplate-service: {hook-runner-socket: /run/sample/hooks.sock}\n"
 	cfg, err = Parse([]byte(doc))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.RunnerImage != "alpine:3.22" || cfg.Templates[0].RunnerImage != "ghcr.io/example/runner:1" || cfg.TemplateService.HookRunnerSocket != "/run/sample/hooks.sock" {
-		t.Fatalf("parsed %+v %+v", cfg.Templates[0], cfg.TemplateService)
+	if cfg.RunnerImage != "alpine:3.22" || cfg.TemplateService.HookRunnerSocket != "/run/sample/hooks.sock" {
+		t.Fatalf("parsed %q %+v", cfg.RunnerImage, cfg.TemplateService)
 	}
 	for doc, want := range map[string]string{
 		valid + "runner-image: 'Not An Image'\n":                                         "runner-image must be an image reference",
-		valid + "    runner-image: 'bad image'\n":                                        "templates[0].runner-image must be an image reference",
 		valid + "template-service: {hook-runner-socket: hooks.sock}\n":                   "template-service.hook-runner-socket must be an absolute path",
 		valid + "template-service: {hook-runner-socket: /run/menagerie/template.sock}\n": "must differ from template-service.socket",
 	} {
@@ -545,23 +533,5 @@ func TestXolotlKeyPolicyValidation(t *testing.T) {
 				t.Fatal("validation quoted the value")
 			}
 		}
-	}
-}
-
-// The templates key keeps its rules and still parses, and a start can tell
-// a document that has it, even empty, from one that has none.
-func TestTheTemplatesKeyIsFoundAndStillParses(t *testing.T) {
-	without := strings.Split(valid, "templates:\n")[0]
-	for doc, given := range map[string]bool{valid: true, without: false, without + "templates: []\n": true} {
-		cfg, err := Parse([]byte(doc))
-		if err != nil {
-			t.Fatalf("%s: %v", doc, err)
-		}
-		if cfg.TemplatesGiven() != given {
-			t.Errorf("%s: templates given %t", doc, cfg.TemplatesGiven())
-		}
-	}
-	if _, err := Parse([]byte(without + "templates:\n  - {id: Bad, name: n, address: a}\n")); err == nil || !strings.Contains(err.Error(), "templates[0].id") {
-		t.Errorf("an invalid entry parsed: %v", err)
 	}
 }

@@ -336,9 +336,7 @@ proposed-design:
     registered template's address with the tag and commit of one of its
     found versions, which the job or the request holds server-side; and, on
     the address, versions and check routes, the address a manager submitted
-    to register or check a template, for that request alone; and, on the address
-    route alone, each address of the `templates` configuration that
-    first-start-import reads, which the operator wrote. Registration is a
+    to register or check a template, for that request alone. Registration is a
     manager's request through the API, behind a session and the same-origin
     check, so no other caller names an address, and no browser value
     reaches an interview route's address. The template service accepts on
@@ -1320,8 +1318,7 @@ proposed-design:
   template-credentials: >-
     A template names its credential as a backup repository does: one
     GitHub App by its configured name, or one SSH key by its public key,
-    recorded with the template, or none for a template an earlier release
-    registered or the templates key imported, whose URL keeps choosing.
+    recorded with the template. A template without a saved credential still uses its URL to select one.
     Registration reads the address through the template service, which
     reaches no network and answers the Git URL a fetch connects to, a `gh:`
     address expanded and an `https` URL without its user name. The
@@ -1478,18 +1475,7 @@ proposed-design:
     host's workspaces' client keys. Its `wyrwood` part is required for any
     declaration, and its `xolotl` part for issuing workspaces' keys.
   templates-key: >-
-    `templates`, the list of approved templates of earlier releases, keeps
-    its shape and its rules in the schema and in the workspace service's
-    parser, which refuses unknown keys, so a file that still has it parses.
-    The workspace service reads it only for first-start-import, which takes
-    it over once and records that it did, so a later edit of the key imports
-    nothing. Every start that finds the key logs one warning that names it
-    and says that templates are registered in the interface. The template
-    service ignores the members it does not read, and reads nothing of
-    `templates`. Its removal from the schema and the workspace service's
-    parser is a breaking change of its own (wyrd-company/menagerie#98),
-    made only in a release after one that imported the key; a file that
-    still has it then fails to parse, and the error names the key.
+    The workspace service refuses a configuration with a `templates` key. The error names the key and tells the operator to remove it because templates are registered in the web interface.
   workspace-repository-key: >-
     `workspace-repository`, the one backup repository of earlier releases,
     is optional. The workspace service reads it only for import 6 of
@@ -1498,16 +1484,12 @@ proposed-design:
     that says backup repositories are registered in the interface.
   first-start-import: >-
     Menagerie's data takes over what a host of an earlier release keeps
-    elsewhere, with no step by hand. Imports 1 to 4 and 6 each have a mark in the
-    data and run, before the workspace service serves, at the first start
-    whose schema has them, each in one transaction with its mark; the
-    template import waits up to one minute for the template service, which
-    reads each address, and a start that does not get it fails, so the
-    process supervisor starts the workspace service again. Import 5 runs for each workspace as it says. A start that
+    elsewhere, with no step by hand. Imports 1, 2, 4 and 6 each have a mark in the
+    data and run in that order before the workspace service serves, at the first start
+    whose schema has them, each in one transaction with its mark. Import 5 runs for each workspace as it says. A start that
     finds no database runs every import, so a lost data volume
     recovers what the workspaces, their definitions, their containers and
-    Wyrwood still hold (see menagerie-data-loss). Import 6 runs after
-    imports 1 and 2, before the template import.
+    Wyrwood still hold (see menagerie-data-loss).
     1. Workspaces: each workspace folder gets its workspace, as
     workspace-discovery gives one to a folder listed for the first time.
     2. Provisioned names and keys: each workspace holds the names and keys
@@ -1531,22 +1513,6 @@ proposed-design:
     container names is not current, and `retire` takes it. The folder a
     retirement record names as being removed carries over. The
     retirement record files are removed once the transaction commits.
-    3. Templates: an entry whose address the template service refuses, a
-    password in it included, is skipped, and the start log names its `id`
-    and the refusal kind, never its address; the import goes on. The
-    remaining entries that have one source are one template. The newest
-    entry whose ref is a version gives the template's current version,
-    `id`, name and runner image, and its address is that entry's without the
-    ref. Its current version's tag and commit are the ones the first
-    version check lists for that version: when the repository has both a
-    `v`-prefixed and a plain tag of the version, the listed one, which may
-    not be the tag of the entry's ref. A source with no entry whose ref
-    is a version, such as one pinned to a branch, a commit or a tag like
-    `v1`, is not imported; the start log names its entries' `id`s and says
-    that a manager registers the template once its repository has a
-    version tag, which joins its workspaces (template-registry), and their
-    applied commits then move forward by descent (template-versions). Each workspace
-    whose applied record's source is a registered template's joins it.
     4. Applied versions: each workspace with a registered template takes
     its applied version from its applied record by the rule of
     template-versions; a record that gives none leaves it unknown, with the
@@ -1580,8 +1546,7 @@ proposed-design:
     `example-org/workspace-backups`, without its query and fragment, or
     `Workspace backups` when that is not a valid name, unless a
     registration has that URL already; every workspace with no backup
-    repository then backs up to it. The import runs after the template
-    imports, and that start, and no later one, first gives each workspace
+    repository then backs up to it. The import runs after the applied versions import, and that start, and no later one, first gives each workspace
     folder with no data its workspace as the workspace list does, joined to
     its template, so it takes the repository too; unlike the list it removes
     nothing, so a workspace whose folder is away keeps its data. The start

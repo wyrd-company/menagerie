@@ -15,7 +15,6 @@ oidc:
   issuer: https://id.example.test
   client-id: sample-client
   redirect-url: https://menagerie.example.test/auth/callback
-templates: []
 `
 
 func TestPrintPathsWritesTheCleanedConfiguredPaths(t *testing.T) {

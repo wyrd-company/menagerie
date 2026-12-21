@@ -152,31 +152,13 @@ duration such as `45m`, `2h` or `1h30m`, and is required when
 
 ### The templates key
 
-Earlier releases approved templates in a `templates` list, one entry per
-template version. The first start of this release imports it once into
-Menagerie's data, and a later edit of the key imports nothing:
+<!-- markdownlint-disable MD013 -->
 
-- The entries of one repository and folder become one template, at the
-  newest entry whose ref is a version. It keeps that entry's `id`, `name` and
-  `runner-image`, and its address without the ref.
-- An entry whose address Menagerie refuses, a password in it included, is
-  skipped. The start's log names the entry's `id` and the refusal, never its
-  address. So is an entry on a host with a port that names a ref, as every
-  entry does: [register the template](usage.md#register-a-template) without
-  the ref instead, which takes its repository's newest version.
-- A repository none of whose entries names a version, such as one pinned to
-  a branch, a commit or a tag like `v1`, is not imported, and the log names
-  its entries' `id`s. Its workspaces keep working. Tag a version in its
-  repository and [register the template](usage.md#register-a-template),
-  which joins its workspaces.
-- Each workspace whose applied record names an imported template joins it.
+Menagerie 0.6.0 refuses to start if your configuration contains the `templates` key, even if the list is empty. Templates are registered in the web interface.
 
-The import waits up to one minute for the template service; a start that
-does not reach it, or that it answers with a fault rather than a refusal,
-fails and imports nothing, and the next start imports. Every start that finds
-the key logs a warning that it is no longer read. The key keeps its rules, so
-a file that still has it starts; remove it once the import has run. A later
-release will refuse it.
+If your installation has already imported its templates, remove the `templates` key and its entries from your configuration before starting 0.6.0. Your registrations are stored in Menagerie's data. If you still run 0.4.2 or earlier with templates in your configuration, [upgrade to 0.5.0 first](install.md#upgrading-from-042) so it can import them.
+
+<!-- markdownlint-enable MD013 -->
 
 ## Runner images
 

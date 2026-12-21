@@ -119,9 +119,6 @@ func TestSchemaAgreesWithParser(t *testing.T) {
 	if root.Not == nil || strings.Join(root.Not.Required, ",") != "github-app,github-apps" {
 		t.Errorf("the schema does not refuse github-app with github-apps: %+v", root.Not)
 	}
-	if got := root.Properties["templates"].Items.Properties["id"]; got == nil {
-		t.Fatal("template id missing")
-	}
 }
 
 // TestLimitKeysAgreeWithJobs checks that the schema's phase keys are the
