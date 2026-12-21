@@ -1,0 +1,35 @@
+{
+  "targets": {
+    "ghcr": {
+      "kind": "ghcr",
+      "release_unit": "menagerie",
+      "follows": [],
+      "consumer_path": {
+        "image": "wyrd-company/menagerie",
+        "registry": "ghcr.io"
+      }
+    }
+  },
+  "hooks": {
+    "code-docs": {
+      "release_unit": "menagerie",
+      "follows": [
+        "ghcr"
+      ],
+      "tag_input": "ref"
+    },
+    "docs-only": {
+      "release_unit": "menagerie-docs",
+      "follows": [],
+      "tag_input": "docs-tag"
+    }
+  },
+  "environments": [],
+  "workflows": {
+    "built": "build.yml",
+    "smoked:ghcr": "smoke.yml",
+    "published:ghcr": "publish-ghcr.yml",
+    "ran:code-docs": "publish-code-release.yml",
+    "ran:docs-only": "publish-docs.yml"
+  }
+}
