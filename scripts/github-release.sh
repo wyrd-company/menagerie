@@ -1,20 +1,9 @@
 #!/usr/bin/env bash
-# The GitHub Release of RELEASE_TAG, through gh and GH_TOKEN.
-#
-#   github-release.sh publish    after CD delivered the image of a release
-#                                tag: publish its Release, with the tag's
-#                                CHANGELOG.md section as the notes. A Release
-#                                that is already published stays as it is, so
-#                                a re-run or a dispatch changes nothing.
-#   github-release.sh docs-tag   for a pushed docs tag: write publish=true|false
-#                                to GITHUB_OUTPUT when set. A code release tag
-#                                on the same commit that has no published
-#                                Release gives false, because the publisher
-#                                needs that Release and CD starts a publication
-#                                of this commit when it succeeds.
+# Publish the GitHub Release for RELEASE_TAG after the release chain promotes
+# the image. The chain stages its draft with CHANGELOG.md notes. Keep them
+# when publishing, and keep an already published release on a retry.
 set -euo pipefail
 
-scripts=$(cd "$(dirname "$0")" && pwd)
 tag=${RELEASE_TAG:?}
 release_tags='[0-9]*.[0-9]*.[0-9]*'
 
@@ -76,36 +65,4 @@ publish() {
   echo "published the GitHub Release of $tag"
 }
 
-# is_code_release <tag>: release-tag.sh decides, as it does for CD.
-is_code_release() {
-  local output
-  output=$(mktemp)
-  if RELEASE_TAG=$1 GITHUB_OUTPUT=$output "$scripts/release-tag.sh" >/dev/null 2>&1 &&
-    grep -qx 'release=true' "$output"; then
-    rm -f "$output"
-    return 0
-  fi
-  rm -f "$output"
-  return 1
-}
-
-docs_tag() {
-  local code state decision=true
-  for code in $(git tag --points-at "refs/tags/$tag^{commit}" --list "$release_tags"); do
-    is_code_release "$code" || continue
-    state=$(release_state "$code")
-    if [ "$state" != published ]; then
-      echo "::notice::the GitHub Release of $code is not published yet; CD publishes these docs when it succeeds"
-      decision=false
-    fi
-  done
-  if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "publish=$decision" >>"$GITHUB_OUTPUT"; fi
-  echo "publish=$decision"
-}
-
-[ $# -eq 1 ] || fail "usage: github-release.sh publish|docs-tag"
-case $1 in
-  publish) publish ;;
-  docs-tag) docs_tag ;;
-  *) fail "usage: github-release.sh publish|docs-tag" ;;
-esac
+publish

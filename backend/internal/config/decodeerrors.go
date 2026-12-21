@@ -214,6 +214,8 @@ func (x *fieldIndex) describe(entry string) error {
 			return fmt.Errorf("line %s: %s gives field %s twice", m[1], where, m[2])
 		case m[3] == "already set":
 			return fmt.Errorf("line %s: %s gives a field twice", m[1], where)
+		case m[4] == "config.Config" && m[2] == "templates":
+			return fmt.Errorf("line %s: remove the templates key because templates are now registered in the web interface", m[1])
 		case known:
 			return fmt.Errorf("line %s: %s has no field %s", m[1], where, m[2])
 		}

@@ -206,6 +206,15 @@ func (s *Steps) applySelection(ctx context.Context, folder, name string, group *
 			}
 		}
 		switch {
+		case found && errors.Is(e, operator.ErrNotFound):
+			if changed >= 1 {
+				return bindingFailure(name, e)
+			}
+			changed++
+			if err = s.opts.Data.BindingID(ctx, workspace, name, ""); err != nil {
+				return err
+			}
+			continue
 		case errors.Is(e, operator.ErrRevisionDiffers), errors.Is(e, operator.ErrBindingDiffers):
 			if changed >= 1 {
 				return fail(KindBindingChanged, "The binding of "+name+" changed twice while Menagerie was applying its selection. Retry the job.")

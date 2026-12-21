@@ -41,34 +41,12 @@ assets in `docs/user/assets/`. Add a `menagerie-docs` change intent for public
 documentation changes. Intentional writes the product and docs versions in
 `docs/user/docs.yml`.
 
-Intentional versions Menagerie and writes `CHANGELOG.md`; tags are bare
-versions such as `0.1.0`. To release, on an up-to-date `main`:
+<!-- rumdl-disable MD013 -->
 
-```sh
-task release
-git push --atomic --follow-tags origin main
-```
+Intentional versions Menagerie and writes `CHANGELOG.md`. After CI passes on `main`, the Version workflow applies pending intents and tags the release. You can run `task release:rehearse` to verify the next release in a scratch clone.
 
-`task release` applies the pending intents, commits them as
-`chore(release): <version>` and tags that commit with Intentional's release
-record. The first release also tags its parent as the `0.0.0` baseline. The
-tag push starts the CD workflow, which delivers only Intentional release
-records: it pushes `ghcr.io/wyrd-company/menagerie:<version>` for linux/amd64
-and linux/arm64, then publishes the tag's GitHub Release with the tag's
-`CHANGELOG.md` section as its notes. Nobody creates that Release by hand.
-`task release:rehearse` runs the same steps in a scratch clone and changes
-nothing. A release whose pending intents are all for the `menagerie-docs` unit
-tags only that unit (`menagerie-docs@<version>`); CD delivers no image and no
-Release for it.
+For a code release, the Release workflow builds and smoke tests a candidate image, then promotes its digest to the release tags on GHCR. The code hook publishes the GitHub Release with the changelog notes before it publishes `docs/user/` to wyrd.foo. A docs-only release uses its `menagerie-docs@<version>` tag and publishes directly to wyrd.foo.
 
-The Publish docs workflow then publishes `docs/user/` to wyrd.foo through
-wyrd.foo's reusable workflow: when CD succeeds for a release tag, and when a
-`menagerie-docs@*` tag is pushed. The publisher reads the release tag's
-GitHub Release. A docs tag on the commit of a code tag whose Release is not
-published yet does not publish; CD's success publishes that commit. A push to
-`main` does not publish.
+To recover a failed release, re-run the failed jobs. To publish docs again from an existing tag or commit, dispatch Publish docs with its `ref`. For a code tag, its GitHub Release must already be public.
 
-To recover a failed CD run, re-run its failed jobs, or dispatch CD with the
-existing `tag`. Either way CD delivers the image, publishes a missing Release,
-leaves a published Release as it is, and Publish docs follows. To publish a tag
-or commit again, dispatch Publish docs with its `ref`.
+<!-- rumdl-enable MD013 -->

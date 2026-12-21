@@ -406,9 +406,10 @@ func independentRoot(repo *git.Repository, branch plumbing.ReferenceName) ([]plu
 // It stages the paths the template service reported, the applied record,
 // and every path that the workspace status, read once after the template
 // service answered, shows as untracked, modified or deleted: files the
-// template's hooks wrote are among them. Paths the workspace's ignore rules
-// exclude, and anything inside a nested Git repository, stay unstaged; the
-// applied record is staged even when the ignore rules exclude it.
+// template's hooks wrote are among them. Unmerged paths are staged from
+// the working tree, including any conflict markers. Paths the workspace's
+// ignore rules exclude, and anything inside a nested Git repository, stay
+// unstaged; the applied record is staged even when the ignore rules exclude it.
 //
 // The status does not tell who wrote a path. What bounds it is the template
 // service's refusal: it generates only into a folder that holds nothing but
@@ -458,6 +459,18 @@ func commitOutput(repo *git.Repository, folder string, out Output, message strin
 		}
 		stage[p] = true
 		fmt.Fprintf(log, "staged hook output: %s\n", p)
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return Commit{}, fmt.Errorf("read index: %w", err)
+	}
+	for _, e := range idx.Entries {
+		if e.Stage != 0 {
+			if nested.contains(e.Name) {
+				return Commit{}, fmt.Errorf("stage %s: unmerged path inside a nested repository", e.Name)
+			}
+			stage[e.Name] = true
+		}
 	}
 	staged := make([]string, 0, len(stage))
 	for p := range stage {

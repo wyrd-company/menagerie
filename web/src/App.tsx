@@ -19,6 +19,8 @@ const titles = {
   missing: "Not found",
 };
 
+export const REPORT_ISSUE_URL = "https://github.com/wyrd-company/menagerie/issues/new";
+
 export function App() {
   const route = useRoute();
 
@@ -88,6 +90,11 @@ export function App() {
           </section>
         ) : null}
       </main>
+      <footer className="shell-footer">
+        <a href={REPORT_ISSUE_URL} target="_blank" rel="noopener noreferrer">
+          Report an issue
+        </a>
+      </footer>
     </div>
   );
 }

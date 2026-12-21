@@ -26,6 +26,7 @@ type policyHost struct {
 	vanishAfterChange              bool
 	revokeBeforeMutation           bool
 	policyReads                    int
+	replacements                   int
 }
 
 func newPolicyHost(t *testing.T, selected []string) *policyHost {
@@ -99,6 +100,13 @@ func (h *policyHost) Bind(_ context.Context, name string, s wyrwood.Selection) (
 }
 func (h *policyHost) Change(_ context.Context, b operator.Binding, s wyrwood.Selection) (operator.Binding, error) {
 	h.changes++
+	if h.replacements > 0 {
+		h.replacements--
+		delete(h.bindings, b.ID)
+		b.ID = fmt.Sprintf("replacement-%d", h.changes)
+		h.bindings[b.ID] = b
+		return operator.Binding{}, operator.ErrNotFound
+	}
 	if h.changeError != nil {
 		return operator.Binding{}, h.changeError
 	}
@@ -677,8 +685,6 @@ func TestPlainJobsRecordNamelessSelectionImmediately(t *testing.T) {
 			plain.ContainerName = ""
 			h.definitions[folder] = plain
 			steps := h.steps()
-			// A nameless workspace needs no controller, even when it has policies.
-			steps.opts.Bindings = nil
 			var err error
 			switch operation {
 			case "create":
@@ -695,8 +701,8 @@ func TestPlainJobsRecordNamelessSelectionImmediately(t *testing.T) {
 			if got.AppliedRevision == nil || *got.AppliedRevision != got.Revision || got.ApplyFailure != nil || h.held("sample").Current() != "" {
 				t.Fatalf("successful plain job left policies pending: %+v", got)
 			}
-			if h.policyReads != 0 || h.binds != 0 || h.changes != 0 {
-				t.Fatal("nameless job contacted Wyrwood")
+			if h.policyReads != 1 || h.binds != 0 || h.changes != 0 {
+				t.Fatal("nameless job did not check grant or contacted binding")
 			}
 		})
 	}
@@ -763,6 +769,50 @@ func TestInterruptedCurrentNameChangeIsUnappliedBeforeNetwork(t *testing.T) {
 			binding, found, err := h.Read(ctx, "container-b")
 			if err != nil || !found || !binding.Applied || repaired.AppliedRevision == nil || *repaired.AppliedRevision != revision {
 				t.Fatalf("retry: %+v binding %+v, %v", repaired, binding, err)
+			}
+		})
+	}
+}
+
+func TestPlainJobKeepsOutsideGrantFailure(t *testing.T) {
+	ctx := context.Background()
+	h := newPolicyHost(t, []string{"ssh"})
+	plain := h.definitions[folder]
+	plain.Block = nil
+	plain.ContainerName = ""
+	h.definitions[folder] = plain
+	h.allowed = []string{"workspace"}
+	wantKind(t, h.steps().ApplyPolicies(ctx, folder, h), KindPolicyOutsideGrant)
+	before := h.selection()
+	if err := h.steps().Start(ctx, folder, h); err != nil {
+		t.Fatal(err)
+	}
+	after := h.selection()
+	if after.AppliedRevision != nil || after.ApplyFailure == nil || !reflect.DeepEqual(after.ApplyFailure, before.ApplyFailure) {
+		t.Fatalf("failure lost: before %+v after %+v", before, after)
+	}
+}
+
+func TestReplacedBindingChangeRetriesOnce(t *testing.T) {
+	for _, replacements := range []int{1, 2} {
+		t.Run(fmt.Sprint(replacements), func(t *testing.T) {
+			h := newPolicyHost(t, []string{"workspace", "ssh"})
+			h.existing([]string{"workspace"})
+			h.replacements = replacements
+			err := h.steps().ApplyPolicies(context.Background(), folder, h)
+			if replacements == 1 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				b := h.bindings["replacement-1"]
+				if h.changes != 2 || h.binds != 0 || h.selection().AppliedRevision == nil || !slices.Equal(b.Policies, []string{"ssh", "workspace"}) {
+					t.Fatalf("binding %+v selection %+v changes %d", b, h.selection(), h.changes)
+				}
+			} else {
+				wantKind(t, err, KindBindingRefused)
+				if h.changes != 2 || h.selection().AppliedRevision != nil {
+					t.Fatalf("changes %d selection %+v", h.changes, h.selection())
+				}
 			}
 		})
 	}

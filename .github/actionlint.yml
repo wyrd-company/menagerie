@@ -4,3 +4,9 @@ self-hosted-runner:
   labels:
     - ubuntu-26.04
     - ubuntu-26.04-arm
+
+# GitHub supports concurrency.queue; actionlint 1.7.12 does not know it yet.
+paths:
+  .github/workflows/{abandon,release,version}.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'

@@ -43,7 +43,6 @@ vars:
   CARGO_TARGET: '{{.CARGO_TARGET_DIR | default (print .ROOT_DIR "/template-service/target")}}'
   SCRATCH: '{{.MENAGERIE_SCRATCH | default (print .HOME "/.cache/menagerie")}}'
   IMAGE: '{{.MENAGERIE_IMAGE | default "menagerie:dev"}}'
-  IMAGE_REPOSITORY: ghcr.io/wyrd-company/menagerie
   # renovate: datasource=github-releases depName=openbao/openbao extractVersion=^v(?<version>.*)$
   OPENBAO_VERSION: 2.7.4
   # The Wyrwood release the acceptance run's controller and agent come from.
@@ -57,6 +56,7 @@ vars:
   REPOSITORY_YAML: >-
     taskfile.yml backend/taskfile.yml template-service/taskfile.yml web/taskfile.yml
     deploy/compose.yml deploy/config.yml .github/*.yml .github/workflows/*.yml
+    .github/actions/*/action.yml .github/actions/*/*/action.yml
     .config/lefthook.yml .ryl.yml
 
 tasks:
@@ -93,6 +93,7 @@ tasks:
       - task: template-service:dependencies
       - task: web:lint
       - actionlint .github/workflows/*.yml
+      - shellcheck .github/actions/intentional-release/*.sh .github/actions/intentional-release/*/*.sh
       - shellcheck scripts/*.sh web/test/integrated/run.sh web/test/integrated/acceptance.sh docs/demo/record.sh
       - shellcheck -s sh image/rootfs/etc/s6-overlay/scripts/* image/rootfs/etc/s6-overlay/s6-rc.d/*/finish image/rootfs/etc/s6-overlay/s6-rc.d/*/run image/rootfs/usr/local/bin/*
       - ryl check --config-file .ryl.yml {{.REPOSITORY_YAML}}
@@ -292,41 +293,10 @@ tasks:
             echo "$binary: aarch64"
           done'
 
-  release:
-    desc: On main, apply the pending intents, commit them as chore(release) <version> and tag it; then push with git push --atomic --follow-tags origin main
-    cmds:
-      - scripts/release.sh release
-
   release:rehearse:
-    desc: Rehearse the next release in a scratch clone of HEAD and check that CD would deliver its tag, then discard it
+    desc: Rehearse the next Intentional release in a scratch clone of HEAD and validate its chain inputs and hooks
     cmds:
-      - scripts/release.sh rehearse
-
-  release:tag:
-    desc: Check that RELEASE_TAG is an Intentional release record to deliver (CD only)
-    cmds:
-      - scripts/release-tag.sh
-
-  release:image:
-    desc: Build the image for linux/amd64 and linux/arm64 and push it as IMAGE_REPOSITORY:RELEASE_TAG (CD only)
-    requires:
-      vars: [RELEASE_TAG]
-    cmds:
-      - >-
-        docker buildx build --platform linux/amd64,linux/arm64
-        --build-arg VERSION='{{.RELEASE_TAG}}'
-        --tag '{{.IMAGE_REPOSITORY}}:{{.RELEASE_TAG}}'
-        --push .
-
-  release:publish:
-    desc: Publish the GitHub Release of RELEASE_TAG with its changelog section as the notes; safe to repeat (CD only)
-    cmds:
-      - scripts/github-release.sh publish
-
-  release:docs-tag:
-    desc: Decide whether a pushed docs tag RELEASE_TAG publishes now, or CD publishes its commit (Publish docs only)
-    cmds:
-      - scripts/github-release.sh docs-tag
+      - scripts/release.sh
 
   setup:
     desc: Install every tool the checks use and the Git hooks (the devcontainer runs this)
@@ -362,7 +332,7 @@ tasks:
     desc: Install Intentional
     cmds:
       # renovate: datasource=crate depName=intentional-cli
-      - cargo install --locked intentional-cli --version 0.6.1
+      - cargo install --locked intentional-cli --version 0.6.5
 
   tools:install:openbao:
     desc: Install OpenBao's bao, checked against its release checksums (Linux amd64)
@@ -396,19 +366,6 @@ tasks:
     desc: Apply .github/repo-settings.yml to REPO with GH_TOKEN (reconcile workflow only)
     cmds:
       - scripts/apply-settings.sh
-
-  audit:summary:
-    desc: Append the scheduled audit outcome to the GitHub job summary
-    requires:
-      vars: [GITHUB_STEP_SUMMARY, AIRLOCK_OUTCOME, AIRLOCK_COMPLETE]
-    cmds:
-      - |
-        {
-          echo "## Airlock audit"
-          echo
-          echo "- Outcome: \`$AIRLOCK_OUTCOME\`"
-          echo "- Complete: \`$AIRLOCK_COMPLETE\`"
-        } >> "$GITHUB_STEP_SUMMARY"
 
   check:
     desc: Everything CI runs; run this before pushing

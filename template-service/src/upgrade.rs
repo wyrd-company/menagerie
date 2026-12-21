@@ -77,6 +77,19 @@ pub fn start(service: &Service, request: UpgradeRequest) -> Result<InterviewRepl
             "the template's ref moved while the upgrade started",
         ));
     }
+    warnings.extend(prepared.warnings.iter().cloned());
+    let version = prepared.version_change();
+    if version.comparison() == toha::VersionComparison::Downgrade
+        && let (Some(installed), Some(incoming)) = (version.installed(), version.incoming())
+    {
+        return Err(ServiceError::refused(
+            "template-version-downgrade",
+            format!(
+                "cannot downgrade the workspace from recorded template version {installed} to declared version {incoming}"
+            ),
+        )
+        .with_warnings(warnings));
+    }
     crate::revision::admit(
         &selected.template.address,
         &prepared.resolved.formal_name,
@@ -85,7 +98,6 @@ pub fn start(service: &Service, request: UpgradeRequest) -> Result<InterviewRepl
         &config,
         &registry,
     )?;
-    warnings.extend(prepared.warnings.iter().cloned());
     let session = UpdateSession::start(
         prepared,
         selected.target.clone(),

@@ -43,36 +43,6 @@ description: >-
   template service ignores `runner-image`.
 
 
-  `templates`, the list of approved templates of earlier releases, keeps
-  its shape and its rules in the schema, where it is deprecated, and in the
-  workspace service's parser, so a file that still has it parses: each
-  entry has a unique `id` of lower-case letters and digits separated by
-  single dashes, a display `name`, a Toha `address` and an optional
-  `runner-image`, and the list can be empty. The workspace service reads
-  it only for its first-start import, which takes it over once, at the
-  first start whose Menagerie data has no templates import, and records
-  that it did, so a later edit of the key imports nothing. The import asks
-  the template service to read each entry's address, waiting up to one
-  minute for it, each read bounded by what remains of that wait, and a
-  start that does not reach it, or whose read it takes and does not answer
-  within the wait, fails, so the next start imports. An entry whose address the template service refuses,
-  answering `invalid-address`, a password in it included, is skipped, and
-  the start log names its `id` and the refusal's kind, never its address.
-  Any other error reply, a fault such as `internal-error` or `io-failed`
-  included, fails the start, naming the entry's `id` and the reply's status
-  and kind, and records nothing, so the next start imports it. The entries that have one
-  source are one template: the newest entry whose ref is a version gives
-  its current version, `id`, name and runner image, and its address is
-  that entry's without the ref. A source with no entry whose ref is a
-  version, such as one pinned to a branch, a commit or a tag like `v1`, is
-  not imported, and the start log names its entries' `id`s; a manager
-  registers that template in the interface once its repository has a
-  version tag, which joins its workspaces. An entry's `runner-image` is
-  read only by the import. Every start that finds the key logs one warning
-  that names it and says that templates are registered in the interface.
-  The template service reads nothing of `templates`.
-
-
   Optional `workspace-repository`, deprecated in the schema, is the one
   Git remote that every workspace backed up to in earlier releases. The
   workspace service reads it only for its first-start import, at the first
@@ -282,8 +252,7 @@ description: >-
   service ignores both keys.
 validation-criteria: >-
   `go test ./backend/internal/config/` parses a valid document, applies the
-  defaults, rejects each invalid field, tells a document with the
-  `templates` key, even empty, from one without, and checks that the schema's keys
+  defaults, rejects each invalid field, and checks that the schema's keys
   equal the keys the parser accepts and that its default scopes equal the
   scopes the workspace service requests, that the schema's phase keys and
   the phase names above equal the phases the jobs package names, that its
@@ -304,24 +273,9 @@ validation-criteria: >-
   `github-apps` in order, refuse both together, an App of `github-apps`
   with no name and a name given twice, and check that no error of either
   key quotes the value given.
-  `go test ./backend/internal/registry/` imports the `templates` key once
-  as one template per source at its newest version, skips and names by
-  `id` alone each refused entry and each source with no version, joins the
-  workspaces of an imported source, fails a start that cannot reach the
-  template service, or that a fault or any error reply but
-  `invalid-address` answers, naming the entry by `id` and not by the
-  reply's message, and imports at the next one, fails within the wait a
-  start whose template service takes a read and never answers, asks again
-  a service that comes up during the wait, and marks a host with no key
-  without asking the template service;
-  `scripts/prove-template-registry-guards.py` breaks each of those import
-  guards, and the guards of a registration's or upgrade's check alone, in
-  turn and requires its test to fail. The `templateservice`
-  tagged `TestAHiddenPasswordReachesNoChannel` registers and imports
-  addresses whose password Git reads as part of a path, or a user name's
-  escapes hide, against the real template service, and finds the password
-  in no reply, data, log or Git request.
-  `go test ./backend/cmd/menagerie/` checks that `local-env` reaches the
+  `scripts/prove-template-registry-guards.py` breaks the guards of template registration and upgrade checks in turn and requires their tests to fail.
+  The `templateservice` tagged `TestAHiddenPasswordReachesNoChannel` checks that registration refuses an address containing a password and that the password appears in no reply, data, log or Git request.
+  `go test ./backend/cmd/menagerie/` checks that startup refuses the removed `templates` key and tells the operator to remove it because templates are registered in the web interface. It checks that `local-env` reaches the
   devcontainer runtime, that `job-limits` and `alerts` reach the jobs
   manager, that `github-app` gives backups on its server a write token
   and the hook runner socket's credential route read tokens, and that

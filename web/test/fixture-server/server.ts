@@ -963,11 +963,25 @@ export function createFixture(options: { distDir: string }) {
       });
       return json(res, 202, summary(job), { Location: `/api/jobs/${job.jobId}` });
     }
-    const jobMatch = /^\/api\/jobs\/([^/]+)(\/events|\/answers)?$/.exec(pathname);
+    const jobMatch = /^\/api\/jobs\/([^/]+)(\/events|\/answers|\/cancel)?$/.exec(pathname);
     if (jobMatch) {
       const job = jobs.get(decodeURIComponent(jobMatch[1] ?? ""));
       if (!job) return fail(res, 404, "job-not-found", "no such job");
       if (!jobMatch[2] && method === "GET") return json(res, 200, summary(job));
+      if (jobMatch[2] === "/cancel" && method === "POST") {
+        if (job.operation !== "create" || job.state !== "waiting-for-answers") {
+          return fail(
+            res,
+            409,
+            "job-not-waiting",
+            "only a create waiting for answers can be cancelled",
+          );
+        }
+        log(job, "create cancelled before writing the workspace");
+        finish(job, "ended");
+        res.writeHead(204).end();
+        return;
+      }
       if (jobMatch[2] === "/events" && method === "GET") {
         const after =
           Number(req.headers["last-event-id"] ?? url.searchParams.get("lastEventId") ?? 0) || 0;

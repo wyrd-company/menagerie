@@ -232,29 +232,15 @@ impl World {
         let config = root.join("config.yml");
         let s = served(&sample);
         let t = |name: &str| served(&root.join("templates").join(name));
-        let folder = root.join("templates/flows");
         write(
             &root,
             "config.yml",
             format!(
-                "workspace-root: {}\nworkspace-repository: git@example.invalid:sample/backups\nwyrwood-directory: /run/sample\noidc: {{issuer: 'https://issuer.example.invalid', client-id: sample}}\ntemplate-service: {{socket: {}, hook-runner-socket: {}, candidate-folder: {}}}\ntemplates:\n  - {{id: sample-v1, name: Sample, address: '{s}@v1'}}\n  - {{id: sample-v2, name: Sample, address: '{s}@v2'}}\n  - {{id: sample-v3, name: Sample, address: '{s}@v3'}}\n  - {{id: sample-main, name: Sample, address: '{s}'}}\n  - {{id: sample-commit, name: Sample, address: '{s}@{v1}'}}\n  - {{id: flows, name: Flows, address: '{flows}'}}\n  - {{id: flows-folder, name: Flows, address: '{folder}'}}\n  - {{id: broken, name: Broken, address: '{broken}'}}\n  - {{id: collision, name: Collision, address: '{collision}'}}\n  - {{id: fork, name: Fork, address: '{f}'}}\n  - {{id: dotted-v1, name: Dotted, address: '{dotted}@v1'}}\n  - {{id: dotted-v2, name: Dotted, address: '{dotted}@v2'}}\n  - {{id: dotted-main, name: Dotted, address: '{dotted}'}}\n{extra}",
+                "workspace-root: {}\nworkspace-repository: git@example.invalid:sample/backups\nwyrwood-directory: /run/sample\noidc: {{issuer: 'https://issuer.example.invalid', client-id: sample}}\ntemplate-service: {{socket: {}, hook-runner-socket: {}, candidate-folder: {}}}\n",
                 workspaces.display(),
                 socket.display(),
                 hook_socket.display(),
                 root.join("candidates").display(),
-                v1 = v1,
-                flows = t("flows"),
-                folder = folder.display(),
-                broken = t("broken"),
-                collision = served(&collision),
-                dotted = t("dotted.git"),
-                f = served(&fork),
-                extra = templates
-                    .iter()
-                    .map(|(id, address)| format!(
-                        "  - {{id: {id}, name: {id}, address: '{address}'}}\n"
-                    ))
-                    .collect::<String>(),
             ),
         );
         let mut table = std::collections::BTreeMap::new();

@@ -78,7 +78,7 @@ fn the_service_reports_bad_arguments_and_configuration() {
     assert_eq!(usage.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&usage.stderr).contains("usage:"));
     let world = World::new();
-    write(&world.root, "bad.yml", "templates: []\n");
+    write(&world.root, "bad.yml", "listen: :8080\n");
     let bad = Command::new(BINARY)
         .arg("-config")
         .arg(world.root.join("bad.yml"))

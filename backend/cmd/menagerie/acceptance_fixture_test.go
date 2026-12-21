@@ -19,11 +19,6 @@ package main
 //   - templates the manager registers at 1.0.0 once Menagerie is ready: a
 //     kept kit, whose 2.0.0 is then released, and a template whose hook
 //     waits for a release file, so a job can be held at a real boundary
-//   - a configuration whose templates key, as an earlier release's, the
-//     first start imports: an entry the import takes, at an example address
-//     no test fetches, and the entries it skips by id, one on a host with a
-//     port and a ref, one pinned to a branch and one whose address holds a
-//     password
 //   - with MENAGERIE_XOLOTL_IMAGE, the host preparation for provisioning and
 //     a template that declares it (acceptance_provisioning_test.go)
 //
@@ -188,12 +183,7 @@ oidc:
   issuer: %s
   client-id: %s
   redirect-url: %s
-templates:
-  - {id: imported-kit, name: "Imported kit", address: 'https://git.example.invalid/example-org/imported-kit@1.0.0'}
-  - {id: legacy-port, name: "Legacy port", address: '%s@1.0.0'}
-  - {id: legacy-branch, name: "Legacy branch", address: 'https://git.example.invalid/example-org/legacy-kit@main'}
-  - {id: legacy-password, name: "Legacy password", address: 'https://sample-user:sample-password@git.example.invalid/example-org/kit@1.0.0'}
-%s`, port, rootDir, host.URL("backups.git"), p.url, client["id"], site+auth.CallbackPath, host.URL("kept-kit.git"), provisioning))
+%s`, port, rootDir, host.URL("backups.git"), p.url, client["id"], site+auth.CallbackPath, provisioning))
 
 	created, err := p.docker.ContainerCreate(ctx,
 		&container.Config{
@@ -320,36 +310,6 @@ path "transit/sign/sample-git" { capabilities = ["update"] }
 		t.Fatal(err)
 	}
 	t.Logf("fixture ready: %s", data)
-	// The first start imported the templates key once, skipping the entries
-	// it cannot take by their ids alone, and warns that the key is no
-	// longer read.
-	started := c.logs(time.Time{})
-	for _, want := range []string{
-		"the templates entry legacy-port is not imported: the template service refuses its address (invalid-address)",
-		"the templates entry legacy-password is not imported: the template service refuses its address (invalid-address)",
-		"the templates entries legacy-branch are not imported",
-		"imported template imported-kit at version 1.0.0",
-		"templates key is no longer read",
-	} {
-		if !strings.Contains(started, want) {
-			t.Errorf("the start's log does not name %q:\n%s", want, started)
-		}
-	}
-	// The start checked every registered template for new versions with no
-	// request: the imported kit, at an address no test fetches, failed.
-	checked := "the version check of template imported-kit failed"
-	waitFor(t, "the start's version check of imported-kit", func() bool {
-		return strings.Contains(c.logs(time.Time{}), checked)
-	})
-	if strings.Contains(started, "sample-password") {
-		t.Errorf("the start's log quotes an address with a password:\n%s", started)
-	}
-	// A skipped entry is named by its id alone, never by its address.
-	for _, line := range strings.Split(started, "\n") {
-		if strings.Contains(line, "templates entr") && (strings.Contains(line, host.URL("kept-kit.git")) || strings.Contains(line, "example.invalid")) {
-			t.Errorf("the import names a skipped entry by its address: %s", line)
-		}
-	}
 	<-done
 	t.Logf("Menagerie logs:\n%s", c.logs(time.Time{}))
 }

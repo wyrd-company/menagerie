@@ -1,8 +1,11 @@
 /* ---- Shell ---- */
 .shell {
   max-width: 1320px;
+  min-height: 100vh;
   margin: 0 auto;
-  padding: 0 clamp(1rem, 3vw, 2rem) 4rem;
+  padding: 0 clamp(1rem, 3vw, 2rem) 2.5rem;
+  display: flex;
+  flex-direction: column;
 }
 
 .masthead {
@@ -70,8 +73,32 @@
   border-color: var(--accent);
 }
 
+main {
+  flex: 1 0 auto;
+}
+
 main:focus {
   outline: none;
+}
+
+.shell-footer {
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  font-size: 0.95rem;
+}
+
+.shell-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  color: var(--text-muted);
+}
+
+.shell-footer a:hover {
+  color: var(--accent);
 }
 
 .screen-head {

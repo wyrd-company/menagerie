@@ -221,7 +221,27 @@ func (s *Steps) run(ctx context.Context, folder string, p devcontainer.Progress,
 	if err := s.retire(ctx, folder, declaration, p); err != nil {
 		return &AfterStartError{Step: "retiring what the definition no longer declares", Err: err}
 	}
-	return s.opts.Data.AppliedWithoutName(ctx, filepath.Base(folder))
+	workspace := filepath.Base(folder)
+	held, err := s.opts.Data.Held(ctx, workspace)
+	if err != nil {
+		return err
+	}
+	if held.Current() != "" {
+		return nil
+	}
+	selection, _, err := s.desired(ctx, workspace)
+	if err != nil {
+		var failure *jobs.Failure
+		if errors.As(err, &failure) && failure.Kind == KindPolicyOutsideGrant {
+			observed := store.ApplyFailure{Kind: failure.Kind, Message: wyrwood.OneLine(err.Error())}
+			if selection.ApplyFailure != nil && selection.ApplyFailure.Kind == failure.Kind {
+				observed = *selection.ApplyFailure
+			}
+			return s.opts.Data.ApplyFailed(ctx, workspace, selection.Revision, observed)
+		}
+		return nil
+	}
+	return s.opts.Data.AppliedWithoutName(ctx, workspace, selection.Revision)
 }
 
 // AfterStartError says that a job started the devcontainer and a later step

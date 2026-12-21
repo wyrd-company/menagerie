@@ -173,6 +173,44 @@ test("restores the current batch after a reload", async ({ page }) => {
   );
 });
 
+test("cancels a create from the workspace list and uses the same name again", async ({ page }) => {
+  await beginCreate(page);
+  await page.getByLabel(/^Title/).fill("Sample project");
+  await page.getByRole("button", { name: "Send answers" }).click();
+  await expect(page.getByText("Question batch 2")).toBeVisible();
+
+  await page.goto("/");
+  const jobs = page.getByRole("region", { name: "Jobs since Menagerie started" });
+  await jobs.getByRole("link", { name: "sample-space create" }).click();
+  const selected = page.getByRole("complementary", { name: "Selected job" });
+  await expect(selected.getByText("Question batch 2")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectNoHorizontalScroll(page);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/cancel",
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await selected.getByRole("button", { name: "Cancel create" }).click();
+  try {
+    await expect(selected.getByRole("button", { name: "Cancelling create…" })).toBeDisabled();
+    await expect(selected.getByRole("button", { name: "Send answers" })).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(selected.getByText("The interview ended. Nothing was written.")).toBeVisible();
+  await expect(selected.getByRole("button", { name: "Send answers" })).toBeHidden();
+  await expect(jobs.getByText("Ended")).toBeVisible();
+  await beginCreate(page);
+});
+
 test("checks the start form and shows the service's refusals", async ({ page }) => {
   await page.goto("/create");
   await page.getByRole("button", { name: "Begin interview" }).click();

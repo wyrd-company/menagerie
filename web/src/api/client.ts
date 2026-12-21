@@ -229,6 +229,10 @@ export async function startJob(start: StartJob): Promise<Job> {
   return json<Job>("/api/jobs", { method: "POST", body: JSON.stringify(start) });
 }
 
+export async function cancelCreate(jobId: string): Promise<void> {
+  await request(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+}
+
 /** Parses an InterviewReply, keeping `session` as the raw text the server sent. */
 export function parseInterviewReply(text: string): InterviewReply {
   const members = topLevelMembers(text);

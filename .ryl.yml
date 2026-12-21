@@ -1,6 +1,8 @@
 extends: default
 rules:
   comments: disable
+  comments-indentation:
+    ignore: .github/actions/intentional/action.yml
   document-start: disable
   indentation:
     ignore: |
@@ -11,4 +13,11 @@ rules:
     ignore: |
       taskfile.yml
       */taskfile.yml
+      # Toha owns the layout of the generated release chain.
+      .github/actions/intentional/action.yml
+      .github/actions/intentional-release/*/action.yml
+      .github/workflows/build.yml
+      .github/workflows/publish-ghcr.yml
+      .github/workflows/release.yml
+      .github/workflows/smoke.yml
   truthy: disable

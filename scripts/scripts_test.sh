@@ -62,85 +62,30 @@ clone_at_head() {
 export GIT_AUTHOR_NAME="Example User" GIT_AUTHOR_EMAIL=user@example.invalid
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 
-# A first release from main.
+# Rehearse from real commits and validate the release the chain sees.
 r=$scratch/release
 clone_at_head "$r"
-base=$(git -C "$r" rev-parse HEAD)
-expect "the rehearsal releases and checks CD's view of the tag" 0 'tag 0\.1\.0 is a release of commit' "$r/scripts/release.sh" rehearse
-expect "the rehearsal leaves its clone's source untagged" 0 '^$' git -C "$r" tag --list
-expect "release refuses a checkout off main" 1 'release from main, not' "$r/scripts/release.sh" release
-git -C "$r" switch -q -c main
-echo "a local edit" >>"$r/README.md"
-expect "release refuses a checkout with changes" 1 'has changes' "$r/scripts/release.sh" release
-git -C "$r" checkout -q -- README.md
-expect "release on main tags the release and its baseline" 0 'released 0\.1\.0 at [0-9a-f]{40}; tags: 0\.0\.0 0\.1\.0$' \
-  bash -o pipefail -c "RELEASE_PLAN='$scratch/first.json' '$r/scripts/release.sh' release 2>&1 | tee '$scratch/release.log'"
-expect "release names the push that delivers it" 0 '^push it: git push --atomic --follow-tags origin main$' cat "$scratch/release.log"
-release=$(git -C "$r" rev-parse HEAD)
-expect "the release commit writes the changelog and the docs.yml version, and deletes the fixture intent, nothing else" 0 '^D:\.intentional/intents/[a-z0-9-]+\.md A:CHANGELOG\.md M:docs/user/docs\.yml $' \
-  sh -c "git -C '$r' diff --name-status HEAD~1 HEAD | sort -k2 | awk '{ printf \"%s:%s \", \$1, \$2 }'; echo"
-expect "the release commit's subject names its version" 0 '^chore\(release\): 0\.1\.0$' git -C "$r" log -1 --format=%s
-expect "the release tag is on the release commit" 0 "^$release$" git -C "$r" rev-parse '0.1.0^{commit}'
-expect "the baseline is on the release commit's parent" 0 "^$base$" git -C "$r" rev-parse '0.0.0^{commit}'
-cd_check() { (cd "$r" && GITHUB_OUTPUT="$scratch/cd-output" RELEASE_TAG=$1 "$r/scripts/release-tag.sh" && cat "$scratch/cd-output"); }
-: >"$scratch/cd-output"
-expect "CD delivers the release tag" 0 '^release=true$' cd_check 0.1.0
-: >"$scratch/cd-output"
-expect "CD delivers nothing for the baseline tag" 0 '^release=false$' cd_check 0.0.0
-expect "the rehearsal after the release finds nothing to release" 0 'nothing to release' "$r/scripts/release.sh" rehearse
-expect "release refuses when no intent is pending" 1 'no pending intents' \
-  env RELEASE_PLAN="$scratch/none.json" "$r/scripts/release.sh" release
-if [ -z "${SCRIPTS_TEST_NESTED:-}" ]; then
-  expect "these script tests pass at a release commit" 0 'scripts: [0-9]+ passed, 0 failed' \
-    env SCRIPTS_TEST_NESTED=1 "$r/scripts/scripts_test.sh"
-fi
-git_test -C "$r" commit -q --allow-empty -m "test: an ordinary commit after the release"
-expect "the rehearsal at a later commit without intents finds nothing to release" 0 'nothing to release' "$r/scripts/release.sh" rehearse
+expect "a code release selects GHCR" 0 '0[.]1[.]0 carries menagerie 0[.]1[.]0, and the publish targets ghcr' \
+  "$r/scripts/release.sh"
+expect "a rehearsal leaves its source untagged" 0 '^$' git -C "$r" tag --list
+expect "a rehearsal leaves its source clean" 0 '^$' git -C "$r" status --porcelain
 
-# A second release has no new baseline.
-(cd "$r" && intentional add --release-unit menagerie:major --message "A second fixture change." >/dev/null)
+(cd "$r" && intentional add --release-unit menagerie-docs:patch --message "A docs fixture change." >/dev/null)
 git -C "$r" add .intentional/intents
-git_test -C "$r" commit -q -m "test: a second fixture intent"
-expect "a second release tags only its own version" 0 'released 0\.2\.0 at [0-9a-f]{40}; tags: 0\.2\.0$' \
-  env RELEASE_PLAN="$scratch/second.json" "$r/scripts/release.sh" release
+git_test -C "$r" commit -q -m "test: add a docs fixture intent"
+expect "a combined release uses the code tag and selects GHCR" 0 \
+  '0[.]1[.]0 carries menagerie 0[.]1[.]0, menagerie-docs 0[.]0[.]1, and the publish targets ghcr' "$r/scripts/release.sh"
 
-# A release whose only intent is for the docs unit tags the docs unit and no
-# image version: CD has nothing to deliver.
-d=$scratch/docsonly
-clone_at_head "$d"
-git -C "$d" ls-files -z '.intentional/intents/*.md' | xargs -r -0 git -C "$d" rm -q
-(cd "$d" && intentional add --release-unit menagerie-docs:patch --message "A docs fixture change." >/dev/null)
-git -C "$d" add .intentional/intents
-git_test -C "$d" commit -q -m "test: a docs-only fixture intent"
-expect "the rehearsal of a docs-only release finds no tag for CD" 0 'a docs-only release: CD has no tag to deliver' "$d/scripts/release.sh" rehearse
-git -C "$d" switch -q -c main
-expect "a docs-only release tags the docs unit and its baseline" 0 'released menagerie-docs 0\.0\.1 at [0-9a-f]{40}; tags: 0\.0\.0 menagerie-docs@0\.0\.1$' \
-  env RELEASE_PLAN="$scratch/docsonly.json" "$d/scripts/release.sh" release
-docs_release=$(git -C "$d" rev-parse HEAD)
-expect "the docs tag is on the docs-only release commit" 0 "^$docs_release$" git -C "$d" rev-parse 'menagerie-docs@0.0.1^{commit}'
-expect "a docs-only release makes no image tag" 0 '^0\.0\.0$' git -C "$d" tag --list '[0-9]*.[0-9]*.[0-9]*'
-expect "the rehearsal after a docs-only release finds nothing to release" 0 'nothing to release' "$d/scripts/release.sh" rehearse
+git -C "$r" ls-files -z '.intentional/intents/*.md' | xargs -r -0 git -C "$r" rm -q
+(cd "$r" && intentional add --release-unit menagerie-docs:patch --message "A docs fixture change." >/dev/null)
+git -C "$r" add .intentional/intents
+git_test -C "$r" commit -q -m "test: keep only a docs fixture intent"
+expect "a docs-only release selects no GHCR target" 0 \
+  'menagerie-docs@0[.]0[.]1 carries menagerie-docs 0[.]0[.]1, and the publish targets none' "$r/scripts/release.sh"
 
-# release-tag.sh: which tags cd.yml delivers.
-t=$scratch/tags
-git init -q "$t"
-git_test -C "$t" commit -q --allow-empty -m "test: tagged"
-record() { printf 'intentional release record\n\ncontract: contract-1\nversion: %s\n%s' "$1" "${2:-}"; }
-git_test -C "$t" tag -a 0.0.0 -m "$(record 0.0.0 'baseline: true')"
-git_test -C "$t" tag -a 0.1.0 -m "$(record 0.1.0 'baseline: false')"
-git_test -C "$t" tag -a 0.2.0 -m "a hand-made tag"
-git_test -C "$t" tag -a 0.3.0 -m "$(record 0.4.0)"
-git_test -C "$t" tag -a v0.5.0 -m "$(record v0.5.0)"
-git -C "$t" tag 0.6.0
-tag_check() { (cd "$t" && GITHUB_OUTPUT="$scratch/output" RELEASE_TAG=$1 "$repo/scripts/release-tag.sh" && cat "$scratch/output"); }
-: >"$scratch/output"
-expect "a release record is delivered" 0 '^release=true$' tag_check 0.1.0
-: >"$scratch/output"
-expect "the baseline record is not delivered" 0 '^release=false$' tag_check 0.0.0
-expect "a tag Intentional did not write is refused" 1 'not an Intentional release record' tag_check 0.2.0
-expect "a record of another version is refused" 1 'records another version' tag_check 0.3.0
-expect "a v-prefixed tag is refused" 1 'not a bare X\.Y\.Z' tag_check v0.5.0
-expect "a lightweight tag is refused" 1 'not an annotated tag' tag_check 0.6.0
+git -C "$r" ls-files -z '.intentional/intents/*.md' | xargs -r -0 git -C "$r" rm -q
+git_test -C "$r" commit -q -m "test: clear the fixture intents"
+expect "a rehearsal without intents finds nothing to release" 0 'nothing to release' "$r/scripts/release.sh"
 
 # github-release.sh: the real script on real tags, with a gh that records its
 # calls and answers as the real gh does for a Release's state.
@@ -149,22 +94,12 @@ git init -q "$g"
 printf '# Changelog\n\n## 0.2.0\n\n### Features\n\n- A second fixture change.\n\n## 0.1.0\n\n### Fixes\n\n- A first fixture change.\n' >"$g/CHANGELOG.md"
 git -C "$g" add CHANGELOG.md
 git_test -C "$g" commit -q -m "test: changelog"
-git_test -C "$g" tag -a 0.1.0 -m "$(record 0.1.0 'baseline: false')"
-git_test -C "$g" tag -a 0.2.0 -m "$(record 0.2.0 'baseline: false')"
-git_test -C "$g" tag -a 0.3.0 -m "$(record 0.3.0 'baseline: false')"
-git_test -C "$g" tag -a menagerie-docs@0.0.1 -m "a docs record"
-git_test -C "$g" commit -q --allow-empty -m "test: docs alone"
-git_test -C "$g" tag -a menagerie-docs@0.0.2 -m "a docs record"
-git_test -C "$g" commit -q --allow-empty -m "test: a hand-made tag"
-git_test -C "$g" tag -a 0.8.0 -m "a hand-made tag"
-git_test -C "$g" tag -a menagerie-docs@0.0.3 -m "a docs record"
-git_test -C "$g" commit -q --allow-empty -m "test: a baseline"
-git_test -C "$g" tag -a 0.0.0 -m "$(record 0.0.0 'baseline: true')"
-git_test -C "$g" tag -a menagerie-docs@0.0.4 -m "a docs record"
+git_test -C "$g" tag -a 0.2.0 -m "An older release"
+git_test -C "$g" tag -a 0.3.0 -m "A release with missing notes"
 printf '# Changelog\n\n## 0.9.0\n\n### Fixes\n\n- A later fixture change.\n' >"$g/CHANGELOG.md"
 git -C "$g" add CHANGELOG.md
 git_test -C "$g" commit -q -m "test: the highest release"
-git_test -C "$g" tag -a 0.9.0 -m "$(record 0.9.0 'baseline: false')"
+git_test -C "$g" tag -a 0.9.0 -m "The highest release"
 stub=$scratch/gh-stub
 mkdir -p "$stub/state"
 cat >"$stub/gh" <<'STUB'
@@ -192,78 +127,53 @@ gh_state() {
     shift 2
   done
 }
-gh_release() { (cd "$g" && PATH="$stub:$PATH" GITHUB_OUTPUT='' RELEASE_TAG=$1 "$repo/scripts/github-release.sh" "$2"); }
+gh_release() { (cd "$g" && PATH="$stub:$PATH" RELEASE_TAG=$1 "$repo/scripts/github-release.sh"); }
 gh_calls() { grep -- "$1" "$stub/calls"; }
 
 gh_state
-expect "a missing Release is published" 0 'published the GitHub Release of 0\.2\.0' gh_release 0.2.0 publish
+expect "a missing Release is published" 0 'published the GitHub Release of 0\.2\.0' gh_release 0.2.0
 expect "an older tag's Release is created for that existing tag and does not take Latest" 0 '^gh release create 0\.2\.0 --verify-tag --title 0\.2\.0 --latest=false --notes-file -$' gh_calls 'release create'
 expect "the notes are that version's changelog section" 0 '^notes: ### Features$' gh_calls '^notes: ### Features'
 expect "the notes hold that version's change" 0 'A second fixture change' cat "$stub/calls"
 expect "the notes leave out the older version" 1 '^0$' grep -c 'A first fixture change' "$stub/calls"
 expect "the notes leave out the heading the title repeats" 1 '^0$' grep -c 'notes: ## ' "$stub/calls"
 gh_state
-expect "the highest release is published" 0 'published the GitHub Release of 0\.9\.0' gh_release 0.9.0 publish
+expect "the highest release is published" 0 'published the GitHub Release of 0\.9\.0' gh_release 0.9.0
 expect "the highest release takes Latest" 0 '^gh release create 0\.9\.0 --verify-tag --title 0\.9\.0 --latest=true --notes-file -$' gh_calls 'release create'
-expect "the fixture tag's tree has no release tooling, as a tag from before this job has none" 128 'does not exist' git -C "$g" cat-file -e 0.2.0:scripts/github-release.sh
 gh_state 0.2.0 published
-expect "a published Release stays as it is" 0 'already published' gh_release 0.2.0 publish
+expect "a published Release stays as it is" 0 'already published' gh_release 0.2.0
 expect "a published Release gets no write" 1 '^0$' grep -c -E 'release (create|edit)' "$stub/calls"
 gh_state 0.2.0 draft
-expect "a draft Release is published" 0 'published the GitHub Release of 0\.2\.0' gh_release 0.2.0 publish
+expect "a draft Release is published" 0 'published the GitHub Release of 0\.2\.0' gh_release 0.2.0
 expect "a draft keeps its notes" 0 '^gh release edit 0\.2\.0 --draft=false --latest=false$' gh_calls 'release edit'
 expect "a draft takes no new Release" 1 '^0$' grep -c 'release create' "$stub/calls"
 gh_state 0.2.0 denied
-expect "a failed read fails, and is not a missing Release" 1 'cannot read the GitHub Release of 0\.2\.0: HTTP 403' gh_release 0.2.0 publish
+expect "a failed read fails, and is not a missing Release" 1 'cannot read the GitHub Release of 0\.2\.0: HTTP 403' gh_release 0.2.0
 expect "a failed read creates nothing" 1 '^0$' grep -c 'release create' "$stub/calls"
 gh_state
-expect "a release tag with no changelog section is refused" 1 'has no notes for 0\.3\.0' gh_release 0.3.0 publish
+expect "a release tag with no changelog section is refused" 1 'has no notes for 0\.3\.0' gh_release 0.3.0
 expect "a release tag with no changelog section creates nothing" 1 '^0$' grep -c 'release create' "$stub/calls"
 
-gh_state
-expect "a docs tag waits for the code Release on its commit" 0 '^publish=false$' gh_release menagerie-docs@0.0.1 docs-tag
-gh_state 0.1.0 draft 0.2.0 draft 0.3.0 draft
-expect "a docs tag waits for a draft code Release" 0 '^publish=false$' gh_release menagerie-docs@0.0.1 docs-tag
-gh_state 0.1.0 absent 0.2.0 published 0.3.0 published
-expect "a docs tag waits while any code Release on its commit is missing" 0 '^publish=false$' gh_release menagerie-docs@0.0.1 docs-tag
-gh_state 0.1.0 published 0.2.0 published 0.3.0 published
-expect "a docs tag publishes once the code Release is published" 0 '^publish=true$' gh_release menagerie-docs@0.0.1 docs-tag
-gh_state
-expect "a docs tag alone on its commit publishes, with no code Release" 0 '^publish=true$' gh_release menagerie-docs@0.0.2 docs-tag
-expect "a docs tag alone on its commit reads no Release" 1 '^0$' grep -c 'release view' "$stub/calls"
-expect "a hand-made bare tag does not hold a docs tag back" 0 '^publish=true$' gh_release menagerie-docs@0.0.3 docs-tag
-expect "the baseline does not hold a docs tag back" 0 '^publish=true$' gh_release menagerie-docs@0.0.4 docs-tag
-gh_state 0.1.0 denied
-expect "a failed read fails the docs tag check" 1 'cannot read the GitHub Release of 0\.1\.0' gh_release menagerie-docs@0.0.1 docs-tag
-gh_output() {
-  : >"$scratch/docs-output"
-  (cd "$g" && PATH="$stub:$PATH" GITHUB_OUTPUT="$scratch/docs-output" RELEASE_TAG=$1 "$repo/scripts/github-release.sh" docs-tag >/dev/null)
-  cat "$scratch/docs-output"
-}
-gh_state
-expect "the docs tag check writes its decision for the workflow" 0 '^publish=false$' gh_output menagerie-docs@0.0.1
-
-# The workflows wire those scripts as the contract says.
-cd_job() { yq -r "$1" "$repo/.github/workflows/cd.yml"; }
+# The code release hook runs after GHCR promotion and calls the publisher
+# only after the GitHub Release job succeeds. The docs-only hook gets its
+# own tag and skips a combined release, where the code hook publishes.
+chain_job() { yq -r "$1" "$repo/.github/workflows/release.yml"; }
+code_job() { yq -r "$1" "$repo/.github/workflows/publish-code-release.yml"; }
 docs_job() { yq -r "$1" "$repo/.github/workflows/publish-docs.yml"; }
-expect "the Release job needs the image job" 0 '^image$' cd_job '.jobs.release.needs[]'
-expect "the Release job keeps the default condition, so a failed or skipped image stops it" 0 '^null$' cd_job '.jobs.release.if'
-expect "only the Release job can write contents" 0 '^release$' cd_job '[.jobs | to_entries[] | select(.value.permissions.contents == "write") | .key] | join(",")'
-expect "the Release job names the tag the image job delivered" 0 '^true$' cd_job '(.jobs.release.steps[] | select(.run == "task release:publish") | .env.RELEASE_TAG) == (.jobs.image.steps[] | select(.run == "task release:image") | .env.RELEASE_TAG)'
-expect "the Release job runs this workflow's revision, not the tag's" 0 '^null$' cd_job '.jobs.release.steps[0].with.ref'
-expect "the Release job fetches the tag it reads" 0 '^true$' cd_job '.jobs.release.steps[0].with.fetch-tags'
-expect "only a successful Release job starts Publish docs" 0 '^release$' cd_job '.jobs.docs.needs'
-expect "only a dispatch starts Publish docs, since a tag push's completion does" 0 "^github.event_name == 'workflow_dispatch'$" cd_job '.jobs.docs.if'
-expect "Publish docs follows only a tag push's completion, so a dispatch publishes once" 0 "github.event.workflow_run.event == 'push'" docs_job '.jobs.tag.if'
-expect "starting Publish docs needs only that permission" 0 '^actions=write$' cd_job '.jobs.docs.permissions | to_entries | map(.key + "=" + .value) | join(",")'
-expect "CD names the dispatch input Publish docs reads" 0 '^true$' docs_job '.on.workflow_dispatch.inputs.ref.required'
-# shellcheck disable=SC2016
-expect "CD starts the Publish docs workflow with that tag" 0 '^gh workflow run publish-docs\.yml --ref "\$WORKFLOW_REF" -f ref="\$RELEASE_TAG"$' cd_job '.jobs.docs.steps[0].run'
-expect "the workflow CD starts exists" 0 '^Publish docs$' docs_job '.name'
-expect "only a docs tag push runs the docs tag check" 0 "^github.event_name == 'push'$" docs_job '.jobs.docs-tag.if'
-expect "the docs tag is the only tag push Publish docs takes" 0 '^menagerie-docs@\*$' docs_job '.on.push.tags[]'
-publish_if="\${{ !cancelled() && needs.tag.result != 'failure' && needs.docs-tag.result != 'failure' && (github.event_name == 'workflow_dispatch' || needs.tag.outputs.release == 'true' || needs.docs-tag.outputs.publish == 'true') }}"
-expect "publication follows only a dispatch, a CD release or the docs tag check, and no failed check" 0 '^true$' docs_job ".jobs.publish.if == \"$publish_if\""
+expect "the code hook needs GHCR promotion" 0 '^publish-ghcr$' chain_job '.jobs.hook-code-docs.needs[]'
+expect "the code hook calls Publish the Menagerie release and docs" 0 '^./.github/workflows/publish-code-release.yml$' \
+  chain_job '.jobs.hook-code-docs.uses'
+expect "the code Release needs write access" 0 '^write$' code_job '.jobs.release.permissions.contents'
+expect "the code hook publishes docs after the GitHub Release" 0 '^release$' code_job '.jobs.docs.needs'
+expect "the code hook passes the same tag to the Release and docs jobs" 0 '^true$' \
+  code_job '(.jobs.release.steps[] | select(.run == "scripts/github-release.sh") | .env.RELEASE_TAG) == .jobs.docs.with.ref'
+expect "the docs-only hook calls Publish docs" 0 '^./.github/workflows/publish-docs.yml$' chain_job '.jobs.hook-docs-only.uses'
+expect "the docs-only hook passes its unit tag" 0 "tags.*menagerie-docs" chain_job '.jobs.hook-docs-only.with.docs-tag'
+expect "the docs-only hook publishes only when its tag started the release" 0 'inputs.docs-tag == github.ref_name' \
+  docs_job '.jobs.publish.if'
+expect "Publish docs accepts a manual ref" 0 '^true$' docs_job '.on.workflow_dispatch.inputs.ref.required'
+expect "Publish docs forwards the manual, code or docs-only ref" 0 'inputs.ref [|][|] inputs.docs-tag' docs_job '.jobs.publish.with.ref'
+expect "release hooks have no tag or release triggers" 0 '^$' bash "$repo/.github/actions/intentional-release/cut/hooks.sh" "$repo" direct
 
 # require-env.sh and check-commit-subject.sh.
 expect "set variables pass" 0 '^$' env SAMPLE_ONE=1 SAMPLE_TWO=2 sh "$repo/scripts/require-env.sh" SAMPLE_ONE SAMPLE_TWO
@@ -329,15 +239,15 @@ hook_case() { # hook_case <dir>: prints the outcome lines the expectations read
   fi
   cmp -s "$scratch/child.before" "$d/template-service/src/config.rs" && echo "rust-child=unchanged" || echo "rust-child=changed"
   git -C "$d" diff --cached --quiet -- template-service/src/config.rs && echo "rust-child-index=unchanged" || echo "rust-child-index=changed"
-  git -C "$d" show :template-service/src/lib.rs | grep -qx 'fn sample_staged() {}' && echo "rust-staged=formatted" || echo "rust-staged=unformatted"
-  git -C "$d" show :template-service/src/numbers.rs | grep -qx 'fn sample_staged_child() {}' && echo "rust-staged-child=formatted" || echo "rust-staged-child=unformatted"
+  git -C "$d" show :template-service/src/lib.rs | grep -x 'fn sample_staged() {}' >/dev/null && echo "rust-staged=formatted" || echo "rust-staged=unformatted"
+  git -C "$d" show :template-service/src/numbers.rs | grep -x 'fn sample_staged_child() {}' >/dev/null && echo "rust-staged-child=formatted" || echo "rust-staged-child=unformatted"
   grep -qx 'fn   sample_unstaged() {}' "$d/template-service/src/lib.rs" && echo "rust-unstaged-hunk=kept" || echo "rust-unstaged-hunk=lost"
-  git -C "$d" show :template-service/src/lib.rs | grep -q sample_unstaged && echo "rust-unstaged-hunk-staged=yes" || echo "rust-unstaged-hunk-staged=no"
+  git -C "$d" show :template-service/src/lib.rs | grep sample_unstaged >/dev/null && echo "rust-unstaged-hunk-staged=yes" || echo "rust-unstaged-hunk-staged=no"
   cmp -s "$scratch/unrelated.before" "$d/backend/internal/jobs/run.go" && echo "unrelated=unchanged" || echo "unrelated=changed"
   git -C "$d" diff --cached --quiet -- backend/internal/jobs/run.go && echo "unrelated-index=unchanged" || echo "unrelated-index=changed"
-  git -C "$d" show ":$staged_file" | grep -qx 'func sampleStaged() {}' && echo "staged=formatted" || echo "staged=unformatted"
+  git -C "$d" show ":$staged_file" | grep -x 'func sampleStaged() {}' >/dev/null && echo "staged=formatted" || echo "staged=unformatted"
   grep -qx 'func   sampleUnstaged() {}' "$d/$staged_file" && echo "unstaged-hunk=kept" || echo "unstaged-hunk=lost"
-  git -C "$d" show ":$staged_file" | grep -q sampleUnstaged && echo "unstaged-hunk-staged=yes" || echo "unstaged-hunk-staged=no"
+  git -C "$d" show ":$staged_file" | grep sampleUnstaged >/dev/null && echo "unstaged-hunk-staged=yes" || echo "unstaged-hunk-staged=no"
 }
 h=$scratch/hooks
 clone_at_head "$h"
@@ -374,13 +284,13 @@ expect "commit-msg reports the invalid subject read from that path" 1 'not a con
 # and a job that lacks a tool its task needs.
 wfs=$scratch/workflows
 mkdir -p "$wfs"
-yq '.jobs.tag.steps |= ([.[] | select(.uses == null or (.uses | test("^actions/checkout") | not))])' \
-  "$repo/.github/workflows/cd.yml" >"$wfs/cd.yml"
+yq '.jobs.release-rehearsal.steps |= ([.[] | select(.uses == null or (.uses | test("^actions/checkout") | not))])' \
+  "$repo/.github/workflows/ci.yml" >"$wfs/no-checkout.yml"
 yq '.jobs.test.steps |= ([.[] | select(.run != "task tools:install:linters")])' "$repo/.github/workflows/ci.yml" >"$wfs/ci.yml"
-expect "the workflow check passes this repository's workflows" 0 'checked [0-9]+ task steps in 5 workflows' \
+expect "the workflow check passes this repository's workflows" 0 'checked [0-9]+ task steps in [0-9]+ workflows' \
   sh -c "cd '$repo' && node scripts/check-workflows.mjs"
-expect "the workflow check refuses a task before checkout" 1 'tag step [0-9]+ runs task release:tag before a step checks out' \
-  sh -c "cd '$repo' && node scripts/check-workflows.mjs '$wfs/cd.yml'"
+expect "the workflow check refuses a task before checkout" 1 'release-rehearsal step [0-9]+ runs task release:rehearse before a step checks out' \
+  sh -c "cd '$repo' && node scripts/check-workflows.mjs '$wfs/no-checkout.yml'"
 expect "the workflow check refuses a job missing a tool its task needs" 1 'ci.yml test runs task test without an earlier task:tools:install:linters' \
   sh -c "cd '$repo' && node scripts/check-workflows.mjs '$wfs/ci.yml'"
 

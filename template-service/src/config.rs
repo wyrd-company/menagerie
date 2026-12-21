@@ -6,10 +6,9 @@
 //! `template-service.candidate-folder`, with the workspace service's rules
 //! for each: the root is cleaned lexically and never `/`, an empty socket or
 //! folder takes the default, and the candidate folder is clean, never `/`,
-//! and neither inside the root nor containing it. Other members are ignored
-//! here, `templates` included: the workspace service names each template's
-//! address in its requests. Toha's storage folder is this service's own
-//! `-data` flag, not a configuration key.
+//! and neither inside the root nor containing it. This service ignores other members.
+//! The workspace service names each template address in its requests.
+//! The `-data` flag sets Toha's storage folder.
 use serde::Deserialize;
 use std::path::{Component, Path, PathBuf};
 
@@ -209,7 +208,7 @@ mod tests {
     #[test]
     fn reads_only_its_members_and_applies_defaults() {
         let settings = Settings::parse(
-            "workspace-root: /srv/spaces/./\nworkspace-repository: git@example.invalid:o/r\noidc: {issuer: x, client-id: y}\nwyrwood-directory: /run/wyrwood\nregistry-credentials:\n  kv-mount: kv\n  registries:\n    - {registry: registry.example.invalid, path: registries/sample}\ntemplates:\n  - {id: sample-one, name: Sample, address: 'https://example.invalid/t'}\n",
+            "workspace-root: /srv/spaces/./\nworkspace-repository: git@example.invalid:o/r\noidc: {issuer: x, client-id: y}\nwyrwood-directory: /run/wyrwood\nregistry-credentials:\n  kv-mount: kv\n  registries:\n    - {registry: registry.example.invalid, path: registries/sample}\n",
             Path::new(DATA),
         )
         .unwrap();
@@ -223,26 +222,6 @@ mod tests {
             settings.candidate_folder,
             PathBuf::from(DEFAULT_CANDIDATE_FOLDER)
         );
-    }
-
-    #[test]
-    fn reads_nothing_of_the_templates_key() {
-        for templates in [
-            "templates:\n  - {id: sample-one, name: Sample, address: 'https://example.invalid/t'}\n",
-            "templates: [{id: Bad, name: '', address: a, extra: 1}, {id: Bad}]\n",
-            "templates: {not: a list}\n",
-        ] {
-            let settings = Settings::parse(
-                &format!("workspace-root: /srv\n{templates}"),
-                Path::new(DATA),
-            )
-            .unwrap();
-            assert_eq!(
-                settings.workspace_root,
-                PathBuf::from("/srv"),
-                "{templates}"
-            );
-        }
     }
 
     #[test]
@@ -282,7 +261,7 @@ template-service: {candidate-folder: /srv/candidates}
     #[test]
     fn rejects_invalid_members() {
         for (text, needle) in [
-            ("templates: []\n", "workspace-root is required"),
+            ("listen: :8080\n", "workspace-root is required"),
             ("workspace-root: relative\n", "must be an absolute folder"),
             ("workspace-root: /\n", "must be an absolute folder"),
             ("workspace-root: /srv/..\n", "must be an absolute folder"),
