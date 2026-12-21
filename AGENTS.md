@@ -26,6 +26,12 @@ Use `task` verbs: `task --list`. `task check` is CI. The live suites
 - Versions live in Intentional tags without a `v`. Every pull request with a
   user-visible change carries its own intent, written with `intentional add`.
 
+## After publishing a release
+
+Start an independent top-level thread on the `homelab` environment.
+
+Use the `homelab` project to upgrade our Menagerie installs and verify health.
+
 ## Do not touch
 
 - `CHANGELOG.md` (Intentional writes it), `.intentional/intents/` except
