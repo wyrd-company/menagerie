@@ -32,6 +32,8 @@ Start an independent top-level thread on the `homelab` environment.
 
 Use the `homelab` project to upgrade our Menagerie installs and verify health.
 
+Include the published Menagerie tag in the new thread's prompt.
+
 ## Do not touch
 
 - `CHANGELOG.md` (Intentional writes it), `.intentional/intents/` except
