@@ -22,6 +22,7 @@ import (
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 )
@@ -815,7 +816,7 @@ func recordIndex(repo *git.Repository, paths []string, result map[string]entry, 
 	for _, p := range paths {
 		changed[p] = true
 	}
-	removeEntries(idx, func(name string) bool { return changed[name] })
+	removeEntries(idx, func(e *index.Entry) bool { return changed[e.Name] })
 	for _, p := range paths {
 		e := result[p]
 		if !e.present() {
