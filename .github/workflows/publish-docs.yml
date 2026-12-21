@@ -100,7 +100,7 @@ jobs:
     permissions:
       contents: read
     # ryl disable-line rule:line-length
-    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@1415f84341b1119357fd744ff8fa9abcce2740c0 # 2.4.0
+    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@5b0c4d53299c778e83426e0946274ba715447f92 # 2.6.0
     with:
       ref: ${{ inputs.ref || github.event.workflow_run.head_branch || github.ref_name }}
       feature: ${{ inputs.feature || false }}
