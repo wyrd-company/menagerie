@@ -794,7 +794,9 @@ proposed-design:
     restart, and its consumer directory and sockets stay. A change answered
     `revision-differs` came after another one: Menagerie reads the binding
     and decides again, once, and a second `revision-differs` fails the job
-    as `binding-changed`. A `bind` or a change answered `pending` was saved
+    as `binding-changed`. A change answered `not-found` drops the recorded ID
+    and resolves the name again within the same once-only retry; a second
+    `not-found` fails as `binding-refused`. A `bind` or a change answered `pending` was saved
     and not applied: Menagerie reads the binding and sends the same `bind`
     again, or the same change at the binding's new revision, up to three
     times one second apart within `provisioning.readiness-wait`. A
