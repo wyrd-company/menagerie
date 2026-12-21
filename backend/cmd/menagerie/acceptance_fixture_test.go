@@ -169,11 +169,11 @@ func TestAcceptanceFixture(t *testing.T) {
 	chownTree(t, rootDir)
 
 	site := fmt.Sprintf("http://localhost:%d", port)
-	group := p.admin(http.MethodPost, "/api/user-groups", map[string]any{"friendlyName": "Managers", "name": auth.ManagersGroup})
-	other := p.admin(http.MethodPost, "/api/user-groups", map[string]any{"friendlyName": "Other", "name": "other"})
+	group := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Managers", "name": auth.ManagersGroup})
+	other := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Other", "name": "other"})
 	p.user("sample-manager", "Sample", "Manager", group["id"].(string))
 	p.user("sample-other", "Sample", "Other", other["id"].(string))
-	client := p.admin(http.MethodPost, "/api/oidc/clients", map[string]any{"name": "Menagerie sample", "callbackURLs": []string{site + auth.CallbackPath}, "isPublic": true, "pkceEnabled": true})
+	client := p.admin(http.MethodPost, "/clients", map[string]any{"name": "Menagerie sample", "callbackURLs": []string{site + auth.CallbackPath}, "isPublic": true, "pkceEnabled": true})
 	provisioning, menagerieKeys, menageriePolicy := "", []string{"sample-git"}, ""
 	if provisioned != nil {
 		provisioning = provisioned.config

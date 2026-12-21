@@ -134,7 +134,7 @@ func startPocketIDAt(t *testing.T, hostIP string, port int) *pocketID {
 func (p *pocketID) admin(method, path string, body any) map[string]any {
 	p.t.Helper()
 	data, _ := json.Marshal(body)
-	req, _ := http.NewRequest(method, p.url+path, bytes.NewReader(data))
+	req, _ := http.NewRequest(method, p.url+"/api/admin"+path, bytes.NewReader(data))
 	req.Header.Set("X-API-KEY", p.apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -142,19 +142,20 @@ func (p *pocketID) admin(method, path string, body any) map[string]any {
 		p.t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		detail, _ := io.ReadAll(resp.Body)
+		p.t.Fatalf("%s %s answered %d: %s", method, req.URL.Path, resp.StatusCode, detail)
+	}
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	if resp.StatusCode >= 300 {
-		p.t.Fatalf("%s %s answered %d", method, path, resp.StatusCode)
-	}
 	return out
 }
 
 func (p *pocketID) user(username, first, last string, groupID string) {
 	p.t.Helper()
-	u := p.admin(http.MethodPost, "/api/users", map[string]any{"username": username, "email": username + "@example.test", "firstName": first, "lastName": last, "isAdmin": false})
+	u := p.admin(http.MethodPost, "/users", map[string]any{"username": username, "email": username + "@example.test", "firstName": first, "lastName": last, "isAdmin": false})
 	if groupID != "" {
-		p.admin(http.MethodPut, "/api/user-groups/"+groupID+"/users", map[string]any{"userIds": []any{u["id"]}})
+		p.admin(http.MethodPut, "/user-groups/"+groupID+"/users", map[string]any{"userIds": []any{u["id"]}})
 	}
 }
 
@@ -253,14 +254,24 @@ func fetch(t *testing.T, c *http.Client, method, target string, body io.Reader, 
 	return step{resp.StatusCode, resp.Header.Get("Location"), string(b), resp.Request.URL}
 }
 
+func (p *pocketID) redeemSignInCode(t *testing.T, c *http.Client, username string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"token": p.signInLink(username)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := fetch(t, c, http.MethodPost, p.url+"/api/one-time-access-token", bytes.NewReader(body), http.Header{"Content-Type": {"application/json"}})
+	if s.status != http.StatusOK {
+		t.Fatalf("one-time sign-in answered %d %s", s.status, s.body)
+	}
+}
+
 // signIn signs c into Pocket ID as username, opens target on Menagerie and
 // grants consent when Pocket ID asks for it, the way its own page does.
 // It returns the last step and the callback URL Menagerie answered.
 func (p *pocketID) signIn(t *testing.T, c *http.Client, username, target string) (step, string) {
 	t.Helper()
-	if s := fetch(t, c, http.MethodPost, p.url+"/api/one-time-access-token/"+p.signInLink(username), nil, nil); s.status != http.StatusOK {
-		t.Fatalf("one-time sign-in answered %d", s.status)
-	}
+	p.redeemSignInCode(t, c, username)
 	var callback string
 	c.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
 		if req.URL.Path == auth.CallbackPath {
@@ -307,11 +318,11 @@ func TestSignInThroughPocketID(t *testing.T) {
 	}
 	site := fmt.Sprintf("http://localhost:%d", l.Addr().(*net.TCPAddr).Port)
 
-	group := p.admin(http.MethodPost, "/api/user-groups", map[string]any{"friendlyName": "Managers", "name": auth.ManagersGroup})
-	other := p.admin(http.MethodPost, "/api/user-groups", map[string]any{"friendlyName": "Other", "name": "other"})
+	group := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Managers", "name": auth.ManagersGroup})
+	other := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Other", "name": "other"})
 	p.user("sample-manager", "Sample", "Manager", group["id"].(string))
 	p.user("sample-other", "Sample", "Other", other["id"].(string))
-	client := p.admin(http.MethodPost, "/api/oidc/clients", map[string]any{"name": "Menagerie sample", "callbackURLs": []string{site + auth.CallbackPath}, "isPublic": true, "pkceEnabled": true})
+	client := p.admin(http.MethodPost, "/clients", map[string]any{"name": "Menagerie sample", "callbackURLs": []string{site + auth.CallbackPath}, "isPublic": true, "pkceEnabled": true})
 	if _, ok := client["createdSecret"]; ok {
 		t.Fatal("public client was given a secret")
 	}

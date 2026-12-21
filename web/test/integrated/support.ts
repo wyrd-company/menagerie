@@ -34,12 +34,20 @@ export async function control(
 export async function signIn(page: Page, user: string, target = "/") {
   const { url } = await control(page.request, "GET", `/signin-link?user=${user}`);
   await page.goto(url);
-  // The link's page exchanges its code in the browser, then leaves /login/:
-  // only then does Pocket ID hold the session Menagerie's sign-in needs.
-  await page.waitForURL((u) => !u.pathname.startsWith("/lc/") && !u.pathname.startsWith("/login/"));
+  // Pocket ID fills the code from the link and waits for confirmation.
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const signedIn = page.waitForURL(
+    (u) => !u.pathname.startsWith("/lc/") && !u.pathname.startsWith("/login/"),
+  );
+  const staySignedIn = page.getByRole("button", { name: "Stay signed in", exact: true });
+  // Pocket ID prompts only when this browser has no saved choice.
+  if (await Promise.race([staySignedIn.waitFor().then(() => true), signedIn.then(() => false)])) {
+    await staySignedIn.click();
+  }
+  await signedIn;
   await page.goto(info.site + target);
   if (new URL(page.url()).pathname === "/interaction") {
-    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: /^Continue to / }).click();
     await page.waitForURL((u) => u.origin === new URL(info.site).origin);
   }
 }

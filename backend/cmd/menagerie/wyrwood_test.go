@@ -250,9 +250,9 @@ func startWyrwood(t *testing.T, p *pocketID) *wyrwoodSite {
 	httpPort, sshPort := freePort(t), freePort(t)
 	w.site = fmt.Sprintf("http://localhost:%d", httpPort)
 	w.sshAddr = fmt.Sprintf("127.0.0.1:%d", sshPort)
-	operators := p.admin(http.MethodPost, "/api/user-groups", map[string]any{"friendlyName": "Wyrwood operators", "name": wyrwoodOperatorsGroup})
+	operators := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Wyrwood operators", "name": wyrwoodOperatorsGroup})
 	p.user("sample-operator", "Sample", "Operator", operators["id"].(string))
-	client := p.admin(http.MethodPost, "/api/oidc/clients", map[string]any{"name": "Wyrwood sample", "callbackURLs": []string{w.site + "/auth/callback"}, "isPublic": false, "pkceEnabled": false})
+	client := p.admin(http.MethodPost, "/clients", map[string]any{"name": "Wyrwood sample", "callbackURLs": []string{w.site + "/auth/callback"}, "isPublic": false, "pkceEnabled": false})
 	// Pocket ID returns a confidential client's secret once, on creation.
 	created, _ := client["createdSecret"].(map[string]any)
 	value, ok := created["secret"].(string)
@@ -401,9 +401,7 @@ func (w *wyrwoodSite) stopController() { w.controller.stop() }
 func (w *wyrwoodSite) signIn() {
 	t := w.t
 	t.Helper()
-	if s := fetch(t, w.operator, http.MethodPost, w.p.url+"/api/one-time-access-token/"+w.p.signInLink("sample-operator"), nil, nil); s.status != http.StatusOK {
-		t.Fatalf("one-time sign-in answered %d", s.status)
-	}
+	w.p.redeemSignInCode(t, w.operator, "sample-operator")
 	s := fetch(t, w.operator, http.MethodPost, w.site+"/auth/start", strings.NewReader(""), http.Header{"Content-Type": {"application/x-www-form-urlencoded"}})
 	if s.status >= 300 && s.status < 400 && strings.HasPrefix(s.location, "/interaction?interaction=") {
 		id := strings.TrimPrefix(s.location, "/interaction?interaction=")

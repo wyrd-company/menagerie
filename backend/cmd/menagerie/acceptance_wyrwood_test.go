@@ -257,9 +257,9 @@ func TestImageWyrwood(t *testing.T) {
 
 	port := freePort(t)
 	site := fmt.Sprintf("http://localhost:%d", port)
-	group := p.admin(http.MethodPost, "/api/user-groups", map[string]any{"friendlyName": "Managers", "name": auth.ManagersGroup})
+	group := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Managers", "name": auth.ManagersGroup})
 	p.user("sample-manager", "Sample", "Manager", group["id"].(string))
-	client := p.admin(http.MethodPost, "/api/oidc/clients", map[string]any{"name": "Menagerie sample", "callbackURLs": []string{site + auth.CallbackPath}, "isPublic": true, "pkceEnabled": true})
+	client := p.admin(http.MethodPost, "/clients", map[string]any{"name": "Menagerie sample", "callbackURLs": []string{site + auth.CallbackPath}, "isPublic": true, "pkceEnabled": true})
 	var operatorKeys struct {
 		HostKey     string
 		PendingKeys []struct{ Label, Fingerprint string }
