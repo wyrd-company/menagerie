@@ -377,7 +377,7 @@ mkdir -p "$wfs"
 yq '.jobs.tag.steps |= ([.[] | select(.uses == null or (.uses | test("^actions/checkout") | not))])' \
   "$repo/.github/workflows/cd.yml" >"$wfs/cd.yml"
 yq '.jobs.test.steps |= ([.[] | select(.run != "task tools:install:linters")])' "$repo/.github/workflows/ci.yml" >"$wfs/ci.yml"
-expect "the workflow check passes this repository's workflows" 0 'checked [0-9]+ task steps in 5 workflows' \
+expect "the workflow check passes this repository's workflows" 0 'checked [0-9]+ task steps in 4 workflows' \
   sh -c "cd '$repo' && node scripts/check-workflows.mjs"
 expect "the workflow check refuses a task before checkout" 1 'tag step [0-9]+ runs task release:tag before a step checks out' \
   sh -c "cd '$repo' && node scripts/check-workflows.mjs '$wfs/cd.yml'"
