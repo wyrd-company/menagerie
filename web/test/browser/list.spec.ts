@@ -313,6 +313,21 @@ test("signs out with a POST to the logout route", async ({ page }) => {
   await expect(page).toHaveURL(/\/auth\/login/);
 });
 
+test("links to the Menagerie GitHub new-issue page in the footer", async ({ page }) => {
+  await page.goto("/");
+  const link = page.getByRole("contentinfo").getByRole("link", { name: "Report an issue" });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute(
+    "href",
+    "https://github.com/wyrd-company/menagerie/issues/new",
+  );
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  const box = await link.boundingBox();
+  expect(box && box.width >= 24 && box.height >= 24).toBeTruthy();
+  await expectNoHorizontalScroll(page);
+});
+
 test.describe("narrow viewport", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
