@@ -35,7 +35,6 @@ const needs = {
   "release:image": ["docker/setup-qemu-action", "docker/setup-buildx-action", "docker/login-action"],
   "settings:credentials": [],
   "settings:apply": [],
-  "audit:summary": [],
   "tools:install:linters": [go, rust],
   "tools:install:intentional": [rust],
   "tools:install:lefthook": [go],
