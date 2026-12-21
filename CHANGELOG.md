@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0
+
+### Breaking
+
+- Remove the templates configuration key. If you are upgrading from 0.4.2 or earlier with templates in your configuration, start 0.5.0 first to import them. Remove the templates key and its entries before starting 0.6.0. Register templates in the web interface.
+- Upgrade to Toha 0.6.0. Menagerie now supports declared template versions, refuses declared-version downgrades, and lets templates use previous answers during upgrades. Toha records the inputs needed to replay earlier renders in line 2 of .toha.json. Once a workspace moves to line 2, Menagerie 0.5.x can no longer read its applied record.
+
+### Features
+
+- Add a Report an issue link in the web interface footer pointing to the Menagerie GitHub repository.
+- Cancel a create interview while it waits for answers to free the workspace name for a new create.
+
+### Fixes
+
+- Back up conflicted upgrades with the conflict markers intact, and preserve applied versions recorded by version checks during Upgrade and Apply branch jobs.
+- Refuse template repository paths with ambiguous segments or SSH home-relative paths.
+- Keep policy failures visible for nameless workspaces and retry replaced bindings during provisioning.
+
 ## 0.5.4
 
 ### Fixes

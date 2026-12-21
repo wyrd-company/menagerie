@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.11
+
+### Fixes
+
+- Explain how to cancel a create interview from the workspace job list.
+- Clarify how to register a public OIDC client with Pocket ID v3.
+- Document the workspace deletion change in Menagerie 0.5.4 and the checks to make before upgrading scripts that submit delete jobs.
+- Document how to import existing template registrations and remove the templates configuration key before upgrading to 0.6.0.
+
 ## 0.2.10
 
 ### Fixes
