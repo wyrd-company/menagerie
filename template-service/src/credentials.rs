@@ -775,7 +775,7 @@ mod tests {
 
     /// Every kind a fetch can fail with has its own fixed sentence, and any
     /// other kind the general one.
-    const WITHHELD: [(&str, &str); 11] = [
+    const WITHHELD: [(&str, &str); 13] = [
         (
             "template-resolve-failed",
             "the template could not be fetched; the Git host refused or failed the request",
@@ -787,6 +787,14 @@ mod tests {
         (
             "template-stale-revision",
             "the template's approved revision is stale",
+        ),
+        (
+            "template-version-mismatch",
+            "the applied record's template version differs from the declaration at its recorded revision",
+        ),
+        (
+            "stale-baseline",
+            "the applied record changed since the baseline was staged",
         ),
         ("template-ambiguous", "the template's name is ambiguous"),
         (
