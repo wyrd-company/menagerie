@@ -397,19 +397,6 @@ tasks:
     cmds:
       - scripts/apply-settings.sh
 
-  audit:summary:
-    desc: Append the scheduled audit outcome to the GitHub job summary
-    requires:
-      vars: [GITHUB_STEP_SUMMARY, AIRLOCK_OUTCOME, AIRLOCK_COMPLETE]
-    cmds:
-      - |
-        {
-          echo "## Airlock audit"
-          echo
-          echo "- Outcome: \`$AIRLOCK_OUTCOME\`"
-          echo "- Complete: \`$AIRLOCK_COMPLETE\`"
-        } >> "$GITHUB_STEP_SUMMARY"
-
   check:
     desc: Everything CI runs; run this before pushing
     cmds:
