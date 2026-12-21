@@ -70,9 +70,13 @@ type applying struct {
 	// running is whether the devcontainer ran before the apply stopped
 	// it; stopped is whether the apply has left it stopped.
 	running, stopped bool
-	// record is the applied version the planned merge's applied record
-	// gives the workspace, when the merge changes the record.
-	record *store.AppliedVersion
+	// record is the version change the planned merge makes, when it
+	// touches the applied record.
+	record *appliedVersionChange
+}
+
+type appliedVersionChange struct {
+	previous, next store.AppliedVersion
 }
 
 func (a *applying) run(ctx context.Context, run *jobs.Run) error {
@@ -172,11 +176,11 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 		return a.resume(ctx, run, &jobs.Failure{Kind: KindApplyFailed, Err: fmt.Errorf("applying branch %s failed: %w; nothing was applied", a.branch, err)})
 	}
 	fmt.Fprintf(run.Log(""), "applied branch %s (%s): the workspace branch moved from %s to %s\n", a.branch, applied.Outcome, applied.Before, applied.Hash)
-	if a.record != nil {
-		if err := a.w.opts.Data.SetAppliedVersion(context.WithoutCancel(ctx), a.name, *a.record); err != nil {
-			fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", a.record.Version, err)
+	if record := a.record; record != nil {
+		if err := a.w.opts.Data.SetAppliedVersionIfUnchanged(context.WithoutCancel(ctx), a.name, record.previous, record.next); err != nil {
+			fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", record.next.Version, err)
 		} else {
-			fmt.Fprintf(run.Log(""), "the workspace's applied version is now %s, at commit %q\n", a.record.Version, a.record.Commit)
+			fmt.Fprintf(run.Log(""), "the workspace's applied version is now %s, at commit %q\n", record.next.Version, record.next.Commit)
 		}
 	}
 
@@ -284,9 +288,9 @@ func (a *applying) plan(ctx context.Context, run *jobs.Run, fetched, head plumbi
 // or, while that version is unknown, its found tag's commit must be the
 // record's and descend from the applied commit, as an upgrade checks.
 // Anything else refuses the apply as not-applicable, naming both versions
-// or commits, quoted. It returns the applied version the record gives, or
-// nil when the merge leaves the record as it is.
-func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*store.AppliedVersion, error) {
+// or commits, quoted. It returns the stored applied version and the one
+// the record gives, or nil when the merge leaves the record as it is.
+func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*appliedVersionChange, error) {
 	change, err := plan.Change(a.folder, registry.RecordName, recordLimit)
 	if err != nil {
 		return nil, &jobs.Failure{Kind: KindApplyFailed, Err: fmt.Errorf("reading the applied record branch %s would write failed: %w; nothing was applied", a.branch, err)}
@@ -338,7 +342,7 @@ func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*store.Appli
 	if found.Version == tpl.CurrentVersion && tpl.CurrentMoved() {
 		return nil, refuse("the branch's applied record names version %s, whose tag has moved since Menagerie recorded it; upgrade the template to that version again first", found.Version)
 	}
-	out := &store.AppliedVersion{Version: found.Version, Commit: record.Commit}
+	out := &appliedVersionChange{previous: applied, next: store.AppliedVersion{Version: found.Version, Commit: record.Commit}}
 	if applied.Version != "" {
 		if registry.Newer(applied.Version, found.Version) {
 			return nil, refuse("the branch's applied record names version %s, older than the workspace's version %s", found.Version, applied.Version)

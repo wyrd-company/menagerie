@@ -95,6 +95,10 @@ func (t Template) CurrentMoved() bool {
 // record names one.
 type AppliedVersion struct{ Version, Commit string }
 
+// ErrAppliedVersionChanged means a job's snapshot no longer matches the
+// workspace's stored applied version and commit.
+var ErrAppliedVersionChanged = errors.New("the workspace's applied version or commit changed during the job")
+
 // ErrTemplateExists means a template of that source is registered. A
 // *TemplateExistsError carries it.
 var ErrTemplateExists = errors.New("a template of this source is registered")
@@ -377,6 +381,27 @@ func (t *Tx) AppliedVersion(workspace string) (AppliedVersion, error) {
 // the next version check of its template completes it from the commit.
 func (s *Store) SetAppliedVersion(ctx context.Context, workspace string, applied AppliedVersion) error {
 	return s.Update(ctx, func(t *Tx) error { return t.SetAppliedVersion(workspace, applied) })
+}
+
+// SetAppliedVersionIfUnchanged records applied only while the workspace's
+// stored version and commit both match previous, or is ErrAppliedVersionChanged.
+func (s *Store) SetAppliedVersionIfUnchanged(ctx context.Context, workspace string, previous, applied AppliedVersion) error {
+	return s.Update(ctx, func(t *Tx) error {
+		result, err := t.exec(`UPDATE workspaces SET applied_version = ?, applied_commit = ?
+			WHERE name = ? AND applied_version IS ? AND applied_commit IS ?`,
+			nullable(applied.Version), nullable(applied.Commit), workspace, nullable(previous.Version), nullable(previous.Commit))
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("Menagerie's data: %w", err)
+		}
+		if n == 0 {
+			return ErrAppliedVersionChanged
+		}
+		return nil
+	})
 }
 
 // AppliedVersion reads what Menagerie knows of the version last applied to a
