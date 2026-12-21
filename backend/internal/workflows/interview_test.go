@@ -93,6 +93,9 @@ func TestOnlyOneAnswerAtATimeAndTheSlotIsHeldThroughout(t *testing.T) {
 	if status, body := w.answer(t, job, sessionAsking); status != 409 || !strings.Contains(body, `"kind":"job-not-waiting"`) {
 		t.Fatalf("concurrent answer %d %s", status, body)
 	}
+	if status, body := w.do(t, http.MethodPost, "/api/jobs/"+job.ID()+"/cancel", ""); status != 409 || !strings.Contains(body, "job-not-waiting") {
+		t.Errorf("cancel during answer %d %s", status, body)
+	}
 	if active, ok := w.manager.Active("alpha"); !ok || active.ID() != job.ID() {
 		close(hold)
 		t.Fatalf("the slot is not held during an answer")
@@ -161,6 +164,40 @@ func TestAFlowEndEndsTheJobWithoutWriting(t *testing.T) {
 	again := w.startJob(t, "create", "alpha", "sample")
 	if snap := waitEnded(t, again); snap.State != jobs.Ended {
 		t.Fatalf("immediate end %+v", snap)
+	}
+}
+
+func TestCancelWaitingCreateReleasesItsName(t *testing.T) {
+	w := newWorld(t)
+	w.tmpl.answerInterview = func(templates.Selector, json.RawMessage, json.RawMessage) (*templates.Reply, error) {
+		return reply(templates.Questions, sessionAsking, `{"status":"questions"}`), nil
+	}
+	job := w.startJob(t, "create", "alpha", "sample")
+	last := waitWaiting(t, job, 0)
+	if status, body := w.answer(t, job, sessionAsking); status != 200 {
+		t.Fatalf("first answer %d %s", status, body)
+	}
+	waitWaiting(t, job, last.ID)
+	if status, body := w.do(t, http.MethodPost, "/api/jobs/"+job.ID()+"/cancel", ""); status != 204 || body != "" {
+		t.Fatalf("cancel %d %s", status, body)
+	}
+	if snap := job.Snapshot(); snap.State != jobs.Ended || snap.Error != nil || result(job) != `{"state":"ended","error":null}` {
+		t.Fatalf("cancelled job %+v, result %s", snap, result(job))
+	}
+	if _, err := os.Lstat(filepath.Join(w.root, "alpha")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat cancelled workspace: %v", err)
+	}
+	// A replacement create can start as soon as the cancel request returns.
+	again := w.startJob(t, "create", "alpha", "sample")
+	waitWaiting(t, again, 0)
+	if status, body := w.do(t, http.MethodPost, "/api/jobs/"+job.ID()+"/cancel", ""); status != 409 || !strings.Contains(body, "job-not-waiting") {
+		t.Fatalf("cancel ended job %d %s", status, body)
+	}
+	if status, body := w.answer(t, job, sessionAsking); status != 409 || !strings.Contains(body, "job-not-waiting") {
+		t.Fatalf("answer cancelled job %d %s", status, body)
+	}
+	if status, body := w.do(t, http.MethodPost, "/api/jobs/absent/cancel", ""); status != 404 || !strings.Contains(body, "job-not-found") {
+		t.Fatalf("cancel unknown job %d %s", status, body)
 	}
 }
 

@@ -54,6 +54,10 @@ async function expectResponse(path: string, method: string, response: Response):
     Object.keys(operation!.responses),
     `${method} ${path} does not declare ${status}`,
   ).toContain(status);
+  if (status === "204") {
+    expect(await response.text()).toBe("");
+    return;
+  }
   const body = (await response.json()) as unknown;
   const declared = operation!.responses[status] as { $ref?: string };
   const ref = declared.$ref
@@ -621,6 +625,28 @@ describe("the fixture server keeps the workspace API contract", () => {
     });
   });
 
+  it("cancels a waiting create and makes the name available", async () => {
+    await post("/__fixture/reset", {});
+    const input = { operation: "create", workspace: "sample-space", templateId: "sample-kit" };
+    const job = (await (await post("/api/jobs", input)).json()) as { jobId: string };
+    await readEvents(job.jobId, (types) => types.includes("interview"));
+    const path = "/api/jobs/{id}/cancel";
+    const cancel = (id: string) => call(`/api/jobs/${id}/cancel`, { method: "POST" });
+    const cancelled = await cancel(job.jobId);
+    expect(cancelled.status).toBe(204);
+    await expectResponse(path, "post", cancelled);
+    const all = await readEvents(job.jobId, (types) => types.includes("result"));
+    expectEvents(all);
+    expect(JSON.parse(all.at(-1)!.data)).toEqual({ state: "ended", error: null });
+    expect(await expectResponse(path, "post", await cancel(job.jobId))).toMatchObject({
+      error: { kind: "job-not-waiting" },
+    });
+    expect(await expectResponse(path, "post", await cancel("missing"))).toMatchObject({
+      error: { kind: "job-not-found" },
+    });
+    expect((await post("/api/jobs", input)).status).toBe(202);
+  });
+
   it("answers a conflicted upgrade with the contract's result and apply", async () => {
     await post("/__fixture/reset", {});
     await post("/__fixture/options", { upgradeDocument: "uncovered" });
@@ -632,6 +658,13 @@ describe("the fixture server keeps the workspace API contract", () => {
     ).json()) as { jobId: string };
     const events = await readEvents(job.jobId, (types) => types.includes("interview"));
     const reply = parseInterviewReply(events.find((e) => e.type === "interview")!.data);
+    expect(
+      await expectResponse(
+        "/api/jobs/{id}/cancel",
+        "post",
+        await call(`/api/jobs/${job.jobId}/cancel`, { method: "POST" }),
+      ),
+    ).toMatchObject({ error: { kind: "job-not-waiting" } });
     await call(`/api/jobs/${job.jobId}/answers`, {
       method: "POST",
       body: `{"session":${reply.session},"submission":${JSON.stringify({ template: reply.document?.context.template, answers: { region: "north" } })}}`,

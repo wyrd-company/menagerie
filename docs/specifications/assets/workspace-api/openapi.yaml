@@ -698,6 +698,26 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /api/jobs/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      operationId: cancelJob
+      summary: Cancel a create interview waiting for answers.
+      description: >-
+        Takes no request body. Cancellation and answering are mutually exclusive.
+        The job ends as `ended`, without creating a workspace folder.
+      responses:
+        "204":
+          description: The job ended and the workspace name is available for a new create.
+        "404":
+          description: No job with this ID in this process (job-not-found).
+          $ref: "#/components/responses/Error"
+        "409":
+          description: The job is not a create waiting for answers (job-not-waiting).
+          $ref: "#/components/responses/Error"
+        "500":
+          $ref: "#/components/responses/Error"
   /api/jobs/{id}/events:
     parameters:
       - $ref: "#/components/parameters/JobID"

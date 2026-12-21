@@ -251,6 +251,11 @@ template's questions. Answers that the template refuses come back marked on
 their questions, with your answers kept, so you can correct them and send
 again. Nothing is written until the interview is complete.
 
+While a create job shows **Awaiting answers**, choose **Cancel create** to end
+the interview and free the workspace name for a new create. If you closed the
+interview, open the create job from **Jobs since Menagerie started** on the
+workspace list.
+
 The job console then shows each phase:
 
 1. `initialize-repository`: the folder becomes a Git repository.
