@@ -11,11 +11,14 @@ pub fn interview(
     session: Value,
     target: &CanonicalTarget,
     state: SessionState,
-    warnings: Vec<String>,
+    mut warnings: Vec<String>,
 ) -> Result<InterviewReply, ServiceError> {
     let (state, document) = match state {
         SessionState::Asking { document, .. } => (InterviewState::Questions, document),
-        SessionState::Completed(_) => (InterviewState::Completed, Value::Null),
+        SessionState::Completed(done) => {
+            warnings.extend(done.git_user_name_warning().map(str::to_owned));
+            (InterviewState::Completed, Value::Null)
+        }
         SessionState::Ended(ended) => (
             InterviewState::Ended,
             toha::protocol::ended_document(&ended, &toha::protocol::Context::new(target, record)),
