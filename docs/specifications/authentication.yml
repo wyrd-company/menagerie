@@ -102,16 +102,7 @@ description: >-
   and dropped.
 
 
-  Operator setup: register a public (no secret) OIDC client with PKCE,
-  allow the redirect URI `https://<menagerie host>/auth/callback`, release
-  the `groups` claim for the `groups` scope, and create the group
-  `menagerie_managers` holding the managers. With Pocket ID: create the
-  OIDC client with "Public client" and "PKCE" on and that callback URL,
-  create a group named `menagerie_managers` and add the managers; Pocket ID
-  puts `groups` in the ID token. Then set `oidc.issuer` to the provider's
-  issuer URL, `oidc.client-id` to the client id and `oidc.redirect-url` to
-  the registered redirect URI. Set `oidc.scopes` only when the provider
-  needs other scopes to release `groups`.
+  Register a public OIDC client with PKCE, allow the redirect URI `https://<menagerie host>/auth/callback`, release the `groups` claim for the `groups` scope, and create the group `menagerie_managers` holding the managers. Pocket ID puts `groups` in the ID token and enables PKCE automatically for public clients starting in v3. Set `oidc.issuer` to the provider's issuer URL, `oidc.client-id` to the client ID, and `oidc.redirect-url` to the registered redirect URI. Set `oidc.scopes` only when the provider needs other scopes to release `groups`.
 validation-criteria: >-
   `go test ./backend/internal/auth/` runs the flow against an in-process
   OIDC issuer over real HTTP that checks PKCE, client, redirect URI and

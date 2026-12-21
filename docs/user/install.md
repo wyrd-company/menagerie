@@ -34,9 +34,7 @@ code flow with PKCE (`S256`). Allow the redirect URI
 create the group `menagerie_managers` with the people who manage the fleet.
 The group name is fixed.
 
-With Pocket ID, create the OIDC client with **Public client** and **PKCE**
-on and that callback URL, then create the group `menagerie_managers` and add
-the managers. Pocket ID puts `groups` in the ID token.
+Pocket ID v3 enables PKCE for public clients and puts `groups` in the ID token.
 
 Set `oidc.issuer`, `oidc.client-id` and `oidc.redirect-url` in the
 configuration. See [Configuration](configuration.md#identity-provider).
