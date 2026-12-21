@@ -37,39 +37,6 @@
       "pattern": "^/",
       "description": "Absolute Wyrwood consumer directory holding the SSH agent socket."
     },
-    "templates": {
-      "type": "array",
-      "deprecated": true,
-      "description": "The approved templates of earlier releases, read only by the workspace service's first-start import, which registers them once in Menagerie's data; templates are registered in the interface. Ids are unique.",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "name",
-          "address"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1
-          },
-          "address": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Toha template address."
-          },
-          "runner-image": {
-            "type": "string",
-            "description": "The runner image the imported template takes; read only by the import."
-          }
-        }
-      }
-    },
     "oidc": {
       "type": "object",
       "additionalProperties": false,

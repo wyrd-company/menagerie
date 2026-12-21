@@ -146,9 +146,6 @@ func run(configPath string) error {
 	if err := prepareData(ctx, cfg, root, data, runtime, provisioning.Records{Folder: provisioning.DefaultRecords}); err != nil {
 		return err
 	}
-	if err := importTemplateData(ctx, cfg, root, data, templates.New(cfg.TemplateService.Socket)); err != nil {
-		return err
-	}
 	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
 		return err
 	}
@@ -234,7 +231,7 @@ func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors <-c
 // No job runs yet, so the creates the last restart ended before they made
 // their folder lose their data, and the others their being-created mark. Then
 // the first-start imports run, each once, from the workspace folders, the
-// retirement records in records, the definitions and the containers.
+// retirement records, the definitions, the containers and the applied records.
 func prepareData(ctx context.Context, cfg *config.Config, root *workspace.Root, data *store.Store, runtime provisioning.ImportRuntime, records provisioning.Records) error {
 	removed, err := data.EndCreates(ctx, func(name string) bool {
 		_, err := root.Folder(name)
@@ -250,13 +247,16 @@ func prepareData(ctx context.Context, cfg *config.Config, root *workspace.Root, 
 	if p := cfg.Provisioning; p != nil && p.Wyrwood != nil {
 		agent = p.Wyrwood.Agent
 	}
-	return provisioning.Import(ctx, provisioning.ImportOptions{
+	if err := provisioning.Import(ctx, provisioning.ImportOptions{
 		Data: data, Runtime: runtime, Workspaces: root, Records: records, Agent: agent, Logf: log.Printf,
-	})
+	}); err != nil {
+		return err
+	}
+	return registry.ImportApplied(ctx, data, root, log.Printf)
 }
 
 // importBackupRepository takes over the configuration's workspace-repository
-// key once, after the template imports, and warns at each start that finds
+// key once, after the applied versions import, and warns at each start that finds
 // the key that it is no longer read. Before the import, and only then, it
 // lists the workspace folders as the workspace list does, so a folder that
 // has no data yet, such as one restored after an earlier release's first
@@ -311,15 +311,6 @@ func discoverWorkspaces(ctx context.Context, root *workspace.Root, data *store.S
 	return nil
 }
 
-// importTemplateData takes over, at a first start, the configuration's
-// templates key and then each workspace's applied version, each once.
-func importTemplateData(ctx context.Context, cfg *config.Config, root *workspace.Root, data *store.Store, service registry.TemplateService) error {
-	if err := importTemplates(ctx, cfg, root, data, service); err != nil {
-		return err
-	}
-	return registry.ImportApplied(ctx, data, root, log.Printf)
-}
-
 // checkVersions checks every registered template for new versions now,
 // then every template-versions.every, until ctx ends. stop ends the
 // schedule's ticker.
@@ -328,22 +319,6 @@ func checkVersions(ctx context.Context, cfg *config.Config, versions *registry.R
 	go versions.Schedule(ctx, ticks.C, log.Printf)
 	log.Printf("menagerie: checking templates for new versions now and every %s", cfg.TemplateVersionsEvery())
 	return ticks.Stop
-}
-
-// importTemplates takes over the configuration's templates key once, after
-// the workspace import, and warns at each start that finds the key that it
-// is no longer read.
-func importTemplates(ctx context.Context, cfg *config.Config, root *workspace.Root, data *store.Store, service registry.TemplateService) error {
-	if cfg.TemplatesGiven() {
-		log.Print("menagerie: the configuration's templates key is no longer read: templates are registered in the interface; the first start of this release imported its entries once, and a later edit imports nothing")
-	}
-	entries := make([]registry.Entry, 0, len(cfg.Templates))
-	for _, t := range cfg.Templates {
-		entries = append(entries, registry.Entry{ID: t.ID, Name: t.Name, Address: t.Address, RunnerImage: t.RunnerImage})
-	}
-	return registry.Import(ctx, registry.ImportOptions{
-		Data: data, Templates: service, Root: root, Entries: entries, Logf: log.Printf,
-	})
 }
 
 // workspaceSockets opens the socket folder, when one is configured, with

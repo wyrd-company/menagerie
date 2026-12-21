@@ -46,9 +46,6 @@ const (
 
 // Config is the Menagerie configuration document.
 type Config struct {
-	// templatesGiven says that the document has the templates key.
-	templatesGiven bool
-
 	// Listen is the HTTP listen address of the workspace service.
 	Listen string `yaml:"listen"`
 	// WorkspaceRoot is the folder whose direct child folders are the
@@ -63,10 +60,6 @@ type Config struct {
 	// WyrwoodDirectory is the Wyrwood consumer directory that holds the
 	// SSH agent socket.
 	WyrwoodDirectory string `yaml:"wyrwood-directory"`
-	// Templates is the list of approved templates of earlier releases. It is
-	// read only by the first-start templates import, which takes it over
-	// once; templates are registered in the interface.
-	Templates []Template `yaml:"templates"`
 	// OIDC names the identity provider and client.
 	OIDC OIDC `yaml:"oidc"`
 	// TemplateService locates the internal template service.
@@ -320,19 +313,6 @@ func (w *WebhookURL) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// Template is one entry of the templates key of earlier releases: an
-// approved template version, read only by the first-start import.
-type Template struct {
-	// ID is the entry's id, which an imported template keeps.
-	ID string `yaml:"id"`
-	// Name is shown in the UI.
-	Name string `yaml:"name"`
-	// Address is the Toha template address.
-	Address string `yaml:"address"`
-	// RunnerImage is the runner image an imported template takes.
-	RunnerImage string `yaml:"runner-image"`
-}
-
 // OIDC names the identity provider and Menagerie's public client.
 type OIDC struct {
 	// Issuer is the OIDC issuer URL.
@@ -377,10 +357,7 @@ type Registry struct {
 	Path string `yaml:"path"`
 }
 
-var (
-	templateIDPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	envNamePattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-)
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Load reads and validates the configuration file at path.
 func Load(path string) (*Config, error) {
@@ -417,18 +394,8 @@ func Parse(data []byte) (*Config, error) {
 	if err := errors.Join(append(givenEmpty(data), cfg.validate())...); err != nil {
 		return nil, err
 	}
-	var keys struct {
-		Templates yaml.Node `yaml:"templates"`
-	}
-	if err := yaml.Unmarshal(data, &keys); err == nil {
-		cfg.templatesGiven = keys.Templates.Kind != 0
-	}
 	return &cfg, nil
 }
-
-// TemplatesGiven says that the document has the templates key, which only
-// the first-start import reads; each start that finds it warns.
-func (c *Config) TemplatesGiven() bool { return c.templatesGiven }
 
 // durationNodes holds the node given for each duration field, with merge
 // keys applied by the decoder. A node of kind zero is a field not given.
@@ -591,25 +558,6 @@ func (c *Config) validate() error {
 		errs = append(errs, errors.New("oidc.scopes must not be empty when given"))
 	} else if err := auth.ValidateScopes(c.OIDC.Scopes); err != nil {
 		errs = append(errs, fmt.Errorf("oidc.scopes %w", err))
-	}
-	seen := map[string]bool{}
-	for i, t := range c.Templates {
-		switch {
-		case !templateIDPattern.MatchString(t.ID):
-			errs = append(errs, fmt.Errorf("templates[%d].id must be lower-case letters and digits separated by single dashes", i))
-		case seen[t.ID]:
-			errs = append(errs, fmt.Errorf("templates[%d].id %q is not unique", i, t.ID))
-		}
-		seen[t.ID] = true
-		if t.Name == "" {
-			errs = append(errs, fmt.Errorf("templates[%d].name is required", i))
-		}
-		if t.Address == "" {
-			errs = append(errs, fmt.Errorf("templates[%d].address is required", i))
-		}
-		if err := validImage(t.RunnerImage); err != nil {
-			errs = append(errs, fmt.Errorf("templates[%d].runner-image %w", i, err))
-		}
 	}
 	if c.RegistryCredentials != nil {
 		errs = append(errs, c.RegistryCredentials.validate()...)

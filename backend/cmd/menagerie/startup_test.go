@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
@@ -21,7 +24,11 @@ const (
 
 // listed lists the kit at version 1.0.0, its tag at startCommit, and
 // checks every ref at that commit.
-type listed struct{ readOnly }
+type listed struct{}
+
+func (*listed) ReadAddress(context.Context, string) (*templates.Address, error) {
+	return &templates.Address{Source: startSource, Base: startSource}, nil
+}
 
 func (*listed) ListVersions(context.Context, string, *templates.Credential) (*templates.Versions, error) {
 	return &templates.Versions{Source: startSource, Versions: []templates.Version{{Version: "1.0.0", Tag: "1.0.0", Commit: startCommit}}}, nil
@@ -30,10 +37,8 @@ func (*listed) Check(context.Context, string, string, *templates.Credential) (*t
 	return &templates.Checked{Source: startSource, Commit: startCommit, Definition: true}, nil
 }
 
-// startState is the data an earlier release left: the kit registered, its
-// templates key imported, and the workspace alpha joined to it with no
-// applied version, whose folder holds an applied record of the kit at
-// startCommit.
+// startState gives alpha a registered template and an applied record for
+// startCommit, as an earlier release left them.
 func startState(t *testing.T) (*workspace.Root, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
@@ -52,9 +57,6 @@ func startState(t *testing.T) (*workspace.Root, *store.Store) {
 	if _, err := data.Discover(ctx, []string{"alpha"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := data.Import(ctx, registry.ImportID, func(*store.Tx) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := data.RegisterTemplate(ctx, store.Template{ID: "kit", Name: "Kit", Address: startSource, Source: startSource,
 		CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: startCommit},
 		map[string]store.AppliedVersion{"alpha": {}}); err != nil {
@@ -64,11 +66,11 @@ func startState(t *testing.T) (*workspace.Root, *store.Store) {
 }
 
 // The first start of this release takes each workspace's applied version
-// over from its applied record, after the templates key.
+// over from its applied record.
 func TestAFirstStartImportsTheAppliedVersions(t *testing.T) {
 	root, data := startState(t)
 	ctx := context.Background()
-	if err := importTemplateData(ctx, &config.Config{}, root, data, &readOnly{}); err != nil {
+	if err := prepareData(ctx, &config.Config{}, root, data, undeclared{}, provisioning.Records{Folder: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
 	applied, err := data.AppliedVersion(ctx, "alpha")
@@ -77,6 +79,27 @@ func TestAFirstStartImportsTheAppliedVersions(t *testing.T) {
 	}
 	if applied.Commit != startCommit {
 		t.Fatalf("a first start did not import alpha's applied record: alpha's applied version is %+v, want commit %s", applied, startCommit)
+	}
+}
+
+func TestStartupRefusesTheRemovedTemplatesKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	cfg := strings.Replace(printConfig, "/srv/sample/workspaces/", filepath.Join(dir, "absent"), 1)
+	for _, tc := range []struct{ name, field string }{
+		{"entries", "templates: [{id: kit, name: Kit, address: 'https://git.example.invalid/kit@1.0.0'}]\n"},
+		{"empty", "templates: []\n"},
+		{"null", "templates: null\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(cfg+tc.field), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("configuration %s: line 8: remove the templates key because templates are now registered in the web interface", path)
+			if err := run(path); err == nil || err.Error() != want {
+				t.Fatalf("startup returned %v, want %q", err, want)
+			}
+		})
 	}
 }
 

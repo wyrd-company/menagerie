@@ -396,9 +396,7 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 	hookServer := &http.Server{Handler: hookHandler}
 	go func() { _ = hookServer.Serve(hookListener) }()
 	t.Cleanup(func() { _ = hookServer.Close() })
-	// The template service reads nothing of the templates key, which a
-	// file of an earlier release still has.
-	config := fmt.Sprintf("workspace-root: %s\nworkspace-repository: %s\nwyrwood-directory: /run/sample\noidc: {issuer: 'https://issuer.example.invalid', client-id: sample}\ntemplate-service: {socket: %s, hook-runner-socket: %s, candidate-folder: %s}\ntemplates:\n  - {id: sample, name: Sample, address: 'file:///absent'}\n",
+	config := fmt.Sprintf("workspace-root: %s\nworkspace-repository: %s\nwyrwood-directory: /run/sample\noidc: {issuer: 'https://issuer.example.invalid', client-id: sample}\ntemplate-service: {socket: %s, hook-runner-socket: %s, candidate-folder: %s}\n",
 		a.root, a.host.URL("backups.git"), socket, hookSocket, candidates)
 	writeFile(t, base, "config.yml", config)
 	startService(t, bin, filepath.Join(base, "config.yml"), a.serviceData, socket, a.serviceLog, append([]string{"GIT_SSL_CAINFO=" + bundle}, opts.env...)...)
@@ -1069,16 +1067,11 @@ func TestRegistrationChecksAgainstTheTemplateService(t *testing.T) {
 	}
 }
 
-// A password that Git, gix and Toha read as a host, a port and a path, or
-// that a user name's escapes hide, is refused at registration and skipped
-// at the first-start import, named by its id, and reaches no channel: no
-// reply, which is all the interface shows, nor the data of either service,
-// the logs of either, or a request to the Git host. An import entry on a
-// host with a port and a ref is skipped the same way, and one at an example
-// address with no port is imported.
+// Registration refuses an address that contains a password, including one
+// Git reads as a port and path or that escapes in the user name hide.
+// The password stays out of replies, data, logs and requests to the Git host.
 func TestAHiddenPasswordReachesNoChannel(t *testing.T) {
 	a := newAccept(t, &fakeRuntime{})
-	kept := a.kitRepository(t, "kept", "1.0.0", false)
 	listed := a.kitRepository(t, "listed", "1.0.0", false)
 	a.kitRepository(t, "target", "1.0.0", false)
 	const marker = "sample-marker-secret"
@@ -1090,9 +1083,6 @@ func TestAHiddenPasswordReachesNoChannel(t *testing.T) {
 	var standard lockedText
 	log.SetOutput(&standard)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	// Each form names repository REPO: the registrations a served one, and
-	// the import entries another, so that neither, let through, stops the
-	// other's channels being scanned.
 	hidden := map[string]string{
 		// Git, gix and Toha read the Git host on its port, and a path that
 		// holds the rest of the password.
@@ -1129,15 +1119,10 @@ func TestAHiddenPasswordReachesNoChannel(t *testing.T) {
 		"ssh-version-host":     "ssh://git:" + marker + "@1.0.0",
 	}
 	var replies []string
-	entries := []registry.Entry{
-		{ID: "kept", Name: "Kept", Address: "https://git.example.invalid/example-org/kept@1.0.0"},
-		{ID: "kept-port", Name: "Kept, port", Address: kept + "@1.0.0"},
-	}
 	for id, form := range hidden {
-		entries = append(entries, registry.Entry{ID: id, Name: "Hidden", Address: strings.ReplaceAll(form, "REPO", "imported-"+id)})
 		if strings.HasPrefix(form, "gh:") {
 			// A gh: address expands to github.com: were one let through, its
-			// registration would fetch from there. The import fetches nothing.
+			// registration would fetch from there.
 			continue
 		}
 		address := strings.ReplaceAll(form, "REPO", "target")
@@ -1155,35 +1140,13 @@ func TestAHiddenPasswordReachesNoChannel(t *testing.T) {
 	if status, reply := a.post(t, "/api/templates", `{"name":"Listed","address":"`+listed+`"}`); status != http.StatusCreated {
 		t.Errorf("the registration that fetches: %d %s", status, reply)
 	}
-	root, err := workspace.NewRoot(a.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Each step reports and goes on, so the scan below covers every
-	// channel even when an earlier step let the password through.
-	var logged lockedText
-	if err := registry.Import(context.Background(), registry.ImportOptions{
-		Data: a.data, Templates: templates.New(a.socket), Root: root, Entries: entries,
-		Logf: func(format string, args ...any) { _, _ = fmt.Fprintf(&logged, format+"\n", args...) },
-	}); err != nil {
-		t.Errorf("the import failed: %v", err)
-	}
-	for id := range hidden {
-		if !strings.Contains(logged.String(), "entry "+id+" is not imported: the template service refuses its address (invalid-address)") {
-			t.Errorf("the import does not name %s as refused:\n%s", id, logged.String())
-		}
-	}
-	if !strings.Contains(logged.String(), "entry kept-port is not imported: the template service refuses its address (invalid-address)") || strings.Contains(logged.String(), kept) {
-		t.Errorf("the import does not skip the entry with a port and a ref by its id alone:\n%s", logged.String())
-	}
 	status, list := a.send(t, http.MethodGet, "/api/templates", "")
-	if status != http.StatusOK || !strings.Contains(list, `"id":"kept"`) || strings.Contains(list, "kept-port") {
+	if status != http.StatusOK || !strings.Contains(list, `"id":"listed"`) {
 		t.Errorf("the template list: %d %s", status, list)
 	}
 	channels := map[string]string{
 		"registration replies":        strings.Join(replies, "\n"),
 		"the template list":           list,
-		"the import's log":            logged.String(),
 		"the workspace service's log": standard.String(),
 		"the template service's log":  a.serviceLog.String(),
 		"the Git host's requests":     a.requests.String(),

@@ -409,6 +409,14 @@ needs the backup. A start that finds no data takes back what the workspaces,
 their definitions, their containers and Wyrwood still hold, as the first start
 after an upgrade does.
 
+### Upgrading to 0.6.0 with the templates key
+
+<!-- markdownlint-disable MD013 -->
+
+Remove the `templates` key and its entries before starting 0.6.0. If you still have the key on Menagerie 0.4.2 or earlier, follow [Upgrading from 0.4.2](#upgrading-from-042) to import your templates in 0.5.0 before removing the key. [The templates key](configuration.md#the-templates-key) explains the startup error.
+
+<!-- markdownlint-enable MD013 -->
+
 ### Workspace deletion in 0.5.4
 
 <!-- markdownlint-disable MD013 -->
@@ -492,24 +500,17 @@ image:
    Create each again under a valid name, move its work into the new workspace
    and delete the old one; **Delete** still works after the upgrade. Menagerie
    does not rename a workspace.
-6. If the configuration has a `templates` key, make each entry of it name a
-   `MAJOR.MINOR.PATCH` tag, with a leading `v` if you like. The first start
-   imports the entries once, as
-   [The templates key](configuration.md#the-templates-key) says: it skips a
-   repository with no such tag, an entry on a host with a port that names a
-   ref (register that template in the interface with no ref instead), and an
-   address Menagerie now refuses. It keeps one template for each repository
-   and folder, with the newest entry's `id`, so point clients and scripts at
-   the id that is kept: a create naming another entry's id is refused as
-   `unknown-template`.
 
-After the first start:
+<!-- markdownlint-disable MD013 -->
 
-7. If the configuration has a `templates` key, read the start log for each
-   skipped entry and register that template in the interface, then remove the
-   key. A template whose address Menagerie refuses can be registered only at
-   an address it accepts, and its id comes from the name you give it, not from
-   the entry.
+6. If the configuration has a `templates` key, make each entry name a `MAJOR.MINOR.PATCH` tag, with an optional leading `v`. At startup, 0.5.0 imports one template per repository and folder, using the newest entry's `id`. Point clients and scripts at the retained ID. A create request using any other entry's ID fails with `unknown-template`.
+
+After the first start of 0.5.0:
+
+7. Read the start log for skipped template entries. For an entry pinned to a branch or commit, tag a version before registering it. For an address with a port and a ref, drop the ref when registering it. For an address Menagerie refuses, use an address it accepts. [Register each skipped template](usage.md#register-a-template) in the web interface, then remove the `templates` key.
+
+<!-- markdownlint-enable MD013 -->
+
 8. With `provisioning.wyrwood`, mark as required, or put in groups, on the
    [Policies](usage.md#policies) screen the policies your templates used to
    declare, before anyone creates a workspace. Menagerie no longer reads
@@ -535,14 +536,7 @@ with no step by hand:
 - the container name and the Xolotl key each workspace's definition declares in
   `customizations.menagerie`, a block that is not valid included. The declared
   name becomes the workspace's current one, unless a container outside the
-  workspace has it;
-- the configuration's `templates` entries, once, as registered templates at
-  their newest version, each workspace joining its template, as
-  [The templates key](configuration.md#the-templates-key) says. The template
-  service must answer within a minute, with a reading or a refusal of each
-  address rather than a fault, or the start fails and the next one imports.
-  From then on templates are registered in the interface, and each start
-  that finds the key logs that it is no longer read.
+  workspace has it.
 
 When two workspaces would hold one name or key, the start log names both and
 the one that has it, and a provisioning job of the other fails until it is gone.
