@@ -425,6 +425,77 @@ func TestAnUnknownAppliedVersionIsUpgradedOnlyByDescent(t *testing.T) {
 	}
 }
 
+func TestJobsKeepAnAppliedVersionFilledInByAConcurrentCheck(t *testing.T) {
+	for _, tc := range []struct {
+		job    string
+		target store.Version
+	}{
+		{"upgrade", sampleVersions[3]},
+		{"apply-branch", sampleVersions[2]},
+	} {
+		t.Run(tc.job, func(t *testing.T) {
+			w := newWorld(t)
+			w.createWorkspace(t, "alpha")
+			w.unknown(t, "alpha")
+
+			ctx := t.Context()
+			checking := make(chan struct{})
+			resume := make(chan struct{})
+			w.tmpl.checkSince = func(_, ref, since string) (*templates.Checked, error) {
+				if ref != tc.target.Tag || since != appliedCommit {
+					return nil, fmt.Errorf("unexpected descent check for %s since %s", ref, since)
+				}
+				close(checking)
+				select {
+				case <-resume:
+					return &templates.Checked{Commit: tc.target.Commit, Descends: ptr(true)}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+
+			var job *jobs.Job
+			if tc.job == "upgrade" {
+				job = w.startJob(t, "upgrade", "alpha", "")
+			} else {
+				w.contributeRecord(t, "alpha", "review/record", toha(sampleTemplate.Source, tc.target.Tag, tc.target.Commit))
+				job = w.startApply(t, "alpha", "review/record")
+			}
+			select {
+			case <-checking:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("job did not reach the descent check: %+v\n%s", job.Snapshot(), logText(job))
+			}
+
+			want := store.AppliedVersion{Version: "3.0.0", Commit: appliedCommit}
+			versions := append(append([]store.Version(nil), sampleVersions...), store.Version{Version: want.Version, Tag: want.Version, Commit: want.Commit})
+			if _, err := w.data.RecordCheck(ctx, sampleTemplate.ID, 0, versions, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := w.data.AppliedVersion(ctx, "alpha"); err != nil || got != want {
+				t.Fatalf("after version check: got %+v (%v), want %+v", got, err, want)
+			}
+
+			close(resume)
+			if tc.job == "upgrade" {
+				waitWaiting(t, job, 0)
+				if status, body := w.answer(t, job, sessionAsking); status != http.StatusOK {
+					t.Fatalf("answer %d %s", status, body)
+				}
+			}
+			if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
+				t.Fatalf("job %s: %+v\n%s", snap.State, snap.Error, logText(job))
+			}
+			if got, err := w.data.AppliedVersion(ctx, "alpha"); err != nil || got != want {
+				t.Errorf("after job: got %+v (%v), want %+v", got, err, want)
+			}
+			if !strings.Contains(logText(job), "the workspace's applied version or commit changed during the job") {
+				t.Errorf("job did not explain the skipped write:\n%s", logText(job))
+			}
+		})
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 // refusedWithin waits up to limit for a job that must end on its own, and

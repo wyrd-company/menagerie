@@ -147,8 +147,9 @@ func excludeFile(folder, name string) (patterns []gitignore.Pattern, ok bool) {
 // regular file or a symbolic link is recorded with its content; any other
 // path is removed from idx. An entry that a recorded path conflicts with
 // is removed too: a file where a folder of that name is now, and the
-// files below a folder that is now a file. With objects nil the blobs are
-// only hashed, so nothing is written.
+// files below a folder that is now a file. Unmerged stages are replaced
+// by a stage-0 entry. With objects nil the blobs are only hashed, so
+// nothing is written.
 func stage(root *os.Root, idx *index.Index, paths []string, objects storer.EncodedObjectStorer) error {
 	for _, p := range paths {
 		if !validTreePath(p) {
@@ -156,7 +157,7 @@ func stage(root *os.Root, idx *index.Index, paths []string, objects storer.Encod
 		}
 		info, present := lstatBelowFolders(root, p)
 		if !present {
-			removeEntries(idx, func(name string) bool { return name == p })
+			removeEntries(idx, func(e *index.Entry) bool { return e.Name == p })
 			continue
 		}
 		hash, err := blob(root, p, info, objects)
@@ -167,8 +168,9 @@ func stage(root *os.Root, idx *index.Index, paths []string, objects storer.Encod
 		if err != nil {
 			return fmt.Errorf("stage %s: %w", p, err)
 		}
-		removeEntries(idx, func(name string) bool {
-			return strings.HasPrefix(name, p+"/") || strings.HasPrefix(p, name+"/")
+		removeEntries(idx, func(e *index.Entry) bool {
+			return e.Name == p && e.Stage != 0 ||
+				strings.HasPrefix(e.Name, p+"/") || strings.HasPrefix(p, e.Name+"/")
 		})
 		e, err := idx.Entry(p)
 		if err != nil {
@@ -253,10 +255,10 @@ func blob(root *os.Root, p string, info os.FileInfo, objects storer.EncodedObjec
 	return objects.SetEncodedObject(obj)
 }
 
-func removeEntries(idx *index.Index, match func(name string) bool) {
+func removeEntries(idx *index.Index, match func(*index.Entry) bool) {
 	kept := idx.Entries[:0]
 	for _, e := range idx.Entries {
-		if !match(e.Name) {
+		if !match(e) {
 			kept = append(kept, e)
 		}
 	}

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -248,6 +251,66 @@ func TestBackupsOverSSHKeepAnIndependentRootAndHistory(t *testing.T) {
 	}
 	if pushed, err := remote.Push(ctx, folder, "alpha", nil); err != nil || pushed {
 		t.Fatalf("up-to-date push: %v %v", pushed, err)
+	}
+}
+
+func TestCommitUpgradeBacksUpConflictMarkersFromAnUnmergedIndex(t *testing.T) {
+	folder := newWorkspace(t, "alpha")
+	const conflict = ".devcontainer/devcontainer.json"
+	const markers = "<<<<<<< ours\nlocal\n=======\nupdated\n>>>>>>> theirs\n"
+	write(t, folder, conflict, "local\n")
+	write(t, folder, ".toha.json", "{}\n")
+	out := Output{Record: ".toha.json"}
+	if _, err := CommitRoot(folder, "alpha", out, "Create workspace alpha", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir, input string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Stdin = strings.NewReader(input)
+		data, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, data)
+		}
+		return string(data)
+	}
+	entries := fmt.Sprintf("0 %s\t%s\n", plumbing.ZeroHash, conflict)
+	for i, contents := range []string{"base\n", "local\n", "updated\n"} {
+		hash := strings.TrimSpace(runGit(folder, contents, "hash-object", "-w", "--stdin"))
+		entries += fmt.Sprintf("100644 %s %d\t%s\n", hash, i+1, conflict)
+	}
+	runGit(folder, entries, "update-index", "--index-info")
+	if got := strings.Split(strings.TrimSpace(runGit(folder, "", "ls-files", "--unmerged")), "\n"); len(got) != 3 {
+		t.Fatalf("expected three unmerged entries, got %q", got)
+	}
+	write(t, folder, conflict, markers)
+	write(t, folder, ".toha.json", "{\"applications\":[]}\n")
+
+	upgraded, err := CommitUpgrade(folder, "alpha", out, "Upgrade workspace alpha", io.Discard)
+	if err != nil || !upgraded.Changed {
+		t.Fatalf("upgrade %+v: %v", upgraded, err)
+	}
+	if got := runGit(folder, "", "ls-files", "--unmerged"); got != "" {
+		t.Errorf("unmerged index entries remain:\n%s", got)
+	}
+	if got := runGit(folder, "", "ls-tree", "-r", "--name-only", upgraded.Hash.String()); got != conflict+"\n.toha.json\n" {
+		t.Errorf("unexpected commit paths:\n%s", got)
+	}
+	if got := runGit(folder, "", "show", upgraded.Hash.String()+":"+conflict); got != markers {
+		t.Errorf("committed file lacks conflict markers:\n%s", got)
+	}
+	runGit(folder, "", "fsck", "--strict")
+
+	dir := t.TempDir()
+	remoteRepo := bare(t, dir, "backups.git")
+	remote := &Remote{URL: filepath.Join(dir, "backups.git")}
+	runGit(remote.URL, "", "config", "receive.fsckObjects", "true")
+	if pushed, err := remote.Push(context.Background(), folder, "alpha", io.Discard); err != nil || !pushed {
+		t.Fatalf("push: %v %v", pushed, err)
+	}
+	if got := history(t, remoteRepo, "alpha")[0].Hash; got != upgraded.Hash {
+		t.Errorf("remote tip %s, want %s", got, upgraded.Hash)
 	}
 }
 

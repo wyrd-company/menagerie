@@ -20,6 +20,33 @@ func registered(t *testing.T, s *Store, names ...string) {
 	}
 }
 
+func TestSetAppliedVersionIfUnchangedChecksBothFields(t *testing.T) {
+	s := open(t)
+	ctx := t.Context()
+	stored := AppliedVersion{Version: "1.0.0", Commit: "c100"}
+	next := AppliedVersion{Version: "1.1.0", Commit: "c110"}
+	if err := s.SetAppliedVersion(ctx, "alpha", stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, previous := range []AppliedVersion{
+		{Version: "0.9.0", Commit: stored.Commit},
+		{Version: stored.Version, Commit: "c091"},
+	} {
+		if err := s.SetAppliedVersionIfUnchanged(ctx, "alpha", previous, next); !errors.Is(err, ErrAppliedVersionChanged) {
+			t.Errorf("updating from %+v: got %v, want %v", previous, err, ErrAppliedVersionChanged)
+		}
+		if got, err := s.AppliedVersion(ctx, "alpha"); err != nil || got != stored {
+			t.Fatalf("after refusing a stale write: got %+v (%v), want %+v", got, err, stored)
+		}
+	}
+	if err := s.SetAppliedVersionIfUnchanged(ctx, "alpha", stored, next); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.AppliedVersion(ctx, "alpha"); err != nil || got != next {
+		t.Fatalf("after a matching write: got %+v (%v), want %+v", got, err, next)
+	}
+}
+
 // The list is by name without regard to case, then by name and id: beta
 // takes the id beta and Beta, registered later, beta-2, yet Beta lists
 // first.

@@ -30,6 +30,8 @@ type upgrading struct {
 	name     string
 	folder   string
 	template string
+	// previous is the stored applied version the forward check used.
+	previous store.AppliedVersion
 	// reanswer asks every question again, with the recorded answers as
 	// the defaults.
 	reanswer bool
@@ -100,8 +102,10 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	reportApplied(run.Log(""), result)
 	switch result.Outcome {
 	case templates.Written, templates.Conflicted, templates.AlreadyCurrent:
-		// The applied record now names the pinned version, as the data does.
-		u.w.recordApplied(ctx, run, u.name, u.folder, tpl)
+		applied := templateAppliedVersion(u.folder, tpl)
+		if err := u.w.opts.Data.SetAppliedVersionIfUnchanged(context.WithoutCancel(ctx), u.name, u.previous, applied); err != nil {
+			fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", applied.Version, err)
+		}
 	}
 	switch result.Outcome {
 	case templates.AlreadyCurrent:
@@ -151,6 +155,7 @@ func (u *upgrading) forward(ctx context.Context, run *jobs.Run, tpl store.Templa
 	if err != nil {
 		return "", "", err
 	}
+	u.previous = applied
 	switch {
 	case applied.Version != "":
 		if !registry.Newer(tpl.CurrentVersion, applied.Version) {
@@ -185,19 +190,24 @@ func refusalKind(err error) string {
 	return "no reply"
 }
 
-// recordApplied records tpl's current version, which the job pinned, as
-// the version last applied to the workspace, with its commit, or the one
-// the applied record names when the template's is not known yet.
+// recordApplied records the applied version of a newly created workspace.
 func (w *Workflows) recordApplied(ctx context.Context, run *jobs.Run, name, folder string, tpl store.Template) {
+	applied := templateAppliedVersion(folder, tpl)
+	if err := w.opts.Data.SetAppliedVersion(context.WithoutCancel(ctx), name, applied); err != nil {
+		fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", applied.Version, err)
+	}
+}
+
+// templateAppliedVersion gives the template version the job pinned, with
+// its commit or the one the applied record names when the template's is unknown.
+func templateAppliedVersion(folder string, tpl store.Template) store.AppliedVersion {
 	commit := tpl.CurrentCommit
 	if commit == "" {
 		if applied, err := registry.ReadApplied(folder); err == nil && registry.IsCommit(applied.Commit) {
 			commit = applied.Commit
 		}
 	}
-	if err := w.opts.Data.SetAppliedVersion(context.WithoutCancel(ctx), name, store.AppliedVersion{Version: tpl.CurrentVersion, Commit: commit}); err != nil {
-		fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", tpl.CurrentVersion, err)
-	}
+	return store.AppliedVersion{Version: tpl.CurrentVersion, Commit: commit}
 }
 
 // applyError describes a failed upgrade apply.
