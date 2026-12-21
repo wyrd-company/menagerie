@@ -62,6 +62,8 @@ const COLON_BEFORE_AT: &str = "after its scheme the address holds a : before an 
 const DASHED: &str = "the address's host or user starts with -";
 const UNWRITTEN: &str = "the address does not read one way: give it without a password, with a host in lower-case letters, digits, . and -, a user name and path of letters, digits and . _ ~ - (a path also /), a ref of letters, digits and . _ -, and a folder of those and /, with no % escapes";
 const REF_NOT_VERSION: &str = "the @ before the ref could also end a user name or password that holds a /: a ref that holds a ., or follows git@host:path, must be a version's tag";
+const PATH_ALIAS: &str = "the repository path must not contain empty, . or .. segments or end in /";
+const SSH_HOME: &str = "an SSH repository path must not contain home-relative ~ or ~user segments";
 
 fn refused(message: &'static str) -> ServiceError {
     ServiceError::bad_request("invalid-address", message)
@@ -200,6 +202,17 @@ pub fn admit(
     }
     if !strictly(&String::from_utf8_lossy(url.path.as_ref()), path_char) {
         return Err(refused(UNWRITTEN));
+    }
+    let path = std::str::from_utf8(url.path.as_ref()).map_err(|_| refused(UNWRITTEN))?;
+    let path = path.strip_prefix('/').unwrap_or(path);
+    if path
+        .split('/')
+        .any(|segment| matches!(segment, "" | "." | ".."))
+    {
+        return Err(refused(PATH_ALIAS));
+    }
+    if ssh && path.split('/').any(|segment| segment.starts_with('~')) {
+        return Err(refused(SSH_HOME));
     }
     if reference.is_some_and(|reference| !strictly(reference, ref_char)) {
         return Err(refused(UNWRITTEN));
@@ -391,14 +404,6 @@ mod tests {
                 "ssh://git.example.invalid:2222/owner/repo",
                 "ssh://git@git.example.invalid:2222/owner/repo",
             ),
-            // gix reads `/~user/repo` as `~user/repo`; the writer puts the
-            // slash back.
-            (
-                "ssh://git@git.example.invalid/~sample/repo",
-                None,
-                "ssh://git.example.invalid/~sample/repo",
-                "ssh://git@git.example.invalid/~sample/repo",
-            ),
         ] {
             let admitted = admit(address, &host, &config).unwrap();
             assert_eq!(admitted.reference.as_deref(), reference, "{address}");
@@ -408,6 +413,29 @@ mod tests {
             let again = admit(&admitted.base, &host, &config).unwrap();
             assert_eq!(again.source, admitted.source, "{address}");
             assert_eq!(again.reference, None, "{address}");
+        }
+    }
+
+    #[test]
+    fn refuses_repository_path_aliases_and_ssh_home_paths() {
+        let (_temp, host, config) = context();
+        for (address, message) in [
+            ("https://git.example.invalid/trusted/../evil/r", PATH_ALIAS),
+            ("gh:trusted/../evil/r", PATH_ALIAS),
+            ("https://git.example.invalid/trusted/./r", PATH_ALIAS),
+            ("https://git.example.invalid//trusted/r", PATH_ALIAS),
+            ("https://git.example.invalid/trusted/r/", PATH_ALIAS),
+            ("git@git.example.invalid:trusted/../r", PATH_ALIAS),
+            ("ssh://alice@git.example.invalid/~/r", SSH_HOME),
+            ("ssh://bob@git.example.invalid/~/r", SSH_HOME),
+            ("ssh://git@git.example.invalid/~sample/repo", SSH_HOME),
+        ] {
+            let error = admit(address, &host, &config).unwrap_err();
+            assert_eq!(
+                (error.kind, error.message.as_str()),
+                ("invalid-address", message),
+                "{address}"
+            );
         }
     }
 
