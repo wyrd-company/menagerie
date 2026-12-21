@@ -87,7 +87,7 @@ main:focus {
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
-  font-size: 0.875rem;
+  font-size: 0.95rem;
 }
 
 .shell-footer a {

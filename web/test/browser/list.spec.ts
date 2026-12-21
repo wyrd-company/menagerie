@@ -325,6 +325,8 @@ test("links to the Menagerie GitHub new-issue page in the footer", async ({ page
   await expect(link).toHaveAttribute("rel", "noopener noreferrer");
   const box = await link.boundingBox();
   expect(box && box.width >= 24 && box.height >= 24).toBeTruthy();
+  const fontSize = await link.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(fontSize).toBeGreaterThanOrEqual(14);
   await expectNoHorizontalScroll(page);
 });
 
