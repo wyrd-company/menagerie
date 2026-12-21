@@ -36,7 +36,7 @@ import (
 )
 
 // pocketIDImage is the Pocket ID release the gate signs in through.
-const pocketIDImage = "ghcr.io/pocket-id/pocket-id:v2.19.3@sha256:189e03bb73bb86d7108fe81cbe2237c408cff2176b14cd7a39cc12a2ee8b2762"
+const pocketIDImage = "ghcr.io/pocket-id/pocket-id:v3.3.0@sha256:61e663242502fd0db1207219b3837ac08e6cfa3b82c5391b22852a5fd758aa75"
 
 // readyAttempts bounds the wait for Pocket ID's discovery document, at
 // readyInterval apart. It started in about one second on the shared host.
