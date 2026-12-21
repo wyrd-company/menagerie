@@ -23,3 +23,4 @@ go.sum linguist-generated=true
 *.jpg binary
 *.gif binary
 *.woff2 binary
+.intentional/release-model.json text eol=lf
