@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4
+
+### Fixes
+
+- Refresh the Debian base image with security fixes for glibc, OpenSSL, zstd and the account-management tools.
+- Allow workspace deletion while other containers have bind mounts covering the workspace. The delete confirmation warns that containers using its files may stop working.
+
 ## 0.5.3
 
 ### Fixes
