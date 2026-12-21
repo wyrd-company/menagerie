@@ -136,13 +136,16 @@ impl Handed {
     /// no redaction can list, so none of it passes: the message is the
     /// fixed sentence for the error's kind, and Toha's warnings are
     /// dropped. The paths, locations and questions name the workspace and
-    /// the request, and stay. Without a handed-out credential `error` is
-    /// unchanged, the resolver's own refusal included.
+    /// the request, and stay. The downgrade refusal uses validated SemVer
+    /// values in a service-authored message. Without a handed-out credential
+    /// `error` is unchanged, the resolver's own refusal included.
     pub fn withhold(&self, mut error: ServiceError) -> ServiceError {
         if self.lock().is_empty() {
             return error;
         }
-        error.message = withheld(error.kind).to_owned();
+        if error.kind != "template-version-downgrade" {
+            error.message = withheld(error.kind).to_owned();
+        }
         error.warnings.clear();
         error
     }
@@ -187,6 +190,10 @@ pub fn withheld(kind: &str) -> &'static str {
         }
         "template-not-found" => "the template was not found on the Git host",
         "template-stale-revision" => "the template's approved revision is stale",
+        "template-version-mismatch" => {
+            "the applied record's template version differs from the declaration at its recorded revision"
+        }
+        "stale-baseline" => "the applied record changed since the baseline was staged",
         "template-ambiguous" => "the template's name is ambiguous",
         "template-refresh-failed" => {
             "the template's catalog entry could not be updated from the Git host"
@@ -830,6 +837,19 @@ mod tests {
             assert!(error.warnings.is_empty(), "{kind}");
             assert_eq!(error.paths, ["out.txt"], "{kind}");
         }
+    }
+
+    #[test]
+    fn a_downgrade_keeps_the_declared_versions_after_a_credential_was_handed_out() {
+        let handed = Handed::default();
+        handed.keep("x-access-token", TOKEN);
+        let message = "cannot downgrade the workspace from recorded template version 2.0.0 to declared version 1.0.0";
+        let error = handed.withhold(
+            ServiceError::refused("template-version-downgrade", message)
+                .with_warnings(vec![TOKEN.into()]),
+        );
+        assert_eq!(error.message, message);
+        assert!(error.warnings.is_empty());
     }
 
     /// Without a handed-out credential, a failure keeps its text.

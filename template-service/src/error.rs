@@ -373,6 +373,14 @@ impl ValueFree for toha::updates::UpdateError {
             E::StaleApplication => {
                 ServiceError::conflict("stale-application", "the applied record changed")
             }
+            E::StaleBaseline => ServiceError::conflict(
+                "stale-baseline",
+                "the applied record changed since the baseline was staged",
+            ),
+            E::VersionMismatch { .. } => ServiceError::refused(
+                "template-version-mismatch",
+                "the applied record's template version differs from the declaration at its recorded revision",
+            ),
             E::InvalidApplication => {
                 ServiceError::bad_request("malformed-session", "the staged application is invalid")
             }
@@ -395,6 +403,10 @@ impl From<toha::updates::UpdateError> for ServiceError {
             E::WithWarnings { warnings, source } => Self::from(*source).with_warnings(warnings),
             E::Admission(e) => (*e).into(),
             E::Resolve(e) => e.into(),
+            E::StaleBaseline => ServiceError::conflict("stale-baseline", error.to_string()),
+            E::VersionMismatch { .. } => {
+                ServiceError::refused("template-version-mismatch", error.to_string())
+            }
             other => {
                 let message = other.to_string();
                 other.value_free().with_message(message)
@@ -617,6 +629,49 @@ mod tests {
 
     fn leaks(error: &ServiceError) -> bool {
         String::from_utf8(error.body()).unwrap().contains(SECRET)
+    }
+
+    #[test]
+    fn update_version_mismatches_keep_details_only_in_the_interview_refusal() {
+        let mismatch = || UpdateError::VersionMismatch {
+            record: SECRET.into(),
+            revision: toha::applied::Revision::Unversioned,
+            recorded: Some("1.0.0".into()),
+            declared: Some("2.0.0".into()),
+        };
+        let detailed = ServiceError::from(mismatch());
+        assert_eq!(
+            (detailed.status, detailed.kind),
+            (422, "template-version-mismatch")
+        );
+        assert!(leaks(&detailed));
+        assert!(detailed.message.contains("version 1.0.0"));
+        assert!(detailed.message.contains("version 2.0.0"));
+
+        let refusal = SessionError::Update(mismatch()).value_free();
+        assert_eq!(
+            (refusal.status, refusal.kind),
+            (422, "template-version-mismatch")
+        );
+        assert!(!leaks(&refusal));
+        assert!(!refusal.message.contains("1.0.0"));
+        assert!(!refusal.message.contains("2.0.0"));
+    }
+
+    #[test]
+    fn stale_baselines_conflict_and_drop_warnings_for_apply() {
+        let stale = || UpdateError::WithWarnings {
+            warnings: vec![SECRET.into()],
+            source: Box::new(UpdateError::StaleBaseline),
+        };
+        let detailed = ServiceError::from(stale());
+        assert_eq!((detailed.status, detailed.kind), (409, "stale-baseline"));
+        assert!(leaks(&detailed));
+
+        let refusal = SessionError::Update(stale()).value_free();
+        assert_eq!((refusal.status, refusal.kind), (409, "stale-baseline"));
+        assert!(!leaks(&refusal));
+        assert!(refusal.warnings.is_empty());
     }
 
     #[test]

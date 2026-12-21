@@ -208,7 +208,7 @@ description: >-
   interview completed. A rejected submission answers 200 with the same
   batch, its `errors` and an unchanged session. An abort does not record its
   batch. Every request rebuilds the interview from the session, so it
-  continues after a service restart.
+  continues after a service restart. At completion, `warnings` includes Toha's warning if a Git question's non-SSH URL contains a user name. The warning names the question and omits the URL.
 
 
   Revisions. A start admits the revision the request's address at its ref
@@ -267,6 +267,8 @@ description: >-
   which gives each question its recorded answer as the default, and the
   session's signed record keeps it for every later request. A document
   question still takes its input file.
+
+  Toha reads applied records from both schema lines. A declaration of `version` or recorded inputs for replay can move a workspace's `.toha.json` to line 2. A mismatch between the record's template version and the declaration at its pinned revision prevents rebuilding the merge base. If both the installed and incoming versions are declared, an incoming version of lower SemVer precedence is refused before the interview starts. The refusal names both versions.
 
 
   Hooks. Generate and apply hand each of the template's hooks to the
@@ -406,11 +408,11 @@ description: >-
   refusal carries no text from Toha, gix or the remote, which can hold the
   credential in forms no redaction can list: the `message` is a fixed
   sentence for the `kind`, and `warnings` are dropped. `paths`,
-  `locations` and `questions` stay. The sentences:
+  `locations` and `questions` stay. The `template-version-downgrade` message also keeps its two parsed SemVer values. The sentences:
   `template-resolve-failed`, "the template could not be fetched; the Git
   host refused or failed the request"; `template-not-found`, "the template
   was not found on the Git host"; `template-stale-revision`, "the
-  template's approved revision is stale"; `template-ambiguous`, "the
+  template's approved revision is stale"; `template-version-mismatch`, "the applied record's template version differs from the declaration at its recorded revision"; `stale-baseline`, "the applied record changed since the baseline was staged"; `template-ambiguous`, "the
   template's name is ambiguous"; `template-refresh-failed`, "the
   template's catalog entry could not be updated from the Git host";
   `template-cache-conflict`, "Toha's cache entry for the template does not
@@ -499,11 +501,11 @@ description: >-
   `session-mismatch` (409). Interview state: `interview-complete` (409),
   `interview-ended` (409), `interview-not-complete` (409). Workspace state:
   `workspace-exists` (409), `target-not-new` (409), `not-git` (409),
-  `dirty-target` (409), `stale-application` (409), `target-conflict` (409),
+  `dirty-target` (409), `stale-application` (409), `stale-baseline` (409), `target-conflict` (409),
   `target-drift` (409), `target-symlink` (409), `target-occupied` (409),
   `target-changed` (409), `request-ended` (409), which has no reader
   because its caller went away. Toha refusals: `template-not-found` (422),
-  `template-stale-revision` (422), `template-ambiguous` (422),
+  `template-stale-revision` (422), `template-version-downgrade` (422), `template-version-mismatch` (422), `template-ambiguous` (422),
   `template-resolve-failed` (422), `template-refresh-failed` (422),
   `template-cache-conflict` (409),
   `template-invalid` (422), `unsafe-template-link` (422),

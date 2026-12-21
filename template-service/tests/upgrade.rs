@@ -501,6 +501,188 @@ async fn an_upgrade_to_the_recorded_version_is_already_current() {
     service.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn declared_versions_control_downgrades_and_round_trip_through_line_two() {
+    const SCHEMA: &str = "https://wyrd.foo/toha/schemas/applied-record/2";
+    let source = tempfile::tempdir().unwrap();
+    let repo = source.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    let base =
+        "name: versioned\ninterview:\n  - {id: label, type: text, prompt: Label, required: true}\n";
+    write(
+        repo,
+        "template/out.txt",
+        "{{ toha_template_version }}: {{ label }}\n",
+    );
+    write(repo, "template.yml", format!("{base}version: 1.0.0\n"));
+    commit_all(repo, "initial version");
+    git(repo, &["tag", "v1"]);
+    write(repo, "template.yml", base);
+    commit_all(repo, "undeclared version");
+    git(repo, &["tag", "unversioned"]);
+    write(repo, "template.yml", format!("{base}version: 0.9.0\n"));
+    commit_all(repo, "older declaration on a higher tag");
+    git(repo, &["tag", "v3"]);
+    write(repo, "template.yml", format!("{base}version: 2.0.0\n"));
+    write(
+        repo,
+        "template/out.txt",
+        "{{ toha_template_version }}: {{ toha_previous.answers.label }}\n",
+    );
+    let upgraded_commit = commit_all(repo, "new version");
+    git(repo, &["tag", "v2"]);
+    let address = |tag| format!("{}@{tag}", served(repo));
+    let world = World::with_templates(&[
+        ("initial", &address("v1")),
+        ("older", &address("v3")),
+        ("undeclared", &address("unversioned")),
+        ("newer", &address("v2")),
+    ]);
+    let service = Running::start(&world).await;
+    let selector = world.select("alpha", "initial");
+    let start = service.post("/v1/interviews", &selector).await;
+    assert_eq!(start.json["state"], "questions", "{}", start.json);
+    let done = service
+        .post(
+            "/v1/interviews/answers",
+            &with(
+                selector.clone(),
+                json!({"session": start.json["session"],
+                    "submission": submission(&start, json!({"label": "remembered"}))}),
+            ),
+        )
+        .await;
+    assert_eq!(done.json["state"], "completed", "{}", done.json);
+    let folder = world.initialize("alpha");
+    let generated = service
+        .post(
+            "/v1/workspaces/generate",
+            &with(selector, json!({"session": done.json["session"]})),
+        )
+        .await;
+    assert_eq!(generated.json["outcome"], "written", "{}", generated.json);
+    commit_all(&folder, "generated");
+    let record = || serde_json::from_str::<Value>(&read(&folder, ".toha.json")).unwrap();
+    let initial = record();
+    assert_eq!(initial["$schema"], SCHEMA);
+    assert_eq!(initial["applications"][0]["template_version"], "1.0.0");
+    assert_eq!(initial["applications"][0]["render_inputs"]["projection"], 2);
+    assert_eq!(read(&folder, "out.txt").trim_end(), "1.0.0: remembered");
+
+    for id in ["initial", "undeclared"] {
+        let start = service
+            .post("/v1/upgrades", &world.select("alpha", id))
+            .await;
+        assert_eq!(start.json["state"], "completed", "{id}: {}", start.json);
+    }
+    let before = head(&folder);
+    let refused = service
+        .post("/v1/upgrades", &world.select("alpha", "older"))
+        .await;
+    assert_eq!(
+        (refused.status, refused.kind()),
+        (422, "template-version-downgrade")
+    );
+    let reason = refused.json["error"]["message"].as_str().unwrap();
+    assert!(
+        reason.contains("recorded template version 1.0.0"),
+        "{reason}"
+    );
+    assert!(reason.contains("declared version 0.9.0"), "{reason}");
+    assert_eq!(head(&folder), before);
+
+    let selector = world.select("alpha", "newer");
+    let start = service.post("/v1/upgrades", &selector).await;
+    assert_eq!(start.json["state"], "completed", "{}", start.json);
+    let applied = service
+        .post(
+            "/v1/upgrades/apply",
+            &with(selector, json!({"session": start.json["session"]})),
+        )
+        .await;
+    assert_eq!(applied.json["outcome"], "written", "{}", applied.json);
+    assert_eq!(read(&folder, "out.txt").trim_end(), "2.0.0: remembered");
+    let upgraded = record();
+    assert_eq!(upgraded["$schema"], SCHEMA);
+    let app = &upgraded["applications"][0];
+    assert_eq!(app["template_version"], "2.0.0");
+    assert_eq!(app["commit"], upgraded_commit);
+    assert_eq!(
+        app["render_inputs"]["previous"]["answers"]["label"],
+        "remembered"
+    );
+    service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_user_name_warnings_reach_create_and_upgrade_interviews() {
+    let source = tempfile::tempdir().unwrap();
+    let repo = source.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    write(
+        repo,
+        "template.yml",
+        "name: remote\ninterview:\n  - {id: repository, type: git, prompt: Repository, required: true}\n",
+    );
+    write(repo, "template/out.txt", "initial\n");
+    commit_all(repo, "initial");
+    git(repo, &["tag", "v1"]);
+    write(repo, "template/out.txt", "updated\n");
+    commit_all(repo, "updated");
+    git(repo, &["tag", "v2"]);
+    let world = World::with_templates(&[
+        ("initial", &format!("{}@v1", served(repo))),
+        ("newer", &format!("{}@v2", served(repo))),
+    ]);
+    let service = Running::start(&world).await;
+    let selector = world.select("alpha", "initial");
+    let start = service.post("/v1/interviews", &selector).await;
+    assert_eq!(questions(&start), ["repository"]);
+    let done = service
+        .post(
+            "/v1/interviews/answers",
+            &with(
+                selector.clone(),
+                json!({"session": start.json["session"], "submission": submission(
+                    &start, json!({"repository": "https://sample-user@example.invalid/repo.git"})
+                )}),
+            ),
+        )
+        .await;
+    assert_eq!(done.json["state"], "completed", "{}", done.json);
+    let warnings = done.json["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings[0].as_str().unwrap();
+    assert!(warning.starts_with("warning: the git URL for \"repository\" includes a user name"));
+    assert!(!warning.contains("sample-user"));
+    assert!(!warning.contains("example.invalid"));
+
+    let folder = world.initialize("alpha");
+    let generated = service
+        .post(
+            "/v1/workspaces/generate",
+            &with(selector, json!({"session": done.json["session"]})),
+        )
+        .await;
+    assert_eq!(generated.json["outcome"], "written", "{}", generated.json);
+    assert_eq!(generated.json["messages"], json!([warning]));
+    commit_all(&folder, "generated");
+
+    let selector = world.select("alpha", "newer");
+    let start = service.post("/v1/upgrades", &selector).await;
+    assert_eq!(start.json["state"], "completed", "{}", start.json);
+    assert_eq!(start.json["warnings"], json!([warning]));
+    let applied = service
+        .post(
+            "/v1/upgrades/apply",
+            &with(selector, json!({"session": start.json["session"]})),
+        )
+        .await;
+    assert_eq!(applied.json["outcome"], "written", "{}", applied.json);
+    assert_eq!(applied.json["messages"], json!([warning]));
+    service.stop().await;
+}
+
 /// A template of two batches, the second asked after the first's answer; its
 /// second version adds an option to the first batch's multiselect.
 fn tiered_world() -> World {
