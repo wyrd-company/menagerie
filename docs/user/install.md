@@ -409,6 +409,16 @@ needs the backup. A start that finds no data takes back what the workspaces,
 their definitions, their containers and Wyrwood still hold, as the first start
 after an upgrade does.
 
+### Rolling back from 0.6.0 to 0.5.x
+
+<!-- markdownlint-disable MD013 -->
+
+Before upgrading to 0.6.0, back up the workspace folders, including each workspace's `.toha.json`, along with the `/var/lib/menagerie` volume. When you create a workspace or upgrade its template, Toha can write `.toha.json` in a format that Menagerie 0.5.x cannot read. These files live in the workspace folders outside the volume.
+
+To roll back to 0.5.x, stop Menagerie and restore the pre-upgrade workspace folders and volume before starting the older image.
+
+<!-- markdownlint-enable MD013 -->
+
 ### Upgrading to 0.6.0 with the templates key
 
 <!-- markdownlint-disable MD013 -->
