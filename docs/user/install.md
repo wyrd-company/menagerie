@@ -415,7 +415,11 @@ after an upgrade does.
 
 Before upgrading to 0.6.0, back up the workspace folders, including each workspace's `.toha.json`, along with the `/var/lib/menagerie` volume. When you create a workspace or upgrade its template, Toha can write `.toha.json` in a format that Menagerie 0.5.x cannot read. These files live in the workspace folders outside the volume.
 
-To roll back to 0.5.x, stop Menagerie and restore the pre-upgrade workspace folders and volume before starting the older image.
+To roll back, stop Menagerie and restore the pre-upgrade volume. Before starting 0.5.x, check each workspace's `.toha.json`. The newer format has a `$schema` ending in `/applied-record/2`.
+
+For a workspace that existed before the upgrade and now has the newer format, restore just its pre-upgrade `.toha.json` if its template files still match that record. If a template upgrade changed those files, restore the matching template files and record together. Replacing the entire workspace folder overwrites commits and uncommitted work made since the backup, so save that work separately before replacing a folder.
+
+A workspace created on 0.6.0 with the newer format has no pre-upgrade record to restore. Keep its folder intact and use it again when you return to 0.6.0 or later.
 
 <!-- markdownlint-enable MD013 -->
 
