@@ -13,13 +13,7 @@ import { expect, it } from "vitest";
 import { servingApps, urlKind } from "../../src/ui/credentialUrls.ts";
 
 const table = JSON.parse(
-  readFileSync(
-    new URL(
-      "../fixtures/credential-url-cases.json",
-      import.meta.url,
-    ),
-    "utf8",
-  ),
+  readFileSync(new URL("../fixtures/credential-url-cases.json", import.meta.url), "utf8"),
 ) as {
   server: string;
   cases: {

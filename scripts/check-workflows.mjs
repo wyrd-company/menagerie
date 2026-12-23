@@ -23,6 +23,8 @@ const rustWith = (component) => `${rust}[${component}]`;
 // Docker, which the runner image has.
 const needs = {
   lint: [go, rustWith("clippy"), rustWith("rustfmt"), pnpm, node, task("tools:install:linters")],
+  "docs:reference": [pnpm, node],
+  "docs:check": [pnpm, node],
   "lint:commit-msg": [],
   // The hook test lints Markdown with rumdl and formats Rust with rustfmt.
   test: [go, rustWith("rustfmt"), pnpm, node, task("tools:install:browser"), task("tools:install:intentional"),
