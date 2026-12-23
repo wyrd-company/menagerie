@@ -2,7 +2,7 @@
 //
 // Holds the test-only fixture server, and the requests the UI client sends,
 // to the workspace service's published contract
-// (docs/specifications/assets/workspace-api/openapi.yaml). A fixture that
+// (docs/specifications/workspace-api.openapi.yaml). A fixture that
 // drifts from the real service fails here, not in the browser.
 import { readFileSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
@@ -23,7 +23,7 @@ import {
 import { createFixture } from "../fixture-server/server.ts";
 
 const specPath = new URL(
-  "../../../docs/specifications/assets/workspace-api/openapi.yaml",
+  "../../../docs/specifications/workspace-api.openapi.yaml",
   import.meta.url,
 );
 const spec = parse(readFileSync(specPath, "utf8")) as {

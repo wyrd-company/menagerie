@@ -6,7 +6,7 @@ format: json-schema
 description: >-
   The workspace service reads one strict YAML document, by default
   `/etc/menagerie/config.yml` or the path given with `-config`, defined by
-  `assets/configuration/menagerie.schema.json`. Unknown keys, a second
+  `configuration.schema.json`. Unknown keys, a second
   document and an empty document are errors.
 
 

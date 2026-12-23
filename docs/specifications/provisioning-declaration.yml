@@ -7,7 +7,7 @@ format: json-schema
 description: >-
   A template opts in to provisioning by rendering a block at
   `customizations.menagerie` in its `.devcontainer/devcontainer.json`, defined
-  by `assets/provisioning-declaration/menagerie-customization.schema.json`. An
+  by `provisioning-declaration.schema.json`. An
   absent block means no provisioning. Unknown keys are errors, so a block that
   this Menagerie cannot read fails the job before any step instead of losing a
   need in silence. Keys are camelCase, as the rest of a devcontainer definition

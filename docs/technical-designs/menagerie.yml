@@ -1312,7 +1312,7 @@ proposed-design:
     and each transfer with a key refuses it when the configuration has
     since excluded it, by the agent's listing. A template names its
     credential the same way (see template-credentials). The URL forms and the credential each takes are a
-    shared table, docs/specifications/assets/workspace-api/credential-url-cases.json,
+    shared table, web/test/fixtures/credential-url-cases.json,
     which the service's tests and the picker's both read. The picker is
     never stricter than the service: a URL the service refuses outright,
     marked refused in the table, it may read more loosely, and the

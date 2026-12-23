@@ -79,7 +79,7 @@ func sorted(m map[string]bool) string {
 
 func loadSchema(t *testing.T) *schemaNode {
 	t.Helper()
-	data, err := os.ReadFile("../../../docs/specifications/assets/configuration/menagerie.schema.json")
+	data, err := os.ReadFile("../../../docs/specifications/configuration.schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestLimitKeysAgreeWithJobs(t *testing.T) {
 			} `yaml:"schemas"`
 		} `yaml:"components"`
 	}
-	if err := yaml.Unmarshal([]byte(repoFile(t, "docs/specifications/assets/workspace-api/openapi.yaml")), &api); err != nil {
+	if err := yaml.Unmarshal([]byte(repoFile(t, "docs/specifications/workspace-api.openapi.yaml")), &api); err != nil {
 		t.Fatal(err)
 	}
 	operations := slices.Sorted(maps.Keys(OperationLimits{}.ByName()))
