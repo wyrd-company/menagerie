@@ -1,0 +1,90 @@
+---
+title: Create, operate, and delete workspaces
+order: 3
+product: menagerie
+---
+
+Use the **Workspaces** screen to inspect your fleet, create workspaces, control containers, mint T3 Code pairing tokens, commit from inside containers, apply reviewed pull request branches, and delete workspaces.
+
+## Inspect the workspace list
+
+Every direct child folder of `workspace-root` whose name does not start with a dot appears as a row on **Workspaces**, showing:
+
+- **Container state:** **Running**, **Stopped**, **No container**, or **No folder** (a deleted folder that still holds a Wyrwood binding or Xolotl key, offering only **Delete**).
+- **Backup repository:** **Backs up to `<name>`** (hover for the URL) or **No backup repository**.
+- **Template and version:** the registered template name (or **Unregistered template**), the applied version (such as **1.0.0 applied** or **Unknown version**), and **Needs upgrade** when the template's current version is newer.
+- **Policies:** selected policy names (or **No policies**), **Needs choice** for incomplete policy groups, and apply status (**Policies applied**, **Policies pending**, **Policies failed**, or **Policy import pending**).
+
+Choose **Refresh** to re-read workspace folders, Docker containers, and Menagerie's state. While any job runs on a workspace, its row is busy and runs one job at a time while other workspaces remain usable. Open any row in **Jobs since Menagerie started** to view its live console (job history stays in memory until Menagerie restarts).
+
+![The workspace list with one stopped and two running workspaces](assets/list.png)
+
+## Create a workspace
+
+1. Choose **New workspace**.
+2. Pick a registered template (shown with its current version) and a registered backup repository (selected automatically when only one exists).
+3. Enter the workspace name, which becomes its folder name. On a host with provisioning, use 1 to 63 lowercase letters, digits, `_`, or `-`, starting with a letter or digit.
+4. Select a policy in every required group (single-select groups take one choice; multi-select groups take at least one) and any optional policies. Required policies are pre-selected.
+5. Choose **Begin interview** and answer each batch of template questions. Invalid answers return marked on their fields with your inputs preserved. Nothing is written until the interview completes.
+
+![A template interview form when creating a workspace](assets/create-interview.png)
+
+To abandon an unanswered create interview and free the workspace name, choose **Cancel create** while the job shows **Awaiting answers** (or reopen the create job from **Jobs since Menagerie started** and cancel it there).
+
+Once the interview completes, the console runs `initialize-repository`, `generate`, `host-prerequisites`, `commit`, `backup`, `initialize-command`, `build`, and `up`. Templates declaring `customizations.menagerie` also run `read-definition`, `issue-key`, `bind`, `create-container`, `wait-for-sockets`, and `verify` (and `retire` to clean up superseded bindings or keys).
+
+![The job console of a completed create job with provisioning phases](assets/provisioning-console.png)
+
+If a create fails after `generate`, fix the cause and choose **Start** on the workspace row to finish committing, backing up, and starting the container. If a branch with the workspace's name already exists in the backup repository from an earlier deleted workspace, `backup` copies it to `archive/<name>-<UTC-stamp>` first and names the copy in the console.
+
+## Stop, start, and rebuild a workspace
+
+- Choose **Stop** to stop the workspace's devcontainer (and all Compose services if applicable).
+- Choose **Start** to create any missing in-workspace bind source folders, run `initializeCommand`, and start the container. If `initializeCommand` fails, the job fails as `initialize-command-failed` and the container stays stopped.
+- Choose **Rebuild** and confirm to remove and recreate the container from `.devcontainer/devcontainer.json`. Rebuild also attaches `/run/menagerie` workspace sockets to containers originally created before `workspace-socket` was enabled.
+
+When a configured [job time limit](configure-operations.md#configure-job-time-limits-and-webhook-alerts) expires, the job cancels and fails as `timed-out`, naming the phase and limit.
+
+## Connect T3 Code to a workspace
+
+On any running workspace whose devcontainer includes the [t3code-server Feature](https://github.com/wyrd-company/devcontainers/tree/main/src/features/t3code-server):
+
+1. Choose **T3 Code token** on the workspace's row (available even while a job is running).
+2. Copy the pairing token and pair your T3 Code client before the displayed expiry time. Menagerie shows the token once, keeps no copy, and grants T3 Code's default scopes under the `menagerie` connection label.
+3. Choose **Dismiss** to clear the token from the page.
+
+![A T3 Code pairing token on a workspace row with the token text hidden](assets/t3-code-token.png)
+
+## Commit from inside a workspace
+
+When `workspace-socket` is configured, run `/run/menagerie/bin/workspace-commit` inside any workspace devcontainer to stage all non-ignored changes, commit them, and push the workspace's backup branch:
+
+```sh
+/run/menagerie/bin/workspace-commit -m "feat: add the build scripts"
+```
+
+The command waits for the commit job and prints the job ID, commit hash, and whether the backup pushed changes. See the [workspace-commit CLI reference](reference/workspace-commit.md) for exit statuses (`0`–`4`) and environment variables, or [Commit a workspace over its Unix socket](automate-workspace-commits.md) to call the socket API directly.
+
+## Apply a reviewed branch
+
+Bring changes reviewed on a pull request into a running workspace without losing them to the next backup force-push:
+
+1. Push the proposed changes to a non-workspace branch of the backup repository (for example `review/devcontainer`) and open a pull request targeting the workspace's branch.
+2. Complete review, but **do not merge** the pull request on the Git forge (the workspace's next backup would overwrite a forge merge).
+3. On the workspace's row, choose **Apply branch**, enter the branch name (such as `review/devcontainer`), and choose **Apply**.
+
+Menagerie runs `fetch`, `backup-local-changes`, `backup`, `plan`, `stop`, `apply`, `backup`, and rebuilds the devcontainer. Once the final backup pushes, the forge marks the pull request merged. If `plan` refuses a conflict, missing history, an invalid `.toha.json` downgrade, or an overlapping file, nothing is applied and the devcontainer stays in its previous state.
+
+## Delete a workspace
+
+Deleting a workspace backs up tracked and new files (ignored files such as cloned repositories are lost), unbinds Wyrwood bindings, removes containers, revokes Xolotl keys, and deletes the workspace folder. Its backup branch remains in the backup repository.
+
+> Deleting workspace files can disrupt other containers that bind-mount those files or a parent folder. Review the warning before confirming.
+
+1. Choose **Delete** on the workspace's row.
+2. Type the exact workspace name into the confirmation field.
+3. Choose **Delete workspace**.
+
+![The delete confirmation form on a workspace row with the workspace name typed](assets/delete-workspace.png)
+
+Watch the console complete `read-definition`, `stop`, `commit`, `backup`, `unbind`, `remove-container`, `revoke-key`, and `remove-folder`. If deletion fails partway, fix the reported cause (see [Troubleshoot failed jobs and credentials](troubleshooting.md)) and choose **Delete** again to resume from the remaining phases.

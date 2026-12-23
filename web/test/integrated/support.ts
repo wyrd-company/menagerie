@@ -10,6 +10,8 @@ export const info = JSON.parse(readFileSync(process.env.MENAGERIE_BROWSER_INFO!,
   root: string;
   /** The sample template's address, which a manager registers. */
   template: string;
+  /** Optional second bare backup repository URL for registration and move-backup demos. */
+  backupRepository?: string;
 };
 
 // The acceptance run keeps its evidence in its scratch folder.

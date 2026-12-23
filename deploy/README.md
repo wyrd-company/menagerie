@@ -13,5 +13,5 @@ docker compose create
 docker compose up -d
 ```
 
-[Configuration](../docs/user/configuration.md) describes every key in
+[Configuration reference](../docs/user/reference/configuration.md) describes every key in
 `config.yml`.

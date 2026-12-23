@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "customizations.menagerie",
+  "description": "The access group of a provisioned workspace, declared in its rendered definition.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "wyrwood"
+  ],
+  "properties": {
+    "wyrwood": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accessGroup"
+      ],
+      "properties": {
+        "accessGroup": {
+          "description": "Numeric group ID applied to the consumer directory and sockets. The container's user must have it.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967294
+        }
+      }
+    }
+  }
+}

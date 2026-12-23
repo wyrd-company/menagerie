@@ -37,16 +37,14 @@ need Go, Rust, Node.js with pnpm, Task, Docker and the linters that
 
 Public documentation lives in `docs/user/`. Each page has `product: menagerie`
 front matter and appears in the navigation in `docs/user/docs.yml`; put its
-assets in `docs/user/assets/`. Add a `menagerie-docs` change intent for public
-documentation changes. Intentional writes the product and docs versions in
-`docs/user/docs.yml`.
-
-<!-- rumdl-disable MD013 -->
+assets in `docs/user/assets/`, downloadable examples in `docs/user/examples/`,
+and regenerate `docs/user/reference/` with `task docs:reference` (`task docs:check`
+verifies freshness, links, examples, and asset usage). Add a `menagerie-docs`
+change intent for public documentation changes. Intentional writes the product
+and docs versions in `docs/user/docs.yml`.
 
 Intentional versions Menagerie and writes `CHANGELOG.md`. After CI passes on `main`, the Version workflow applies pending intents and tags the release. You can run `task release:rehearse` to verify the next release in a scratch clone.
 
 For a code release, the Release workflow builds and smoke tests a candidate image, then promotes its digest to the release tags on GHCR. The code hook publishes the GitHub Release with the changelog notes before it publishes `docs/user/` to wyrd.foo. A docs-only release uses its `menagerie-docs@<version>` tag and publishes directly to wyrd.foo.
 
 To recover a failed release, re-run the failed jobs. To publish docs again from an existing tag or commit, dispatch Publish docs with its `ref`. For a code tag, its GitHub Release must already be public.
-
-<!-- rumdl-enable MD013 -->
