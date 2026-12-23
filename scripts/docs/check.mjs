@@ -48,6 +48,7 @@ const DESIGN_URLS = [
 ];
 
 const EXAMPLES = {
+  "examples/compose.yml": { kind: "compose", format: "yaml" },
   "examples/config.yml": { kind: "schema", schema: "configuration", format: "yaml" },
   "examples/provisioning-declaration.json": { kind: "schema", schema: "provisioningDeclaration", format: "json" },
   "examples/start-job.json": { kind: "openapi", spec: "workspaceApi", schemaName: "JobRequest", format: "json" },
@@ -169,6 +170,13 @@ function checkExamples(root, fail) {
       value = spec.format === "yaml" ? parseYaml(raw) : JSON.parse(raw);
     } catch (error) {
       fail("examples", where, `invalid ${spec.format.toUpperCase()}: ${error.message}`);
+      continue;
+    }
+    if (spec.kind === "compose") {
+      const image = value?.services?.menagerie?.image;
+      if (typeof image !== "string" || !image.includes("ghcr.io/wyrd-company/menagerie:")) {
+        fail("examples", where, "must define services.menagerie.image for ghcr.io/wyrd-company/menagerie");
+      }
       continue;
     }
     const ref = spec.kind === "schema"

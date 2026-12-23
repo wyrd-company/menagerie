@@ -59,6 +59,7 @@ Type: object.
 | `changed` | boolean |  |  | Yes | The commit phase made a commit. |
 | `pushed` | boolean |  |  | Yes | The backup changed the workspace repository's branch. |
 | `error` | null or object |  |  | Yes |  |
+| `error.kind` | string | Examples: `commit-failed`, `backup-failed`, `timed-out`, `internal-error` |  | Yes |  |
 
 ### `RefusalEnvelope` schema
 

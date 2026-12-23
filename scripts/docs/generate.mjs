@@ -171,6 +171,15 @@ function schemaRows(doc, schema, prefix = "") {
       if (item.type === "object" && item.properties) {
         rows.push(...schemaRows(doc, item, `${keyPath}[]`));
       }
+    } else if (Array.isArray(prop.oneOf) || Array.isArray(prop.anyOf)) {
+      const branches = prop.oneOf ?? prop.anyOf;
+      for (const rawBranch of branches) {
+        if (refName(rawBranch) && !rawBranch.$ref.startsWith("#/$defs/")) continue;
+        const branch = resolveRef(doc, rawBranch);
+        if (branch.type === "object" && branch.properties) {
+          rows.push(...schemaRows(doc, branch, keyPath));
+        }
+      }
     }
   }
   return rows;

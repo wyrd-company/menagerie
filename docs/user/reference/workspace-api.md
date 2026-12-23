@@ -609,6 +609,9 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `grant` | null or object |  |  | Yes |  |
+| `grant.agents` | array of string |  |  | Yes |  |
+| `grant.policies` | array of string |  |  | Yes |  |
+| `grant.actions` | array of string |  |  | Yes |  |
 | `policies` | array of object |  |  | Yes |  |
 | `policies[].name` | string |  |  | Yes |  |
 | `policies[].valueNames` | array of string |  |  | Yes |  |
@@ -636,7 +639,12 @@ Type: object.
 | `xolotlKey` | string or null |  |  | Yes | The stored policy/name address, never a key secret. |
 | `needsChoice` | array of string |  |  | Yes |  |
 | `template` | null or object |  |  | Yes | The workspace's registered template, or null: a workspace whose applied record names a source no registered template has. |
+| `template.id` | string |  |  | Yes |  |
+| `template.name` | string |  |  | Yes |  |
 | `backupRepository` | null or object |  |  | Yes | The registered backup repository the workspace backs up to, or null: a workspace Menagerie found with no recorded repository, whose backups fail until it has one. |
+| `backupRepository.id` | string |  |  | Yes |  |
+| `backupRepository.name` | string |  |  | Yes |  |
+| `backupRepository.url` | string |  |  | Yes |  |
 | `appliedVersion` | string or null |  |  | Yes | The template version last applied, such as 1.2.0: from an applied record, the template's found version whose tag is at the record's commit. Null while it is unknown, until a version check finds a tag at the applied commit. |
 | `appliedCommit` | string or null |  |  | Yes | The commit of the version last applied, or null when none is known. |
 | `needsUpgrade` | boolean |  |  | Yes | True while the workspace's template's current version is newer than appliedVersion; false while appliedVersion is null. |
@@ -644,6 +652,9 @@ Type: object.
 | `state` | string | `running`, `stopped`, `no-container`, `no-folder` |  | Yes | The container's state, or no-folder for a workspace whose folder is gone and that still holds a container name or a Xolotl key in Menagerie's data; only delete runs on it. |
 | `containerId` | string or null |  |  | Yes | The container's id; null with no container and with no folder. |
 | `activeJob` | null or object |  |  | Yes |  |
+| `activeJob.jobId` | string |  |  | Yes |  |
+| `activeJob.operation` | string |  |  | Yes |  |
+| `activeJob.state` | [`JobState`](#jobstate-schema) | `running`, `waiting-for-answers`, `succeeded`, `failed`, `ended` |  | Yes |  |
 
 ### `T3CodePairingToken` schema
 
@@ -666,6 +677,9 @@ Type: object.
 | `currentVersion` | string |  |  | Yes | The version a create generates and an upgrade applies, such as 1.2.0. |
 | `runnerImage` | string or null |  |  | Yes | The image of the throwaway containers that run its hooks; null for the default. |
 | `credential` | [`RecordedCredential`](#recordedcredential-schema) |  |  | Yes | What every Git operation on its repository authenticates with. Null for a template an earlier release registered or imported, which keeps the credential its URL chooses: the first GitHub App whose server holds an https URL, and every key the SSH agent offers for an SSH URL. |
+| `credential.githubApp` | string |  |  | Yes | The configured name of the App. |
+| `credential.sshKey` | string |  |  | Yes | The key's public key in authorized-keys form with no comment. |
+| `credential.fingerprint` | string |  |  | Yes | The key's SHA256 fingerprint. |
 | `workspaces` | array of string |  |  | Yes | The names of the workspaces that use it. |
 | `newestVersion` | string or null |  |  | Yes | The newest found version, or null when none is found. |
 | `versions` | array of object |  |  | Yes | The found versions, in ascending order. |
@@ -674,6 +688,8 @@ Type: object.
 | `versions[].commit` | string |  |  | Yes | The tag's commit. |
 | `currentMoved` | boolean |  |  | Yes | The last check found the current version's tag at another commit than the recorded one; creates and upgrades are refused until the template is upgraded to that version again. |
 | `lastCheck` | null or object |  |  | Yes | The last version check, or null before the first. |
+| `lastCheck.at` | string (date-time) |  |  | Yes | When it ended. |
+| `lastCheck.failure` | null or string |  |  | Yes | Null when it succeeded, else why it failed. |
 
 ### `BackupRepository` schema
 
@@ -685,6 +701,9 @@ Type: object.
 | `name` | string |  |  | Yes |  |
 | `url` | string |  |  | Yes | The Git URL every backup of its workspaces goes to. |
 | `credential` | [`RecordedCredential`](#recordedcredential-schema) |  |  | Yes | What its transfers authenticate with. Null for a registration an earlier release made, which keeps the credential its URL chooses: the first GitHub App whose server holds an https URL, and every key the SSH agent offers for an SSH URL. |
+| `credential.githubApp` | string |  |  | Yes | The configured name of the App. |
+| `credential.sshKey` | string |  |  | Yes | The key's public key in authorized-keys form with no comment. |
+| `credential.fingerprint` | string |  |  | Yes | The key's SHA256 fingerprint. |
 | `workspaces` | array of string |  |  | Yes | The workspaces that back up to it, in name order. |
 
 ### `RecordedCredential` schema

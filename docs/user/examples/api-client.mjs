@@ -4,9 +4,9 @@
 // Events until the terminal result event arrives.
 //
 // Usage:
-//   MENAGERIE_URL=http://127.0.0.1:8080 \
-//   MENAGERIE_COOKIE='menagerie-session=<session-id>' \
-//   MENAGERIE_WORKSPACE=sample-alpha \
+//   MENAGERIE_URL=https://menagerie.example.test \
+//   MENAGERIE_COOKIE='__Host-menagerie-session=<session-id>' \
+//   MENAGERIE_WORKSPACE=sample-space \
 //   node api-client.mjs
 import { fileURLToPath } from "node:url";
 
@@ -72,9 +72,9 @@ export async function runExample({ baseUrl, cookie, workspace, operation = "star
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const baseUrl = process.env.MENAGERIE_URL ?? "http://127.0.0.1:8080";
+  const baseUrl = process.env.MENAGERIE_URL ?? "https://menagerie.example.test";
   const cookie = process.env.MENAGERIE_COOKIE ?? "";
-  const workspace = process.env.MENAGERIE_WORKSPACE ?? "sample-alpha";
+  const workspace = process.env.MENAGERIE_WORKSPACE ?? "sample-space";
   const operation = process.env.MENAGERIE_OPERATION ?? "start";
   const out = await runExample({ baseUrl, cookie, workspace, operation });
   console.log(`Listed ${out.workspaces.length} workspaces.`);

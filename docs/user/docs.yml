@@ -19,6 +19,7 @@ assets:
   - assets/delete-workspace.png
   - assets/logo.svg
   - assets/social-image.png
+  - examples/compose.yml
   - examples/config.yml
   - examples/provisioning-declaration.json
   - examples/start-job.json
@@ -143,19 +144,13 @@ products:
           place of the token, and Copy and Dismiss buttons.
       - src: assets/backups-register.png
         caption: Validating a backup repository registration on the Backups screen.
-        alt: >-
-          The Backups screen with a backup repository registration form validated
-          and ready to save.
+        alt: The Backups screen with a backup repository registration form validated and ready to save.
       - src: assets/move-backups.png
         caption: Moving a workspace's backups to another registered repository.
-        alt: >-
-          The job console of a completed move-backup job showing verify, commit,
-          backup, and switch phases.
+        alt: The job console of a completed move-backup job showing verify, commit, backup, and switch phases.
       - src: assets/policies.png
         caption: Configuring required policies and policy groups on the Policies screen.
-        alt: >-
-          The Policies screen showing policies inside the Wyrwood operator key
-          grant and required policy controls.
+        alt: The Policies screen showing policies inside the Wyrwood operator key grant and required policy controls.
       - src: assets/delete-workspace.png
         caption: Delete asks for the workspace's name.
         alt: >-

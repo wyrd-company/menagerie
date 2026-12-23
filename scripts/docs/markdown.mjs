@@ -79,12 +79,14 @@ export function anchors(body) {
   return result;
 }
 
-/** Extracts inline links, images, and reference link definitions outside code blocks. */
+/** Extracts inline links, images, autolinks, bare URLs, and reference link definitions outside code blocks. */
 export function links(body, bodyLine = 1) {
   const found = [];
   const cleaned = withoutCode(body).split("\n");
   const inlinePattern = /(!)?\[(?:[^\]\\]|\\.)*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
   const refPattern = /^\s{0,3}\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))/;
+  const autolinkPattern = /<(https?:\/\/[^>\s]+)>/g;
+  const bareUrlPattern = /https?:\/\/[^\s<>()]+/g;
   cleaned.forEach((line, index) => {
     const lineNo = bodyLine + index;
     const refMatch = refPattern.exec(line);
@@ -92,14 +94,33 @@ export function links(body, bodyLine = 1) {
       found.push({ target: refMatch[1] ?? refMatch[2], image: false, line: lineNo });
       return;
     }
+    const seenTargets = new Set();
     inlinePattern.lastIndex = 0;
     let match;
+    let remainder = line;
     while ((match = inlinePattern.exec(line)) !== null) {
+      const target = match[2] ?? match[3];
       found.push({
-        target: match[2] ?? match[3],
+        target,
         image: Boolean(match[1]),
         line: lineNo,
       });
+      seenTargets.add(target);
+      remainder = remainder.replace(match[0], " ".repeat(match[0].length));
+    }
+    autolinkPattern.lastIndex = 0;
+    while ((match = autolinkPattern.exec(remainder)) !== null) {
+      const target = match[1];
+      found.push({ target, image: false, line: lineNo });
+      seenTargets.add(target);
+      remainder = remainder.replace(match[0], " ".repeat(match[0].length));
+    }
+    bareUrlPattern.lastIndex = 0;
+    while ((match = bareUrlPattern.exec(remainder)) !== null) {
+      const target = match[0].replace(/[.,;:!?]+$/, "");
+      if (!seenTargets.has(target)) {
+        found.push({ target, image: false, line: lineNo });
+      }
     }
   });
   return found;

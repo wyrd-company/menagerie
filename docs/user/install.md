@@ -7,7 +7,7 @@ product: menagerie
 
 Menagerie runs as one container on a Linux host with Docker Engine on `amd64` or `arm64`. The image is `ghcr.io/wyrd-company/menagerie:<version>`. Both services use the host's Docker daemon and a Unix socket inside the container, so there is no standalone service for macOS or Windows.
 
-For a complete list of configuration keys, see the [Configuration reference](reference/configuration.md) or download the valid sample [config.yml](examples/config.yml).
+For a complete list of configuration keys, see the [Configuration reference](reference/configuration.md), or download the working [compose.yml](examples/compose.yml) and [config.yml](examples/config.yml) examples.
 
 ## Prerequisites
 
@@ -116,7 +116,7 @@ When Menagerie later needs another workspace policy, choose **Edit grant** on it
 
 ## Prepare the host and start Menagerie
 
-Start from the sample [config.yml](examples/config.yml) and configure the following host mounts and settings in your Docker Compose file:
+Download both [compose.yml](examples/compose.yml) and [config.yml](examples/config.yml) into a deployment folder on the host (for example `~/menagerie`). Edit `config.yml` with your OIDC provider, workspace root, Wyrwood directory, and GitHub Apps, and edit `compose.yml` (or set `MENAGERIE_WORKSPACE_ROOT`, `MENAGERIE_WORKSPACE_SOCKETS`, and `WYRWOOD_CONSUMER_DIRECTORY`) so the host mounts match your paths:
 
 | Mount or setting | Purpose |
 | --- | --- |
@@ -159,7 +159,7 @@ Both services run as the owner of `workspace-root` (following symlinks if `works
 
 - The Wyrwood binding must grant an access group that this user belongs to.
 - `/etc/menagerie/config.yml` must be readable by this user.
-- `/var/lib/menagerie` must be a fresh empty volume or one written by this user, with real directories (not symlinks) for `toha` and `home`. If the owner of `workspace-root` changes, recreate the `menagerie-data` volume.
+- `/var/lib/menagerie` must be a fresh empty volume or one written by this user, with real directories (not symlinks) for `toha`, `home`, `candidates`, `state`, and `provisioning`. If the owner of `workspace-root` changes, stop Menagerie and change ownership of `/var/lib/menagerie` and its contents to the new UID and GID (for example using `chown -R <uid>:<gid>` from a temporary container mounting `menagerie-data`) rather than removing the volume. Removing `menagerie-data` deletes `state/menagerie.db`, discarding registered templates, backup repository assignments, policy selections, and recorded Wyrwood bindings and Xolotl keys.
 
 ### Custom Git hosts and private certificates
 

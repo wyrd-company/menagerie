@@ -118,7 +118,17 @@ test("create, pair, upgrade and delete a provisioned workspace", async ({ page }
   await page.getByRole("link", { name: "Back to the workspace list" }).click();
   const row = entry(page, "sample-space");
   await expect(row.locator(".status")).toHaveText("Running");
-  await pause(1500);
+  await pause(1000);
+
+  // Stop and start sample-space so the recording demonstrates container lifecycle controls.
+  await row.getByRole("button", { name: "Stop" }).click();
+  await finished(page, /sample-space/);
+  await expect(row.locator(".status")).toHaveText("Stopped");
+  await pause(800);
+  await row.getByRole("button", { name: "Start" }).click();
+  await finished(page, /sample-space/);
+  await expect(row.locator(".status")).toHaveText("Running");
+  await pause(1000);
 
   // No image shows a pairing token: a blank block stands in for the text.
   await page.addStyleTag({

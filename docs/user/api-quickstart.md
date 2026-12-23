@@ -4,15 +4,15 @@ order: 20
 product: menagerie
 ---
 
-In this tutorial, we download Menagerie's published OpenAPI definition, authenticate an HTTP client with a manager session cookie, list workspaces, start a workspace job, and stream its Server-Sent Events until the job completes.
+In this tutorial, we download Menagerie's published OpenAPI definition, authenticate an HTTP client with a manager session cookie, list workspaces, start a workspace job on `sample-space` (the workspace created in [Create your first workspace](first-workspace.md)), and stream its Server-Sent Events until the job completes.
 
 For the authentication model and job lifecycle rules behind these endpoints, read [How the Workspace API and jobs work](api-model.md). For every endpoint and schema, see the [Workspace HTTP API reference](reference/workspace-api.md).
 
 ## Prerequisites
 
-- A running Menagerie instance (for example at `http://127.0.0.1:8080` or `https://menagerie.example.test`) or the local fixture server (`node web/test/fixture-server/main.ts`).
+- A running Menagerie instance (for example `https://menagerie.example.test`) with an account in `menagerie_managers`.
+- A workspace in that instance (such as `sample-space` from [Create your first workspace](first-workspace.md)).
 - Node.js 26 or `curl`.
-- An existing workspace folder (for example `sample-alpha`).
 
 ## 1. Download the OpenAPI definition and sample payloads
 
@@ -23,22 +23,25 @@ First, download the generated OpenAPI specification and valid sample payloads pu
 - Sample backup repository registration check: [register-backup-repository.json](examples/register-backup-repository.json)
 - Complete runnable client script: [api-client.mjs](examples/api-client.mjs)
 
-## 2. Obtain a manager session cookie
+## 2. Export your Menagerie origin and manager session cookie
 
-Every `/api/` route requires a manager session cookie obtained by signing in through `/auth/login` as a member of `menagerie_managers`. Over HTTPS the cookie is named `__Host-menagerie-session`; over local HTTP it is named `menagerie-session`.
+Every `/api/` route requires a manager session cookie obtained by signing in through `/auth/login` as a member of `menagerie_managers`:
 
-Export your Menagerie base URL and session cookie (replace `<menagerie-origin>` with your instance origin and `<session-id>` with the cookie value from your signed-in browser session):
+- On an HTTPS deployment (`oidc.redirect-url` starts with `https://`), the cookie is named `__Host-menagerie-session`.
+- On a local HTTP instance (`oidc.redirect-url` starts with `http://`), the cookie is named `menagerie-session`.
+
+Sign in to Menagerie in your browser, copy your session cookie value from your browser's developer tools (Application/Storage → Cookies), and export it along with your Menagerie origin. Replace `<menagerie-origin>` with your instance origin (for example `https://menagerie.example.test`) and `<session-id>` with your copied cookie value:
 
 ```sh
 export MENAGERIE_URL="<menagerie-origin>"
-export MENAGERIE_COOKIE="menagerie-session=<session-id>"
+export MENAGERIE_COOKIE="__Host-menagerie-session=<session-id>"
 ```
 
-When developing against the local fixture server (`http://127.0.0.1:8080`), the fixture starts signed in so `MENAGERIE_COOKIE` can be left empty.
+If your Menagerie instance uses plain HTTP (for example in a local test environment), set `MENAGERIE_COOKIE="menagerie-session=<session-id>"` instead.
 
 ## 3. List workspaces
 
-Now we call `GET /api/workspaces` to verify our session and inspect available workspaces:
+Now we call `GET /api/workspaces` to verify our session cookie and pick the workspace we want to operate on:
 
 ```sh
 curl -fsS -H "Cookie: $MENAGERIE_COOKIE" "$MENAGERIE_URL/api/workspaces"
@@ -50,19 +53,19 @@ Notice the JSON envelope containing the `workspaces` array, with each workspace'
 {
   "workspaces": [
     {
-      "name": "sample-alpha",
+      "name": "sample-space",
       "state": "running",
       "containerId": "...",
       "activeJob": null,
-      "policies": ["workspace"],
+      "policies": ["sample-workspace"],
       "needsChoice": [],
       "selectionRevision": 1,
       "appliedRevision": 1,
       "applyFailure": null,
       "selectionImported": true,
-      "xolotlKey": null,
-      "template": { "id": "sample-kit", "name": "Sample kit" },
-      "backupRepository": { "id": "example-backups", "name": "Example backups", "url": "https://git.example.test/example-org/backups.git" },
+      "xolotlKey": "host-sample/sample-space",
+      "template": { "id": "workspace-kit", "name": "Workspace kit" },
+      "backupRepository": { "id": "example-backups", "name": "Example backups", "url": "ssh://git@git.example.com/example-org/backups.git" },
       "appliedVersion": "1.0.0",
       "appliedCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "needsUpgrade": false
@@ -71,9 +74,15 @@ Notice the JSON envelope containing the `workspaces` array, with each workspace'
 }
 ```
 
+Export the workspace name you chose from the list (for example `sample-space`):
+
+```sh
+export MENAGERIE_WORKSPACE="sample-space"
+```
+
 ## 4. Start a workspace job
 
-Now we submit `POST /api/jobs` using the shape in [start-job.json](examples/start-job.json). Because Menagerie enforces cross-origin protection on state-changing requests, include `Origin` and `Sec-Fetch-Site: same-origin` headers matching `$MENAGERIE_URL`:
+Now we submit `POST /api/jobs` using the `JobRequest` shape in [start-job.json](examples/start-job.json). Because Menagerie enforces cross-origin protection on state-changing requests, include `Origin` and `Sec-Fetch-Site: same-origin` headers matching `$MENAGERIE_URL`:
 
 ```sh
 curl -fsS -i -X POST "$MENAGERIE_URL/api/jobs" \
@@ -81,7 +90,7 @@ curl -fsS -i -X POST "$MENAGERIE_URL/api/jobs" \
   -H "Content-Type: application/json" \
   -H "Origin: $MENAGERIE_URL" \
   -H "Sec-Fetch-Site: same-origin" \
-  -d '{"operation":"start","workspace":"sample-alpha"}'
+  -d "{\"operation\":\"start\",\"workspace\":\"$MENAGERIE_WORKSPACE\"}"
 ```
 
 Menagerie acquires the workspace's job slot immediately and answers `202 Accepted` with a `Location: /api/jobs/<job-id>` header and the initial `Job` object:
@@ -89,7 +98,7 @@ Menagerie acquires the workspace's job slot immediately and answers `202 Accepte
 ```json
 {
   "jobId": "job-1",
-  "workspace": "sample-alpha",
+  "workspace": "sample-space",
   "operation": "start",
   "state": "running",
   "phase": "read-definition",
@@ -104,7 +113,7 @@ Menagerie acquires the workspace's job slot immediately and answers `202 Accepte
 
 ## 5. Stream job events to completion
 
-Now we follow the Server-Sent Events stream at `GET /api/jobs/<job-id>/events` (replace `<job-id>` with the `jobId` from Step 4):
+Now we follow the Server-Sent Events stream at `GET /api/jobs/<job-id>/events` (replace `<job-id>` with the `jobId` returned in Step 4):
 
 ```sh
 curl -fsS -N \
@@ -129,21 +138,21 @@ event: result
 data: {"state":"succeeded","error":null}
 ```
 
-You can run the entire flow in one command with the downloadable [api-client.mjs](examples/api-client.mjs) script:
+You can run Steps 3 through 5 in one command with the downloadable [api-client.mjs](examples/api-client.mjs) script:
 
 ```sh
-MENAGERIE_URL="$MENAGERIE_URL" MENAGERIE_COOKIE="$MENAGERIE_COOKIE" MENAGERIE_WORKSPACE="sample-alpha" node api-client.mjs
+MENAGERIE_URL="$MENAGERIE_URL" MENAGERIE_COOKIE="$MENAGERIE_COOKIE" MENAGERIE_WORKSPACE="$MENAGERIE_WORKSPACE" node api-client.mjs
 ```
 
 ```text
 Listed 3 workspaces.
-Started job job-1 (start on sample-alpha).
+Started job job-1 (start on sample-space).
 Result: succeeded
 ```
 
 ## What we built and next steps
 
-We downloaded the published Workspace API OpenAPI definition, authenticated with a manager session, listed workspaces, started a `start` job, and streamed its SSE events to a `succeeded` result.
+We downloaded the published Workspace API OpenAPI definition, authenticated with a manager session cookie, listed workspaces, started a `start` job on our chosen workspace, and streamed its SSE events to a `succeeded` result.
 
 From here:
 

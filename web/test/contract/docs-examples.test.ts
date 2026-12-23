@@ -2,12 +2,15 @@
 //
 // Proves two documentation guarantees:
 //   1. The published developer tutorial script (docs/user/examples/api-client.mjs)
-//      runs end-to-end against the fixture server (list workspaces, start job,
-//      stream SSE events to completion).
+//      runs end-to-end with an authenticated manager session cookie and matching
+//      Origin/Sec-Fetch-Site headers (list workspaces, start job, stream SSE
+//      events to completion) and fails cleanly when unauthenticated.
 //   2. The documentation checker's guards (scripts/docs/check.mjs) fail on
 //      specification drift, listed-but-unused assets, removed sole asset links,
-//      invalid examples, and links into private design documents.
+//      invalid examples, and links (including Markdown autolinks) into private
+//      design documents.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,16 +41,63 @@ const { checkDocumentation } = (await import(docsCheckUrl)) as {
   };
 };
 
-let base = "";
+let fixtureBase = "";
+let authBase = "";
+const requiredCookie = "__Host-menagerie-session=valid-test-session";
 const distDir = mkdtempSync(join(tmpdir(), "docs-example-dist-"));
 const fixture = createFixture({ distDir });
+let authProxy: Server;
 
 beforeAll(async () => {
   await new Promise<void>((resolve) => fixture.server.listen(0, "127.0.0.1", resolve));
-  base = `http://127.0.0.1:${(fixture.server.address() as AddressInfo).port}`;
+  fixtureBase = `http://127.0.0.1:${(fixture.server.address() as AddressInfo).port}`;
+
+  // Fronts the fixture with strict session-cookie and cross-origin checks,
+  // mirroring Menagerie's HTTPS auth middleware.
+  authProxy = createServer((req, res) => {
+    void (async () => {
+      const origin = `http://127.0.0.1:${(authProxy.address() as AddressInfo).port}`;
+      if (req.headers.cookie !== requiredCookie) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { kind: "unauthenticated", message: "sign in" } }));
+        return;
+      }
+      if (req.method === "POST") {
+        if (req.headers.origin !== origin || req.headers["sec-fetch-site"] !== "same-origin") {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({ error: { kind: "cross-origin-request", message: "cross-origin" } }),
+          );
+          return;
+        }
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk as Uint8Array));
+      const upstream = await fetch(`${fixtureBase}${req.url}`, {
+        method: req.method,
+        headers: {
+          ...(req.headers["content-type"] ? { "Content-Type": req.headers["content-type"] } : {}),
+          ...(req.headers.accept ? { Accept: req.headers.accept } : {}),
+        },
+        body: req.method === "POST" ? Buffer.concat(chunks) : undefined,
+      });
+      res.writeHead(upstream.status, {
+        "Content-Type": upstream.headers.get("content-type") ?? "application/json",
+      });
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      for await (const chunk of upstream.body) res.write(chunk);
+      res.end();
+    })();
+  });
+  await new Promise<void>((resolve) => authProxy.listen(0, "127.0.0.1", resolve));
+  authBase = `http://127.0.0.1:${(authProxy.address() as AddressInfo).port}`;
 });
 
 afterAll(() => {
+  authProxy.close();
   fixture.close();
   rmSync(distDir, { recursive: true, force: true });
 });
@@ -67,20 +117,29 @@ function copyDocsFixture(): string {
   return scratch;
 }
 
-describe("published developer example runs against the fixture server", () => {
-  it("lists workspaces, starts a job, and streams SSE events to a succeeded result", async () => {
-    await fetch(`${base}/__fixture/reset`, { method: "POST" });
+describe("published developer example runs against an authenticated endpoint", () => {
+  it("lists workspaces, starts a job, and streams SSE events with session cookie and same-origin headers", async () => {
+    await fetch(`${fixtureBase}/__fixture/reset`, { method: "POST" });
+    // Verify missing cookie fails with 401.
+    await expect(
+      runExample({ baseUrl: authBase, workspace: "sample-alpha", operation: "start" }),
+    ).rejects.toThrow("401");
+
     const startPayload = JSON.parse(
       readFileSync(join(repoRoot, "docs/user/examples/start-job.json"), "utf8"),
     ) as { operation: string; workspace: string };
+    expect(startPayload.workspace).toBe("sample-space");
+
+    // Pick an existing workspace from the authenticated instance and run the sample operation.
     const out = await runExample({
-      baseUrl: base,
-      workspace: startPayload.workspace,
+      baseUrl: authBase,
+      cookie: requiredCookie,
+      workspace: "sample-alpha",
       operation: startPayload.operation,
     });
-    expect(out.workspaces.some((w) => w.name === startPayload.workspace)).toBe(true);
+    expect(out.workspaces.some((w) => w.name === "sample-alpha")).toBe(true);
     expect(out.job.operation).toBe("start");
-    expect(out.job.workspace).toBe(startPayload.workspace);
+    expect(out.job.workspace).toBe("sample-alpha");
     expect(out.result).toEqual({ state: "succeeded", error: null });
     expect(out.events.at(-1)?.type).toBe("result");
   });
@@ -145,19 +204,32 @@ describe("documentation checker guards catch real regressions", () => {
     }
   });
 
-  it("fails when a published page links into private design documents via GitHub URL", () => {
+  it("fails when a published page links into private design documents via Markdown link or autolink", () => {
     const scratch = copyDocsFixture();
     try {
       const pagePath = join(scratch, "docs/user/overview.md");
+      const original = readFileSync(pagePath, "utf8");
+
       writeFileSync(
         pagePath,
-        readFileSync(pagePath, "utf8") +
+        original +
           "\nSee [spec](https://github.com/wyrd-company/menagerie/blob/main/docs/specifications/configuration.yml).\n",
       );
-
-      const { failures } = checkDocumentation(scratch);
       expect(
-        failures.some((f) => f.check === "links" && f.message.includes("private design document")),
+        checkDocumentation(scratch).failures.some(
+          (f) => f.check === "links" && f.message.includes("private design document"),
+        ),
+      ).toBe(true);
+
+      writeFileSync(
+        pagePath,
+        original +
+          "\nSee <https://github.com/wyrd-company/menagerie/blob/main/docs/specifications/configuration.yml>.\n",
+      );
+      expect(
+        checkDocumentation(scratch).failures.some(
+          (f) => f.check === "links" && f.message.includes("private design document"),
+        ),
       ).toBe(true);
     } finally {
       rmSync(scratch, { recursive: true, force: true });

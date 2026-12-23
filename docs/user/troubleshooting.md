@@ -168,9 +168,9 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | --- | --- |
 | `the workspace root ... is not mounted` | Mount `workspace-root` at the same host and container path. |
 | `... is not readable by uid N` | Make `/etc/menagerie/config.yml` readable by the workspace root's owner. |
-| `/var/lib/menagerie belongs to uid N ...` | Use a fresh volume or one written by the workspace root's owner. |
-| `/var/lib/menagerie/... is a symbolic link` / `is not a folder` | Replace with a real folder or recreate the volume. |
-| `... belongs to uid N, but Menagerie runs as uid M` | Recreate the volume for the current owner. |
+| `/var/lib/menagerie belongs to uid N ...` | Stop Menagerie and transfer ownership of the volume and its contents to the workspace root's owner (`chown -R <uid>:<gid>`), or use a fresh volume only if no state in `state/menagerie.db` needs to be preserved. |
+| `/var/lib/menagerie/... is a symbolic link` / `is not a folder` | Replace the invalid entry with a real folder owned by the workspace root's owner. |
+| `... belongs to uid N, but Menagerie runs as uid M` | Stop Menagerie and transfer ownership of `/var/lib/menagerie` and its contents to UID `M` so `state/menagerie.db` is preserved; only recreate the volume if discarding existing Menagerie state is intentional. |
 | `the configuration in /etc/menagerie/config.yml is not valid` | Check the preceding `menagerie:` log line for the invalid key. |
 
 When either service exits unexpectedly, the container stops with that exit code (`menagerie: <service> stopped (...); stopping the container`) so Docker's restart policy restarts both services together.
