@@ -40,7 +40,7 @@ func members(t *testing.T, v any) []string {
 // TestTheSocketAPIAgreesWithItsDocument checks the route, the result's
 // members and the refusal kinds against the OpenAPI document.
 func TestTheSocketAPIAgreesWithItsDocument(t *testing.T) {
-	data, err := os.ReadFile("../../../docs/specifications/assets/workspace-socket/openapi.yaml")
+	data, err := os.ReadFile("../../../docs/specifications/workspace-socket.openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

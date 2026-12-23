@@ -377,7 +377,7 @@ func TestScheduleSweepsOnEachTickOnly(t *testing.T) {
 }
 
 func TestTheCommitOperationAndItsKindsAreDocumented(t *testing.T) {
-	data, err := os.ReadFile("../../../docs/specifications/assets/workspace-api/openapi.yaml")
+	data, err := os.ReadFile("../../../docs/specifications/workspace-api.openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

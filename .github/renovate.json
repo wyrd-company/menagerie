@@ -32,6 +32,7 @@
       "managerFilePatterns": [
         "/^README\\.md$/",
         "/^docs/user/docs\\.yml$/",
+        "/^docs/user/examples/compose\\.yml$/",
         "/^deploy/compose\\.yml$/"
       ],
       "matchStrings": [

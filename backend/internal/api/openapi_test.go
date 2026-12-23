@@ -29,7 +29,7 @@ type openAPIDoc struct {
 
 func loadOpenAPI(t *testing.T) openAPIDoc {
 	t.Helper()
-	data, err := os.ReadFile("../../../docs/specifications/assets/workspace-api/openapi.yaml")
+	data, err := os.ReadFile("../../../docs/specifications/workspace-api.openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

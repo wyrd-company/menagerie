@@ -1,0 +1,14 @@
+$schema: https://refinery.systems/ontology/specification
+relationships:
+  references:
+    - menagerie
+    - configuration
+    - workspace-api
+    - workspace-fills-its-backup-branch
+format: openapi
+description: >-
+  With `workspace-socket` configured, Menagerie serves a per-workspace Unix domain socket at `/run/menagerie/workspace.sock` inside each workspace's devcontainer, defined by `workspace-socket.openapi.yaml`. Each socket serves only the workspace whose container mounts it and requires no token; no reply carries an error message text.
+
+  `POST /v1/commits` takes `{"message"}` (non-blank UTF-8 up to 4096 bytes without NUL, body up to 16 KiB), acquires the workspace's job slot, commits every change of the workspace and backs it up, and returns `200` with `{"jobId","state","commit","changed","pushed","error"}`. Requests within `workspace-socket.min-interval` answer `429` `rate-limited` with `Retry-After` and `retryAfterSeconds`. Refusals return `{"error":{"kind",...}}` without starting a job.
+validation-criteria: >-
+  `go test ./backend/internal/workspacesocket/` verifies the socket route, result members, and refusal kinds against `docs/specifications/workspace-socket.openapi.yaml`, enforces message bounds, connection limits, minimum commit interval rate limiting, and shutdown behavior.

@@ -13,9 +13,23 @@ assets:
   - assets/upgrade-interview.png
   - assets/provisioning-console.png
   - assets/t3-code-token.png
+  - assets/backups-register.png
+  - assets/move-backups.png
+  - assets/policies.png
   - assets/delete-workspace.png
   - assets/logo.svg
   - assets/social-image.png
+  - examples/compose.yml
+  - examples/config.yml
+  - examples/provisioning-declaration.json
+  - examples/start-job.json
+  - examples/register-backup-repository.json
+  - examples/workspace-commit-request.json
+  - examples/api-client.mjs
+  - reference/configuration.schema.json
+  - reference/workspace-api.openapi.yaml
+  - reference/workspace-socket.openapi.yaml
+  - reference/provisioning-declaration.schema.json
 products:
   menagerie:
     name: menagerie
@@ -35,12 +49,33 @@ products:
     logo: assets/logo.svg
     social-image: assets/social-image.png
     nav:
-      - section: Guide
+      - section: Users
         groups:
-          - group: Start
-            pages: [overview, install]
-          - group: Operate
-            pages: [configuration, usage, troubleshooting]
+          - group: Tutorials
+            pages: [first-workspace]
+          - group: How-to guides
+            pages:
+              - install
+              - manage-workspaces
+              - manage-templates
+              - manage-backups
+              - manage-policies
+              - configure-operations
+              - troubleshooting
+          - group: Explanation
+            pages: [overview, credentials-and-provisioning]
+          - group: References
+            pages: [configuration, workspace-commit]
+      - section: Developers
+        groups:
+          - group: Tutorials
+            pages: [api-quickstart]
+          - group: How-to guides
+            pages: [author-provisioned-templates, automate-workspace-commits]
+          - group: Explanation
+            pages: [api-model]
+          - group: References
+            pages: [workspace-api, workspace-socket, provisioning-declaration]
     highlights:
       - >-
         Creates a workspace from a Toha template through its interview in the
@@ -107,6 +142,15 @@ products:
         alt: >-
           A workspace row with the time the pairing token ends, a blank block in
           place of the token, and Copy and Dismiss buttons.
+      - src: assets/backups-register.png
+        caption: Validating a backup repository registration on the Backups screen.
+        alt: The Backups screen with a backup repository registration form validated and ready to save.
+      - src: assets/move-backups.png
+        caption: Moving a workspace's backups to another registered repository.
+        alt: The job console of a completed move-backup job showing verify, commit, backup, and switch phases.
+      - src: assets/policies.png
+        caption: Configuring required policies and policy groups on the Policies screen.
+        alt: The Policies screen showing policies inside the Wyrwood operator key grant and required policy controls.
       - src: assets/delete-workspace.png
         caption: Delete asks for the workspace's name.
         alt: >-

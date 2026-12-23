@@ -92,7 +92,7 @@ func TestParseRefusesAComposeDefinitionAndNoName(t *testing.T) {
 // TestSchemaAgreesWithTheParser checks that the schema's keys are the keys the
 // parser accepts and that its patterns are the parser's.
 func TestSchemaAgreesWithTheParser(t *testing.T) {
-	data, err := os.ReadFile("../../../docs/specifications/assets/provisioning-declaration/menagerie-customization.schema.json")
+	data, err := os.ReadFile("../../../docs/specifications/provisioning-declaration.schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}

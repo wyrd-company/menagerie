@@ -57,6 +57,7 @@ const required = [
   ["openbao/openbao", "taskfile.yml"],
   ["ghcr.io/wyrd-company/menagerie", "README.md"],
   ["ghcr.io/wyrd-company/menagerie", "docs/user/docs.yml"],
+  ["ghcr.io/wyrd-company/menagerie", "docs/user/examples/compose.yml"],
   ["ghcr.io/wyrd-company/menagerie", "deploy/compose.yml"],
 ];
 for (const [depName, file] of required) {
