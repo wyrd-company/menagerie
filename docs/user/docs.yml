@@ -33,8 +33,8 @@ assets:
 products:
   menagerie:
     name: menagerie
-    version: 0.6.0
-    docs-version: 0.2.12
+    version: 0.6.1
+    docs-version: 0.2.13
     tagline: Manage workspaces and fleets of development containers through a web UI.
     blurb: >-
       One container that creates workspaces from Toha templates through their
