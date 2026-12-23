@@ -39,7 +39,10 @@ Use `task` verbs: `task --list`. `task check` is CI. The live suites
 Design and specifications: `docs/technical-designs/`, `docs/specifications/`,
 `docs/terms/`, `docs/risks/`. Public pages (everything under `docs/user/`,
 published to wyrd.foo through `docs/user/docs.yml` on release and docs tags,
-not on a push to `main`): `docs/user/*.md`.
+not on a push to `main`): `docs/user/**/*.md`. Generated reference pages and
+definition copies live in `docs/user/reference/` (`task docs:reference`, checked
+by `task docs:check` inside `task lint`); valid downloadable examples live in
+`docs/user/examples/`.
 Every public page has `product: menagerie` front matter and a navigation
 entry in `docs/user/docs.yml`; public assets live in `docs/user/assets/`.
 Deployment example: `deploy/`. Package notes: `web/README.md`, `template-service/README.md`.

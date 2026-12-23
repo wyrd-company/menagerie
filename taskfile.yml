@@ -92,6 +92,7 @@ tasks:
       - task: template-service:lint
       - task: template-service:dependencies
       - task: web:lint
+      - task: docs:check
       - actionlint .github/workflows/*.yml
       - shellcheck .github/actions/intentional-release/*.sh .github/actions/intentional-release/*/*.sh
       - shellcheck scripts/*.sh web/test/integrated/run.sh web/test/integrated/acceptance.sh docs/demo/record.sh
@@ -100,6 +101,18 @@ tasks:
       - rumdl check .
       - node scripts/check-renovate-pins.mjs > /dev/null
       - node scripts/check-workflows.mjs
+
+  docs:reference:
+    desc: Regenerate docs/user/reference/ from Menagerie's canonical specifications and workspace-commit CLI
+    deps: [web:install]
+    cmds:
+      - node scripts/docs/generate.mjs
+
+  docs:check:
+    desc: Verify generated reference freshness, valid examples, links, navigation, design-doc link ban, and asset usage
+    deps: [web:install]
+    cmds:
+      - node scripts/docs/check.mjs
 
   format:staged:
     desc: Format only the named files (the pre-commit hook passes the staged ones)

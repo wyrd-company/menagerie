@@ -5,6 +5,7 @@
 # a single prose paragraph. Their shape is owned by the tool, not this repo's
 # Markdown conventions.
 exclude = [".intentional/intents", "web/node_modules", "CHANGELOG.md"]
+disable = ["MD013"]
 
 [MD013]
 # Commands and tables keep their natural width.

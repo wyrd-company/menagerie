@@ -1,0 +1,8 @@
+{
+  "name": "Example backups",
+  "url": "https://github.com/example-org/workspace-backups.git",
+  "credential": {
+    "githubApp": "example-org"
+  },
+  "check": true
+}

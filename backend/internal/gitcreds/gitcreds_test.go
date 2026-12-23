@@ -277,7 +277,7 @@ func TestAuthRefusesASavedKeyThatIsNowTheOperatorKey(t *testing.T) {
 // screen's picker does; web/test/contract/credential-urls.test.ts reads the same
 // table.
 func TestTheServiceReadsURLFormsAsThePickerDoes(t *testing.T) {
-	data, err := os.ReadFile("../../../docs/specifications/assets/workspace-api/credential-url-cases.json")
+	data, err := os.ReadFile("../../../web/test/fixtures/credential-url-cases.json")
 	if err != nil {
 		t.Fatal(err)
 	}

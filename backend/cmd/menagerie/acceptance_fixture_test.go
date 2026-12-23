@@ -156,6 +156,10 @@ func TestAcceptanceFixture(t *testing.T) {
 	if _, err := git.PlainInit(bare, true); err != nil {
 		t.Fatal(err)
 	}
+	secondBare := filepath.Join(host.Dir, "client-backups.git")
+	if _, err := git.PlainInit(secondBare, true); err != nil {
+		t.Fatal(err)
+	}
 
 	rootDir := filepath.Join(base, "workspaces")
 	if err := os.MkdirAll(rootDir, 0o755); err != nil {
@@ -299,12 +303,13 @@ path "transit/sign/sample-git" { capabilities = ["update"] }
 	t.Cleanup(func() { _ = csrv.Shutdown(context.Background()) })
 
 	data, _ := json.Marshal(map[string]string{
-		"mode":     "image",
-		"site":     site,
-		"pocket":   p.url,
-		"control":  fmt.Sprintf("http://127.0.0.1:%d", controlPort),
-		"root":     rootDir,
-		"template": host.URL("sample-kit.git"),
+		"mode":             "image",
+		"site":             site,
+		"pocket":           p.url,
+		"control":          fmt.Sprintf("http://127.0.0.1:%d", controlPort),
+		"root":             rootDir,
+		"template":         host.URL("sample-kit.git"),
+		"backupRepository": host.URL("client-backups.git"),
 	})
 	if err := os.WriteFile(info, data, 0o644); err != nil {
 		t.Fatal(err)

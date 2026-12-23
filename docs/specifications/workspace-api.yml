@@ -14,7 +14,7 @@ relationships:
 format: openapi
 description: >-
   The workspace service serves a JSON API to the browser, defined by
-  `assets/workspace-api/openapi.yaml`. Every error answers with the envelope
+  `workspace-api.openapi.yaml`. Every error answers with the envelope
   `{"error":{"kind","message"}}`; `workspace-busy` adds `activeJobId`.
 
 

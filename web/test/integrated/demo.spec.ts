@@ -20,9 +20,16 @@ const firstBuild = 30 * 60_000;
  */
 async function syntheticAddresses(page: Page) {
   const prefix = info.template.slice(0, info.template.lastIndexOf("/") + 1);
+  const pathPrefix = new URL(prefix).pathname.replace(/^\//, "");
+  const idPrefix = pathPrefix
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
   const pairs: [string, string][] = [
     [prefix, "ssh://git@git.example.com/example-org/"],
-    [prefix.replace("git@", ""), "ssh://git.example.com/example-org/"],
+    [prefix.replace("git@", ""), "ssh://git@git.example.com/example-org/"],
+    [pathPrefix, "example-org/"],
+    [`${idPrefix}-`, "example-org-"],
   ];
   await page.addInitScript((pairs: [string, string][]) => {
     const swap = (node: Node) => {
@@ -111,7 +118,17 @@ test("create, pair, upgrade and delete a provisioned workspace", async ({ page }
   await page.getByRole("link", { name: "Back to the workspace list" }).click();
   const row = entry(page, "sample-space");
   await expect(row.locator(".status")).toHaveText("Running");
-  await pause(1500);
+  await pause(1000);
+
+  // Stop and start sample-space so the recording demonstrates container lifecycle controls.
+  await row.getByRole("button", { name: "Stop" }).click();
+  await finished(page, /sample-space/);
+  await expect(row.locator(".status")).toHaveText("Stopped");
+  await pause(800);
+  await row.getByRole("button", { name: "Start" }).click();
+  await finished(page, /sample-space/);
+  await expect(row.locator(".status")).toHaveText("Running");
+  await pause(1000);
 
   // No image shows a pairing token: a blank block stands in for the text.
   await page.addStyleTag({
@@ -159,6 +176,47 @@ test("create, pair, upgrade and delete a provisioned workspace", async ({ page }
   await expect(row.locator(".status")).toHaveText("Running");
   await shot(page, "list");
   await pause(1500);
+
+  // Policies screen capture.
+  await page.getByRole("link", { name: "Policies", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Policies", level: 1 })).toBeVisible();
+  await expect(page.getByText("sample-workspace")).toBeVisible();
+  await pause(500);
+  await shot(page, "policies");
+  await pause(1000);
+
+  // Register a second backup repository and move sample-space's backups to it.
+  if (info.backupRepository) {
+    await page.getByRole("link", { name: "Backups", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Backup repositories", level: 1 }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Register repository" }).first().click();
+    await page.getByLabel("Display name").fill("Client backups");
+    await page.getByLabel("Git URL").fill(info.backupRepository);
+    await page.getByRole("button", { name: "Validate" }).click();
+    await expect(page.getByRole("status")).toContainText("Checks passed");
+    await page.locator("#backup-url").evaluate((el) => {
+      (el as HTMLInputElement).value = "ssh://git@git.example.com/example-org/client-backups.git";
+    });
+    await shot(page, "backups-register");
+    await pause(1000);
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("heading", { name: "Client backups", exact: true })).toBeVisible();
+    await pause(1000);
+
+    await page.getByRole("link", { name: "Workspaces", exact: true }).click();
+    await row.getByRole("button", { name: "Move backups" }).click();
+    const moveForm = page.getByRole("form", { name: "Move the backups of sample-space" });
+    await moveForm.getByLabel("Move backups to").selectOption("client-backups");
+    await moveForm.getByRole("button", { name: "Move backups" }).click();
+    await expect(console_(page).locator(".outcome")).toContainText("Completed.");
+    for (const phase of ["verify", "commit", "backup", "switch"]) {
+      await expect(console_(page)).toContainText(phase);
+    }
+    await shot(page, "move-backups");
+    await pause(1500);
+  }
 
   await row.getByRole("button", { name: "Delete" }).click();
   const remove = page.getByRole("form", { name: "Delete sample-space" });

@@ -1,0 +1,48 @@
+workspace-root: /srv/menagerie/workspaces
+wyrwood-directory: /run/wyrwood
+
+oidc:
+  issuer: https://id.example.test
+  client-id: menagerie
+  redirect-url: https://menagerie.example.test/auth/callback
+
+registry-credentials:
+  kv-mount: kv
+  registries:
+    - registry: ghcr.io
+      path: menagerie/ghcr
+    - registry: docker.io
+      path: menagerie/docker-hub
+
+local-env:
+  - TZ
+  - LANG
+
+job-limits:
+  default: 2h
+  operations:
+    rebuild: 1h
+  phases:
+    initialize-command: 10m
+    build: 45m
+
+alerts:
+  webhook: https://ntfy.example.test/menagerie
+  long-running: 45m
+
+auto-commit:
+  every: 1h
+
+template-versions:
+  every: 30m
+
+workspace-socket:
+  folder: /srv/menagerie/sockets
+  min-interval: 1m
+
+github-apps:
+  - name: example-org
+    app-id: 123456
+    transit-key: menagerie-github-app
+    installations:
+      example-org: 7890

@@ -1,0 +1,38 @@
+# Menagerie Docker Compose example. Download this file alongside config.yml,
+# edit the host paths and environment variables below, then follow the install
+# guide to create the container, bind it in Wyrwood, and start it.
+name: menagerie
+
+services:
+  menagerie:
+    image: ${MENAGERIE_IMAGE:-ghcr.io/wyrd-company/menagerie:0.6.0}
+    container_name: menagerie
+    restart: unless-stopped
+    ports:
+      # Publish on a private address behind your HTTPS reverse proxy.
+      - 127.0.0.1:8080:8080
+    environment:
+      # Required with an SSH identity; omit when using only GitHub Apps.
+      SSH_AUTH_SOCK: /run/wyrwood/ssh-agent.sock
+      # Uncomment for a private Git server signed by a private CA.
+      # SSL_CERT_FILE: /etc/menagerie/ca-bundle.pem
+    volumes:
+      # Workspace root: must use the exact same path on host and container.
+      - ${MENAGERIE_WORKSPACE_ROOT:-/srv/menagerie/workspaces}:${MENAGERIE_WORKSPACE_ROOT:-/srv/menagerie/workspaces}
+      # Workspace socket folder: same path on host and container; omit if not using workspace-socket.
+      - ${MENAGERIE_WORKSPACE_SOCKETS:-/srv/menagerie/sockets}:${MENAGERIE_WORKSPACE_SOCKETS:-/srv/menagerie/sockets}
+      # Host Docker daemon socket.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Wyrwood consumer directory; create_host_path: false prevents Docker from creating it as root.
+      - type: bind
+        source: ${WYRWOOD_CONSUMER_DIRECTORY:-/run/wyrwood/containers/menagerie}
+        target: /run/wyrwood
+        bind:
+          create_host_path: false
+      - ./config.yml:/etc/menagerie/config.yml:ro
+      # - ./ca-bundle.pem:/etc/menagerie/ca-bundle.pem:ro
+      # Persistent state (SQLite state/menagerie.db, template cache, session key).
+      - menagerie-data:/var/lib/menagerie
+
+volumes:
+  menagerie-data:

@@ -1,7 +1,7 @@
 // @vitest-environment node
 //
 // Holds the backups screen's picker to the Git URL forms the service reads
-// (docs/specifications/assets/workspace-api/credential-url-cases.json): the
+// (web/test/fixtures/credential-url-cases.json): the
 // kind of credential each URL takes, and whether an App on the case's
 // server, or else the table's, serves it. A URL the service refuses
 // outright the picker may read more loosely: it is never to be stricter
@@ -13,13 +13,7 @@ import { expect, it } from "vitest";
 import { servingApps, urlKind } from "../../src/ui/credentialUrls.ts";
 
 const table = JSON.parse(
-  readFileSync(
-    new URL(
-      "../../../docs/specifications/assets/workspace-api/credential-url-cases.json",
-      import.meta.url,
-    ),
-    "utf8",
-  ),
+  readFileSync(new URL("../fixtures/credential-url-cases.json", import.meta.url), "utf8"),
 ) as {
   server: string;
   cases: {
