@@ -104,6 +104,9 @@ release_plan() {
     include "release-targets";
     release_targets($units) as $kept
     | ($units | map(.id)) as $carried
+    | if .deploy and (.deploy.release_unit as $unit | $carried | index($unit) == null) then
+        del(.deploy) | .environments = [] | .workflows |= with_entries(select(.key | startswith("deployed:") | not))
+      else . end
     | ([.targets | keys[] | select(. as $name | $kept | has($name) | not)]) as $dropped
     | ((.hooks // {}) | with_entries(select(.value.release_unit as $unit | $carried | index($unit)))) as $hooks
     | ([(.hooks // {}) | keys[] | select(. as $name | $hooks | has($name) | not)]) as $dropped_hooks
