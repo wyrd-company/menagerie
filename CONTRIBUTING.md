@@ -45,6 +45,6 @@ and docs versions in `docs/user/docs.yml`.
 
 Intentional versions Menagerie and writes `CHANGELOG.md`. After CI passes on `main`, the Version workflow applies pending intents and tags the release. You can run `task release:rehearse` to verify the next release in a scratch clone.
 
-For a code release, the Release workflow builds and smoke tests a candidate image, then promotes its digest to the release tags on GHCR. The code hook publishes the GitHub Release with the changelog notes before it publishes `docs/user/` to wyrd.foo. A docs-only release uses its `menagerie-docs@<version>` tag and publishes directly to wyrd.foo.
+For a code release, the Release workflow builds and smoke tests a candidate image, then promotes its digest to the release tags on GHCR. The code hook publishes the GitHub Release with the changelog notes before it publishes `docs/user/` to wyrd.foo. A docs-only release publishes to wyrd.foo first, then publishes its GitHub Release at `menagerie-docs@<version>` with the docs changelog notes.
 
 To recover a failed release, re-run the failed jobs. To publish docs again from an existing tag or commit, dispatch Publish docs with its `ref`. For a code tag, its GitHub Release must already be public.
