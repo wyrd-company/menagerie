@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.14
+
+### Fixes
+
+- Publish GitHub Release notes for docs-only releases under their documentation tags.
+
 ## 0.2.13
 
 ### Features
