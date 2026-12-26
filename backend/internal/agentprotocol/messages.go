@@ -417,7 +417,12 @@ type AssignResult struct {
 	Revision int64 `json:"revision"`
 }
 
-// PairingToken mints a T3 Code pairing token in a workspace's container.
+// PairingToken mints a T3 Code pairing token in a workspace's container. It is
+// the one request that changes something and cannot be repeated: it names no
+// change, so each one mints another token. When its reply is lost with the
+// session, do not send it again. Fail the manager's request as host-offline: a
+// manager who asks again gets a new token, and the lost one is unused and
+// expires. An agent keeps no token to answer a repetition with.
 type PairingToken struct {
 	Workspace string `json:"workspace"`
 }

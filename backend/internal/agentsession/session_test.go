@@ -544,6 +544,41 @@ func TestAPingIsAnswered(t *testing.T) {
 	})
 }
 
+// repeatedChange is a request that changes something, and its first answer.
+type repeatedChange struct {
+	params agentprotocol.Params
+	result agentprotocol.Result
+}
+
+var testAssignment = agentprotocol.Assignment{Workspace: "sample", Role: agentprotocol.RoleActive}
+
+var repeatedChanges = []repeatedChange{
+	{agentprotocol.StartJob{JobID: jobA, Operation: "start", Assignment: testAssignment, Parameters: agentprotocol.NoParameters{}}, agentprotocol.StartJobResult{JobID: jobA}},
+	{agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: json.RawMessage(`{}`), Submission: json.RawMessage(`{}`)}, agentprotocol.AnswerJobResult{Reply: json.RawMessage(`{"complete":true}`)}},
+	{agentprotocol.CancelJob{JobID: jobA}, agentprotocol.CancelJobResult{}},
+	{agentprotocol.Assign{Revision: 12, Assignments: []agentprotocol.Assignment{testAssignment}}, agentprotocol.AssignResult{Revision: 12}},
+	{agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", URL: "https://example.org/b.git"}, agentprotocol.RecordBackupRepositoryResult{}},
+	{agentprotocol.TakeOver{OfferID: idB, PolicySettings: json.RawMessage(`{}`)}, agentprotocol.TakeOverResult{Workspaces: []string{"sample"}}},
+}
+
+// TestEveryRequestIsRepeatedOrNamed checks that the repetition test leaves out
+// only requests that change nothing, and pairing-token by name.
+func TestEveryRequestIsRepeatedOrNamed(t *testing.T) {
+	t.Parallel()
+	known := map[string]string{
+		"job-events": "reads", "policies": "reads", "check-template": "reads", "check-backup-repository": "reads", "plan-move": "reads",
+		"pairing-token": "the exception, in TestAPairingTokenIsNotRepeated",
+	}
+	for _, change := range repeatedChanges {
+		known[change.params.Method()] = "repeated"
+	}
+	for _, m := range examples(t, "request") {
+		if method := m.(agentprotocol.Request).Params.Method(); known[method] == "" {
+			t.Errorf("no test says what a repeated %s does", method)
+		}
+	}
+}
+
 // TestARequestSentTwiceHasOneEffect sends each request that changes something
 // twice in one session, and once more in the next one after its answer was
 // lost. The receiver keeps what the protocol says it does: what the change is
@@ -551,18 +586,7 @@ func TestAPingIsAnswered(t *testing.T) {
 // with the same name, and its answer back as the first one was.
 func TestARequestSentTwiceHasOneEffect(t *testing.T) {
 	t.Parallel()
-	assignment := agentprotocol.Assignment{Workspace: "sample", Role: agentprotocol.RoleActive}
-	for _, change := range []struct {
-		params agentprotocol.Params
-		result agentprotocol.Result
-	}{
-		{agentprotocol.StartJob{JobID: jobA, Operation: "start", Assignment: assignment, Parameters: agentprotocol.NoParameters{}}, agentprotocol.StartJobResult{JobID: jobA}},
-		{agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: json.RawMessage(`{}`), Submission: json.RawMessage(`{}`)}, agentprotocol.AnswerJobResult{Reply: json.RawMessage(`{"complete":true}`)}},
-		{agentprotocol.CancelJob{JobID: jobA}, agentprotocol.CancelJobResult{}},
-		{agentprotocol.Assign{Revision: 12, Assignments: []agentprotocol.Assignment{assignment}}, agentprotocol.AssignResult{Revision: 12}},
-		{agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", URL: "https://example.org/b.git"}, agentprotocol.RecordBackupRepositoryResult{}},
-		{agentprotocol.TakeOver{OfferID: idB, PolicySettings: json.RawMessage(`{}`)}, agentprotocol.TakeOverResult{Workspaces: []string{"sample"}}},
-	} {
+	for _, change := range repeatedChanges {
 		t.Run(change.params.Method(), func(t *testing.T) {
 			each(t, func(t *testing.T, over transport) {
 				effects, arrivals := 0, 0
@@ -621,6 +645,41 @@ func TestARequestSentTwiceHasOneEffect(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestAPairingTokenIsNotRepeated asks for two tokens and gets two, and loses
+// the reply of a third request, which nothing sends again.
+func TestAPairingTokenIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		minted := 0
+		var lost *tap
+		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+				minted++
+				if lost != nil {
+					_ = lost.Close()
+				}
+				return agentprotocol.PairingTokenResult{Token: fmt.Sprint("token ", minted), ExpiresAt: time.Now()}, nil
+			}
+		})
+		ask := agentprotocol.PairingToken{Workspace: "sample"}
+		for _, want := range []string{"token 1", "token 2"} {
+			if got, err := Call(t.Context(), c.session(t), ask); err != nil || got.Token != want {
+				t.Errorf("got %q (%v), not %q", got.Token, err, want)
+			}
+		}
+		lost = a.connection()
+		if _, err := Call(t.Context(), c.session(t), ask); !errors.Is(err, ErrEnded) {
+			t.Errorf("the lost reply gave %v", err)
+		}
+		time.Sleep(time.Hour)
+		c.expect(t, "started", "ended", "started")
+		if minted != 3 {
+			t.Errorf("%d tokens were minted for 3 requests", minted)
+		}
+	})
 }
 
 // changeKey names what a request changes, as the protocol does.
