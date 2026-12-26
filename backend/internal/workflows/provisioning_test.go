@@ -14,12 +14,13 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 )
 
-func (w *world) create(t *testing.T, name string) (*jobs.Job, jobs.Snapshot) {
+func (w *world) create(t *testing.T, name string) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	job := w.startJob(t, "create", name, "sample")
 	waitWaiting(t, job, 0)
@@ -27,14 +28,14 @@ func (w *world) create(t *testing.T, name string) (*jobs.Job, jobs.Snapshot) {
 	return job, waitEnded(t, job)
 }
 
-func (w *world) start(t *testing.T, name string) (*jobs.Job, jobs.Snapshot) {
+func (w *world) start(t *testing.T, name string) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	status, body := w.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(`{"operation":"start","workspace":%q}`, name))
 	if status != http.StatusAccepted {
 		t.Fatalf("start: %d %s", status, body)
 	}
 	id := body[strings.Index(body, `"jobId":"`)+len(`"jobId":"`):]
-	job, ok := w.manager.Get(id[:strings.Index(id, `"`)])
+	job, ok := w.hosts.Get(id[:strings.Index(id, `"`)])
 	if !ok {
 		t.Fatalf("no job in %s", body)
 	}

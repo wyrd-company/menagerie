@@ -170,6 +170,17 @@ func TestALargerMessageIsNotSent(t *testing.T) {
 	}
 }
 
+// TestTheLargestValueFitsItsMessage checks that MaxValue leaves room for the
+// rest of an event's message.
+func TestTheLargestValueFitsItsMessage(t *testing.T) {
+	t.Parallel()
+	data := json.RawMessage(`"` + strings.Repeat("x", MaxValue-2) + `"`)
+	event := JobEvent{JobID: testID, Workspace: strings.Repeat("\x01", 255), Operation: "apply-policies", Event: Event{ID: 1 << 60, Type: "interview", Data: data}}
+	if _, err := Encode(Agent, event); err != nil {
+		t.Error(err)
+	}
+}
+
 // endless is a stream of one line that never ends. It fails a reader that goes
 // on far past the limit.
 type endless struct{ read int }
@@ -263,6 +274,14 @@ func TestAWorkspaceKeepsItsName(t *testing.T) {
 		if (workspace.ValidName(name) == nil) != want && len(name) <= 255 {
 			t.Errorf("%q: a workspace folder can have it: %v", name, !want)
 		}
+		if ValidWorkspaceName(name) != want {
+			t.Errorf("%q is a workspace's name: %v", name, !want)
+		}
+	}
+	// A folder can have it, and no message can.
+	const bytes = "a\xff"
+	if _, err := Encode(Agent, JobEvent{JobID: testID, Workspace: bytes, Event: Event{ID: 1, Type: "log"}}); err == nil || ValidWorkspaceName(bytes) {
+		t.Errorf("%q: %v, %v", bytes, err, ValidWorkspaceName(bytes))
 	}
 }
 

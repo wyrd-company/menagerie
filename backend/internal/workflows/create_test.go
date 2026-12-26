@@ -15,6 +15,8 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -28,7 +30,7 @@ func TestOperationsAreStartCreateUpgradeApplyBranchAndDelete(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if !reflect.DeepEqual(names, []string{api.OperationApplyBranch, api.OperationCreate, api.OperationDelete, api.OperationMoveBackup, api.OperationStart, api.OperationUpgrade}) {
+	if !reflect.DeepEqual(names, []string{agentprotocol.OperationApplyBranch, agentprotocol.OperationCreate, agentprotocol.OperationDelete, agentprotocol.OperationMoveBackup, agentprotocol.OperationStart, agentprotocol.OperationUpgrade}) {
 		t.Fatalf("operations %v", names)
 	}
 }
@@ -319,7 +321,7 @@ func TestCreateAndUpgradeRequestsAreCheckedBeforeAnyJob(t *testing.T) {
 		{`{"operation":"create","workspace":"existing","templateId":"sample"}`, KindWorkspaceExists, 409},
 		{`{"operation":"upgrade","workspace":"absent"}`, "workspace-not-found", 404},
 		{`{"operation":"upgrade","workspace":"existing","templateId":"sample"}`, "invalid-request", 400},
-		{`{"operation":"upgrade","workspace":"existing"}`, KindTemplateNotRegistered, 409},
+		{`{"operation":"upgrade","workspace":"existing"}`, api.KindTemplateNotRegistered, 409},
 		{`{"operation":"upgrade","workspace":"x.lock"}`, "invalid-workspace-name", 400},
 	}
 	for _, tc := range cases {
@@ -362,7 +364,7 @@ func TestMissingHostPrerequisitesStopACreateBeforeItsCommit(t *testing.T) {
 	if head == nil {
 		t.Error("the check ran after the commit")
 	}
-	if snap.State != jobs.Failed || snap.Error.Kind != api.KindHostPrerequisitesMissing {
+	if snap.State != jobs.Failed || snap.Error.Kind != agent.KindHostPrerequisitesMissing {
 		t.Fatalf("%+v %+v", snap, snap.Error)
 	}
 	for _, want := range []string{"/absent/one, /absent/two", "absent-net", "nothing was committed or started", "start the workspace when this is fixed"} {
@@ -419,7 +421,7 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 		kind   string
 	}{
 		{`{"operation":"create","workspace":"beta","templateId":"sample"}`, http.StatusBadRequest, "invalid-request"},
-		{`{"operation":"create","workspace":"beta","templateId":"sample","backupRepositoryId":"absent"}`, http.StatusNotFound, KindUnknownBackupRepository},
+		{`{"operation":"create","workspace":"beta","templateId":"sample","backupRepositoryId":"absent"}`, http.StatusNotFound, api.KindUnknownBackupRepository},
 		{`{"operation":"start","workspace":"alpha","backupRepositoryId":"backups"}`, http.StatusBadRequest, "invalid-request"},
 	} {
 		status, body := w.do(t, http.MethodPost, "/api/jobs", c.body)
@@ -433,7 +435,7 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	started, _ := w.manager.Get(snap.JobID)
+	started, _ := w.hosts.Get(snap.JobID)
 	waitWaiting(t, started, 0)
 	if got, _, _ := w.data.WorkspaceBackupRepository(ctx, "beta"); got.ID != other.ID {
 		t.Fatalf("%+v", got)

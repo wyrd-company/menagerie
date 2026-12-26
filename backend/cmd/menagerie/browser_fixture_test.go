@@ -57,7 +57,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 	"github.com/wyrd-company/menagerie/web"
 )
@@ -185,13 +184,13 @@ runner-image: busybox:1.37
 	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
 		t.Fatal(err)
 	}
-	parts := throwawayContainers(ctx, cfg, root, docker, data, &opts)
+	parts := throwawayContainers(ctx, cfg, root, docker, &opts)
 	_, stopHooks, err := serveHooks(ctx, cfg.TemplateService.HookRunnerSocket, parts.hooks, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stopHooks)
-	handler, err := newTestHandler(t, cfg, root, data, gitCredentials(cfg, nil), devcontainer.New(docker, opts), provisioning.Clients{}, manager, parts.hooks, parts.images)
+	handler, err := signedIn(composeServer(t, composition{cfg: cfg, root: root, data: data, runtime: devcontainer.New(docker, opts), jobs: manager, hooks: parts.hooks, images: parts.images}), cfg.OIDC)
 	if err != nil {
 		t.Fatal(err)
 	}

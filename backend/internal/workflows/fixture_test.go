@@ -19,8 +19,11 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -406,7 +409,10 @@ type world struct {
 	backups *backup.Remote
 	tmpl    *fakeTemplates
 	rt      *fakeRuntime
+	// manager runs the jobs on the agent, and hosts has the controller's
+	// copies, which the tests look at as a browser does.
 	manager *jobs.Manager
+	hosts   *controller.Controller
 	flows   *Workflows
 	data    *store.Store
 	http    *httptest.Server
@@ -452,7 +458,8 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 		Remotes:   fixedRemote{w.backups},
 		Runtime:   w.rt,
 	})
-	server := api.New(api.Options{Root: root, Data: w.data, Status: w.rt, Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
+	w.hosts = controllertest.Connect(t, ctx, w.data, agent.Options{Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
+	server := api.New(api.Options{Root: root, Data: w.data, Status: w.rt, Hosts: w.hosts})
 	w.http = httptest.NewServer(server)
 	t.Cleanup(w.http.Close)
 	// Cleanups run last first: cancel ends jobs still waiting for answers,
@@ -478,7 +485,7 @@ func (w *world) do(t *testing.T, method, path, body string) (int, string) {
 
 // startJob posts a job and returns it: a create of template, and an upgrade
 // to the sample template's second version, which takes no template.
-func (w *world) startJob(t *testing.T, operation, name, template string) *jobs.Job {
+func (w *world) startJob(t *testing.T, operation, name, template string) *controller.Job {
 	t.Helper()
 	request := fmt.Sprintf(`{"operation":%q,"workspace":%q,"templateId":%q}`, operation, name, template)
 	if template == "" {
@@ -493,21 +500,21 @@ func (w *world) startJob(t *testing.T, operation, name, template string) *jobs.J
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, ok := w.manager.Get(snap.JobID)
+	job, ok := w.hosts.Get(snap.JobID)
 	if !ok {
 		t.Fatalf("job %s not found", snap.JobID)
 	}
 	return job
 }
 
-func (w *world) answer(t *testing.T, job *jobs.Job, session string) (int, string) {
+func (w *world) answer(t *testing.T, job *controller.Job, session string) (int, string) {
 	t.Helper()
 	return w.do(t, http.MethodPost, "/api/jobs/"+job.ID()+"/answers", `{"session":`+session+`,"submission":{"template":"sample@1","answers":{"label":"first"}}}`)
 }
 
 // waitEvent blocks until the job has an event matching match and returns
 // it.
-func waitEvent(t *testing.T, job *jobs.Job, match func(jobs.Event) bool) jobs.Event {
+func waitEvent(t *testing.T, job *controller.Job, match func(jobs.Event) bool) jobs.Event {
 	t.Helper()
 	var cursor int64
 	for {
@@ -526,14 +533,14 @@ func waitEvent(t *testing.T, job *jobs.Job, match func(jobs.Event) bool) jobs.Ev
 }
 
 // waitWaiting blocks until the job's latest state event is waiting.
-func waitWaiting(t *testing.T, job *jobs.Job, after int64) jobs.Event {
+func waitWaiting(t *testing.T, job *controller.Job, after int64) jobs.Event {
 	t.Helper()
 	return waitEvent(t, job, func(e jobs.Event) bool {
 		return e.ID > after && e.Type == jobs.EventState && strings.Contains(string(e.Data), `"waiting-for-answers"`)
 	})
 }
 
-func waitEnded(t *testing.T, job *jobs.Job) jobs.Snapshot {
+func waitEnded(t *testing.T, job *controller.Job) jobs.Snapshot {
 	t.Helper()
 	for {
 		_, ended, changed := job.EventsAfter(0)
@@ -544,7 +551,7 @@ func waitEnded(t *testing.T, job *jobs.Job) jobs.Snapshot {
 	}
 }
 
-func events(job *jobs.Job, eventType string) []string {
+func events(job *controller.Job, eventType string) []string {
 	all, _, _ := job.EventsAfter(0)
 	var out []string
 	for _, e := range all {
@@ -555,7 +562,7 @@ func events(job *jobs.Job, eventType string) []string {
 	return out
 }
 
-func logText(job *jobs.Job) string {
+func logText(job *controller.Job) string {
 	var b strings.Builder
 	for _, d := range events(job, jobs.EventLog) {
 		var l struct{ Text string }
@@ -565,7 +572,7 @@ func logText(job *jobs.Job) string {
 	return b.String()
 }
 
-func result(job *jobs.Job) string {
+func result(job *controller.Job) string {
 	r := events(job, jobs.EventResult)
 	if len(r) != 1 {
 		return ""
@@ -641,11 +648,13 @@ func testData(t *testing.T) *store.Store {
 	return data
 }
 
-// fixedRemote gives every workspace the same backup repository.
+// fixedRemote reaches the backup repositories of a world.
 type fixedRemote struct{ remote *backup.Remote }
 
-func (f fixedRemote) For(context.Context, string) (*backup.Remote, error) { return f.remote, nil }
-
+// Remote is where a test pointed the registered repository, and any other as it is.
 func (f fixedRemote) Remote(repo store.BackupRepository) *backup.Remote {
+	if repo.ID == "backups" {
+		return f.remote
+	}
 	return &backup.Remote{URL: repo.URL, Auth: f.remote.Auth}
 }

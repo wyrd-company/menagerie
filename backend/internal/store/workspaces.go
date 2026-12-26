@@ -339,31 +339,34 @@ func (s *Store) BeginCreate(ctx context.Context, name string) error {
 // repository backups, so that neither can be removed while the create runs;
 // "" names none.
 func (s *Store) BeginCreateFrom(ctx context.Context, name, template, backups string) error {
-	return s.Update(ctx, func(t *Tx) error {
-		claimed, err := t.Claimed(name)
-		if err != nil {
-			return err
-		}
-		if claimed {
-			return fmt.Errorf("%w: %s", ErrExists, name)
-		}
-		// A repository removed since the caller read it is refused here, in
-		// the transaction that records it: its row stays, so the foreign key
-		// alone would take it.
-		if backups != "" {
-			if _, err := t.backupRepository(backups); err != nil {
-				return err
-			}
-		}
-		// Replace any unclaimed data, including its policy selection. A new
-		// create starts with the current required policies through the trigger.
-		if _, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name); err != nil {
-			return err
-		}
-		_, err = t.exec(`INSERT INTO workspaces (name, creating, template, backup_repository) VALUES (?, 1, ?, ?)`,
-			name, nullable(template), nullable(backups))
+	return s.Update(ctx, func(t *Tx) error { return t.BeginCreateFrom(name, template, backups) })
+}
+
+// BeginCreateFrom begins a create; see Store.BeginCreateFrom.
+func (t *Tx) BeginCreateFrom(name, template, backups string) error {
+	claimed, err := t.Claimed(name)
+	if err != nil {
 		return err
-	})
+	}
+	if claimed {
+		return fmt.Errorf("%w: %s", ErrExists, name)
+	}
+	// A repository removed since the caller read it is refused here, in
+	// the transaction that records it: its row stays, so the foreign key
+	// alone would take it.
+	if backups != "" {
+		if _, err := t.BackupRepository(backups); err != nil {
+			return err
+		}
+	}
+	// Replace any unclaimed data, including its policy selection. A new
+	// create starts with the current required policies through the trigger.
+	if _, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name); err != nil {
+		return err
+	}
+	_, err = t.exec(`INSERT INTO workspaces (name, creating, template, backup_repository) VALUES (?, 1, ?, ?)`,
+		name, nullable(template), nullable(backups))
+	return err
 }
 
 // Unknown lists the names of folders that have no workspace in the data yet,

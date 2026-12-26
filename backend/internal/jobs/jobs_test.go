@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 )
 
 // waitEnded blocks until job publishes its result event.
@@ -388,4 +391,114 @@ func TestFailedResultKeepsTheApplyOutcome(t *testing.T) {
 	if last := events[len(events)-1]; string(last.Data) != want {
 		t.Fatalf("result %s", last.Data)
 	}
+}
+
+// TestAnEventHasTheTimeItHappened checks the times of a job's start, its lines
+// and its end, which the controller takes a job's times from.
+func TestAnEventHasTheTimeItHappened(t *testing.T) {
+	clock := newFakeClock()
+	m := limitedManager(context.Background(), clock, Options{})
+	start := clock.Now()
+	job, err := m.Start("alpha", "start", func(_ context.Context, run *Run) error {
+		clock.Pass(time.Minute)
+		run.Phase("build")
+		clock.Pass(time.Minute)
+		_, _ = run.Log("").Write([]byte("line\n"))
+		clock.Pass(time.Minute)
+		if err := run.Emit("interview", json.RawMessage(`{}`)); err != nil {
+			t.Error(err)
+		}
+		clock.Pass(time.Minute)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := waitEnded(t, job)
+	events, _, _ := job.EventsAfter(0)
+	for i, e := range events {
+		if want := start.Add(time.Duration(i) * time.Minute); !e.At.Equal(want) {
+			t.Errorf("event %d (%s) at %v, not %v", e.ID, e.Type, e.At, want)
+		}
+	}
+	if !events[0].At.Equal(snap.CreatedAt) || !events[len(events)-1].At.Equal(*snap.FinishedAt) {
+		t.Errorf("the job is from %v to %v", snap.CreatedAt, snap.FinishedAt)
+	}
+}
+
+// TestAPayloadFitsAMessageToTheController checks that a payload no message can
+// carry is refused, as an event and as the result's apply, so that the job fails
+// here and the controller learns of it.
+func TestAPayloadFitsAMessageToTheController(t *testing.T) {
+	larger := json.RawMessage(`"` + strings.Repeat("x", agentprotocol.MaxValue-1) + `"`)
+	for name, add := range map[string]func(*Run) error{
+		"an event":  func(run *Run) error { return run.Emit("interview", larger) },
+		"the apply": func(run *Run) error { return run.SetApply(larger) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager(context.Background(), Options{})
+			job, _ := m.Start("alpha", "create", func(_ context.Context, run *Run) error { return add(run) })
+			if snap := waitEnded(t, job); snap.State != Failed || !strings.Contains(snap.Error.Message, agentprotocol.ErrTooLarge.Error()) || snap.LastEventID != 2 {
+				t.Errorf("%+v %+v", snap, snap.Error)
+			}
+		})
+	}
+}
+
+// TestALongLineComesInParts checks that a line of any length is one the
+// controller gets, whole and in order.
+func TestALongLineComesInParts(t *testing.T) {
+	t.Parallel()
+	m := NewManager(context.Background(), Options{})
+	long := strings.Repeat("é", 2<<20)
+	job, _ := m.Start("alpha", "rebuild", func(_ context.Context, run *Run) error {
+		w := run.Log("> ")
+		_, _ = w.Write([]byte("before\r\nx" + long))
+		_, _ = w.Write([]byte("\nafter\n"))
+		return nil
+	})
+	waitEnded(t, job)
+	events, _, _ := job.EventsAfter(0)
+	var lines []string
+	for _, e := range events {
+		if e.Type != EventLog {
+			continue
+		}
+		var line logData
+		if err := json.Unmarshal(e.Data, &line); err != nil {
+			t.Fatal(err)
+		}
+		text, ok := strings.CutPrefix(line.Text, "> ")
+		if !ok || len(text) > 1<<20 {
+			t.Fatalf("a line of %d bytes starts %q", len(text), line.Text[:min(len(line.Text), 10)])
+		}
+		lines = append(lines, text)
+	}
+	if n := len(lines); n < 3 || lines[0] != "before" || lines[n-1] != "after" || strings.Join(lines[1:n-1], "") != "x"+long {
+		t.Fatalf("%d lines", len(lines))
+	}
+}
+
+// TestWatchSeesEachJobThatAllHas checks what the agent sends a session's events
+// by: a job is in All before Watch's function hears of it.
+func TestWatchSeesEachJobThatAllHas(t *testing.T) {
+	m := NewManager(context.Background(), Options{})
+	var seen []string
+	m.Watch(func(job *Job) {
+		if all := m.All(); all[len(all)-1] != job || job.Snapshot().LastEventID != 1 {
+			t.Errorf("%s is not listed yet, or has no first event", job.ID())
+		}
+		seen = append(seen, job.ID())
+	})
+	id := strings.Repeat("0", 32)
+	job, err := m.StartAs(id, "alpha", "start", func(context.Context, *Run) error { return nil })
+	if err != nil || job.ID() != id {
+		t.Fatalf("%v %v", job, err)
+	}
+	other, err := m.Start("beta", "commit", func(context.Context, *Run) error { return nil })
+	if err != nil || !slices.Equal(seen, []string{id, other.ID()}) {
+		t.Fatalf("%v, %v", seen, err)
+	}
+	m.Wait()
 }

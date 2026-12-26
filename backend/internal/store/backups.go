@@ -84,7 +84,9 @@ func BackupRepositoryID(name string) string {
 	return "backups"
 }
 
-func (t *Tx) backupRepository(id string) (BackupRepository, error) {
+// BackupRepository reads one registered backup repository, or
+// ErrNoBackupRepository.
+func (t *Tx) BackupRepository(id string) (BackupRepository, error) {
 	var r BackupRepository
 	var app, key sql.NullString
 	err := t.tx.QueryRowContext(t.ctx, `SELECT id, name, url, credential_app, credential_key FROM backup_repositories WHERE id = ? AND removed_at IS NULL`, id).Scan(&r.ID, &r.Name, &r.URL, &app, &key)
@@ -132,7 +134,7 @@ func (t *Tx) RegisterBackupRepository(r BackupRepository) (BackupRepository, err
 	if _, err := t.exec(`INSERT INTO backup_repositories (id, name, url, credential_app, credential_key) VALUES (?, ?, ?, ?, ?)`, r.ID, r.Name, r.URL, nullable(r.Credential.App), nullable(r.Credential.Key)); err != nil {
 		return BackupRepository{}, err
 	}
-	return t.backupRepository(r.ID)
+	return t.BackupRepository(r.ID)
 }
 
 // RegisterBackupRepository records a backup repository; see
@@ -156,7 +158,7 @@ func (s *Store) TryRegisterBackupRepository(ctx context.Context, r BackupReposit
 // returns the repository as recorded.
 func (s *Store) SetBackupRepositoryCredential(ctx context.Context, id, url string, c Credential) (recorded BackupRepository, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
-		r, err := t.backupRepository(id)
+		r, err := t.BackupRepository(id)
 		if err != nil {
 			return err
 		}
@@ -166,7 +168,7 @@ func (s *Store) SetBackupRepositoryCredential(ctx context.Context, id, url strin
 		if _, err := t.exec(`UPDATE backup_repositories SET credential_app = ?, credential_key = ? WHERE id = ?`, nullable(c.App), nullable(c.Key), id); err != nil {
 			return err
 		}
-		recorded, err = t.backupRepository(id)
+		recorded, err = t.BackupRepository(id)
 		return err
 	})
 	return recorded, err
@@ -176,28 +178,32 @@ func (s *Store) SetBackupRepositoryCredential(ctx context.Context, id, url strin
 // without regard to case, then by name and id, each with the workspaces
 // that back up to it.
 func (s *Store) BackupRepositories(ctx context.Context) (out []BackupRepository, err error) {
-	err = s.Update(ctx, func(t *Tx) error {
-		ids, err := t.names(`SELECT id FROM backup_repositories WHERE removed_at IS NULL ORDER BY name COLLATE NOCASE, name, id`)
-		if err != nil {
-			return err
-		}
-		out = make([]BackupRepository, 0, len(ids))
-		for _, id := range ids {
-			r, err := t.backupRepository(id)
-			if err != nil {
-				return err
-			}
-			out = append(out, r)
-		}
-		return nil
-	})
+	err = s.Update(ctx, func(t *Tx) error { out, err = t.BackupRepositories(); return err })
 	return out, err
+}
+
+// BackupRepositories lists the registered backup repositories; see
+// Store.BackupRepositories.
+func (t *Tx) BackupRepositories() ([]BackupRepository, error) {
+	ids, err := t.names(`SELECT id FROM backup_repositories WHERE removed_at IS NULL ORDER BY name COLLATE NOCASE, name, id`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]BackupRepository, 0, len(ids))
+	for _, id := range ids {
+		r, err := t.BackupRepository(id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // BackupRepository reads one registered backup repository, or
 // ErrNoBackupRepository.
 func (s *Store) BackupRepository(ctx context.Context, id string) (r BackupRepository, err error) {
-	err = s.Update(ctx, func(t *Tx) error { r, err = t.backupRepository(id); return err })
+	err = s.Update(ctx, func(t *Tx) error { r, err = t.BackupRepository(id); return err })
 	return r, err
 }
 
@@ -208,7 +214,7 @@ func (s *Store) BackupRepository(ctx context.Context, id string) (r BackupReposi
 // and the branches it holds, are left as they are.
 func (s *Store) RemoveBackupRepository(ctx context.Context, id string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		r, err := t.backupRepository(id)
+		r, err := t.BackupRepository(id)
 		if err != nil {
 			return err
 		}
@@ -223,16 +229,19 @@ func (s *Store) RemoveBackupRepository(ctx context.Context, id string) error {
 // WorkspaceBackupRepository is the backup repository a workspace backs up
 // to, and false when the data holds none for it.
 func (s *Store) WorkspaceBackupRepository(ctx context.Context, workspace string) (r BackupRepository, ok bool, err error) {
-	err = s.Update(ctx, func(t *Tx) error {
-		id, err := t.holder(`SELECT coalesce(backup_repository, '') FROM workspaces WHERE name = ?`, workspace)
-		if err != nil || id == "" {
-			return err
-		}
-		r, err = t.backupRepository(id)
-		ok = err == nil
-		return err
-	})
+	err = s.Update(ctx, func(t *Tx) error { r, ok, err = t.WorkspaceBackupRepository(workspace); return err })
 	return r, ok, err
+}
+
+// WorkspaceBackupRepository is the backup repository a workspace backs up
+// to, and false when the data holds none for it.
+func (t *Tx) WorkspaceBackupRepository(workspace string) (r BackupRepository, ok bool, err error) {
+	id, err := t.holder(`SELECT coalesce(backup_repository, '') FROM workspaces WHERE name = ?`, workspace)
+	if err != nil || id == "" {
+		return r, false, err
+	}
+	r, err = t.BackupRepository(id)
+	return r, err == nil, err
 }
 
 // WorkspaceBackupRepositories maps each workspace that has a backup
@@ -256,7 +265,7 @@ func (s *Store) WorkspaceBackupRepositories(ctx context.Context) (map[string]Bac
 // none.
 func (s *Store) SetWorkspaceBackupRepository(ctx context.Context, workspace, id string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		if _, err := t.backupRepository(id); err != nil {
+		if _, err := t.BackupRepository(id); err != nil {
 			return err
 		}
 		if err := t.AddWorkspace(workspace); err != nil {
@@ -279,7 +288,7 @@ var ErrBackupRepositoryChanged = errors.New("the backup repository is no longer 
 // an id none has, and changes nothing.
 func (s *Store) SwitchWorkspaceBackupRepository(ctx context.Context, workspace, id, url string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		r, err := t.backupRepository(id)
+		r, err := t.BackupRepository(id)
 		if err != nil {
 			return err
 		}

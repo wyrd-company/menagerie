@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -23,14 +23,15 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 )
 
-// upgrading is one upgrade job: it applies the current version of the
-// workspace's registered template, which it pins when it starts.
+// upgrading is one upgrade job: it applies the version of the workspace's
+// template that its command pins.
 type upgrading struct {
 	w        *Workflows
 	name     string
 	folder   string
-	template string
-	// previous is the stored applied version the forward check used.
+	template store.Template
+	remote   backups
+	// previous is the version last applied before the job.
 	previous store.AppliedVersion
 	// reanswer asks every question again, with the recorded answers as
 	// the defaults.
@@ -38,10 +39,7 @@ type upgrading struct {
 }
 
 func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
-	tpl, err := u.w.opts.Data.Template(ctx, u.template)
-	if err != nil {
-		return &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("the workspace's template %s could not be read: %w; nothing was upgraded", u.template, err)}
-	}
+	tpl := u.template
 	// A tag that moved after the request was checked is the template
 	// service's template-stale-revision: the job names the recorded commit.
 	from, approved, failure := u.forward(ctx, run, tpl)
@@ -67,7 +65,7 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 		fmt.Fprintf(run.Log(""), "no local changes to tracked files; branch %s is at %s\n", u.name, before.Hash)
 	}
 	run.Phase("backup")
-	if err := push(ctx, u.w.opts.Remotes, u.folder, u.name, run); err != nil {
+	if err := push(ctx, u.remote, u.folder, u.name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace before the upgrade failed: %w; nothing was upgraded", err)}
 	}
 
@@ -87,7 +85,7 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	}
 
 	run.Phase("apply")
-	grant, err := u.w.grantHooks(ctx, run, u.folder, u.template, throwaway.TargetCandidate)
+	grant, err := u.w.grantHooks(ctx, run, u.folder, tpl, throwaway.TargetCandidate)
 	if err != nil {
 		return fmt.Errorf("%w; nothing was upgraded", err)
 	}
@@ -127,7 +125,7 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	}
 
 	run.Phase("backup")
-	if err := push(ctx, u.w.opts.Remotes, u.folder, u.name, run); err != nil {
+	if err := push(ctx, u.remote, u.folder, u.name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the upgrade was written and committed as %s, but its backup failed: %w; the devcontainer was not rebuilt", commit.Hash, err)}
 	}
 
@@ -136,9 +134,9 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	}
 	if err := u.w.opts.Runtime.Rebuild(ctx, u.folder, run); err != nil {
 		if started(err) {
-			return api.ContainerFailure(fmt.Errorf("the workspace was upgraded and backed up as %s: %w", commit.Hash, err))
+			return agent.ContainerFailure(fmt.Errorf("the workspace was upgraded and backed up as %s: %w", commit.Hash, err))
 		}
-		return api.ContainerFailure(fmt.Errorf("the workspace was upgraded and backed up as %s, but its devcontainer did not rebuild: %w", commit.Hash, err))
+		return agent.ContainerFailure(fmt.Errorf("the workspace was upgraded and backed up as %s, but its devcontainer did not rebuild: %w", commit.Hash, err))
 	}
 	return nil
 }
@@ -151,11 +149,7 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 // says what the workspace is upgraded from, and the commit a descent check
 // approved, if one ran.
 func (u *upgrading) forward(ctx context.Context, run *jobs.Run, tpl store.Template) (string, string, error) {
-	applied, err := u.w.opts.Data.AppliedVersion(ctx, u.name)
-	if err != nil {
-		return "", "", err
-	}
-	u.previous = applied
+	applied := u.previous
 	switch {
 	case applied.Version != "":
 		if !registry.Newer(tpl.CurrentVersion, applied.Version) {

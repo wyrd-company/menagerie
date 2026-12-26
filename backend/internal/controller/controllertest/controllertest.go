@@ -1,0 +1,67 @@
+// ---
+// relationships:
+//   implements: controller-and-agents
+// ---
+
+// Package controllertest connects a controller and an agent in a test, as the
+// process that has both roles does.
+package controllertest
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
+)
+
+// Host is the host of the agent.
+const Host = "host-a"
+
+// Connect returns a controller on data whose one host has an agent that runs
+// opts, connected until the test ends. The agent's jobs run in ctx.
+func Connect(t testing.TB, ctx context.Context, data *store.Store, opts agent.Options) *controller.Controller {
+	t.Helper()
+	connected, end := context.WithCancel(context.Background())
+	c := controller.New(connected, controller.Options{Version: "1.0.0", HostOf: func(string) string { return Host },
+		WorkspaceHost: func(context.Context, string) (string, error) { return Host, nil }, Data: data, Logf: t.Logf})
+	if opts.Host == nil {
+		opts.Host = func() agentprotocol.Host {
+			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
+		}
+	}
+	var running sync.WaitGroup
+	running.Go(func() { agent.New(ctx, opts).Run(connected, c.Pipe(Host)) })
+	t.Cleanup(func() {
+		end()
+		running.Wait()
+		c.Wait()
+	})
+	if err := c.AwaitHost(t.Context(), Host); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// Settle waits until every job of the agent has ended and the controller has
+// each of their events.
+func Settle(t testing.TB, c *controller.Controller, agents *jobs.Manager) {
+	t.Helper()
+	agents.Wait()
+	for _, job := range agents.All() {
+		want := job.Snapshot().LastEventID
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			if copied, ok := c.Get(job.ID()); ok && copied.Snapshot().LastEventID == want {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the controller does not have the %d events of job %s", want, job.ID())
+			}
+		}
+	}
+}

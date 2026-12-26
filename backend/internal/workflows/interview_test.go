@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
@@ -68,7 +68,7 @@ func TestOnlyOneAnswerAtATimeAndTheSlotIsHeldThroughout(t *testing.T) {
 		return reply(templates.Completed, sessionDone, "null"), nil
 	}
 	job := w.startJob(t, "create", "alpha", "sample")
-	waitWaiting(t, job, 0)
+	waiting := waitWaiting(t, job, 0)
 
 	// The waiting job holds the workspace's slot, and its data refuses a second
 	// create of the name before any job.
@@ -87,6 +87,8 @@ func TestOnlyOneAnswerAtATimeAndTheSlotIsHeldThroughout(t *testing.T) {
 		first <- http.StatusText(status) + " " + body
 	}()
 	<-entered
+	// The interview's phase begins again with the answer.
+	waitEvent(t, job, func(e jobs.Event) bool { return e.ID > waiting.ID && e.Type == jobs.EventState })
 	if job.Snapshot().State != jobs.Running {
 		t.Fatalf("state while answering %+v", job.Snapshot())
 	}
@@ -222,10 +224,10 @@ func TestAnAdmittedAnswerIsRefusedWhenTheInterviewCloses(t *testing.T) {
 		runtime.Gosched()
 	}
 	w.close("job", iv)
-	if err := <-refused; err != api.ErrNotWaiting {
+	if err := <-refused; err != agent.ErrNotWaiting {
 		t.Fatalf("admitted answer after close: %v", err)
 	}
-	if _, err := w.Answer(t.Context(), "job", json.RawMessage(`{}`), json.RawMessage(`{}`)); err != api.ErrNotWaiting {
+	if _, err := w.Answer(t.Context(), "job", json.RawMessage(`{}`), json.RawMessage(`{}`)); err != agent.ErrNotWaiting {
 		t.Fatalf("answer after close: %v", err)
 	}
 }

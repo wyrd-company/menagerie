@@ -23,6 +23,7 @@ type node struct {
 	Type        any              `json:"type"`
 	Const       any              `json:"const"`
 	Pattern     string           `json:"pattern"`
+	MaxLength   int              `json:"maxLength"`
 	Enum        []string         `json:"enum"`
 	Properties  map[string]*node `json:"properties"`
 	Required    []string         `json:"required"`
@@ -492,11 +493,14 @@ func TestParametersHaveTheSchemasMembers(t *testing.T) {
 	}
 }
 
-// TestNamesAgreeWithTheSchema checks the pattern a host's name is held to
-// before its first message.
+// TestNamesAgreeWithTheSchema checks the patterns a host's name is held to before
+// its first message and a workspace's before it is put in one.
 func TestNamesAgreeWithTheSchema(t *testing.T) {
 	if got := readSchema(t).Defs["name"].Pattern; got != namePattern.String() {
 		t.Errorf("the schema's names are %s and the code's %s", got, namePattern)
+	}
+	if got := readSchema(t).Defs["workspaceName"]; got.Pattern != workspacePattern.String() || got.MaxLength != maxWorkspaceName {
+		t.Errorf("the schema's names of a workspace are %s of up to %d and the code's %s of up to %d", got.Pattern, got.MaxLength, workspacePattern, maxWorkspaceName)
 	}
 	if want := []string{string(ProtocolDiffers), string(Replaced), string(HostRemoved), string(ShuttingDown)}; !slices.Equal(want, readSchema(t).Defs["message-goodbye"].Properties["reason"].Enum) {
 		t.Errorf("the reasons differ from the schema's")

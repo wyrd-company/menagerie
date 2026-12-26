@@ -17,7 +17,7 @@ import (
 
 // PairingToken asks the workspace's host to mint a token once.
 func (c *Controller) PairingToken(ctx context.Context, name string) (agentprotocol.PairingTokenResult, error) {
-	host, err := c.workspaceHost(ctx, name)
+	host, err := c.opts.WorkspaceHost(ctx, name)
 	if err != nil {
 		return agentprotocol.PairingTokenResult{}, err
 	}
@@ -29,7 +29,7 @@ func (c *Controller) Hosts() []string { return c.sessions.Hosts() }
 
 // WorkspaceHost gives the host that holds a workspace.
 func (c *Controller) WorkspaceHost(ctx context.Context, name string) (string, error) {
-	return c.workspaceHost(ctx, name)
+	return c.opts.WorkspaceHost(ctx, name)
 }
 
 // ReadAddress asks the first connected host to parse an address without contacting Git.
@@ -220,7 +220,7 @@ func (c *Controller) checkingHost(ctx context.Context, credential store.Credenti
 	preferred := map[string]bool{}
 	if credential.IsZero() {
 		for _, workspace := range workspaces {
-			host, err := c.workspaceHost(ctx, workspace)
+			host, err := c.opts.WorkspaceHost(ctx, workspace)
 			if err != nil {
 				return nil, err
 			}

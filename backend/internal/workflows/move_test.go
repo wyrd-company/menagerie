@@ -16,8 +16,10 @@ import (
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -37,7 +39,7 @@ func (w *world) destination(t *testing.T, name string) store.BackupRepository {
 	return r
 }
 
-func (w *world) moveBackup(t *testing.T, name, id string) (*jobs.Job, jobs.Snapshot) {
+func (w *world) moveBackup(t *testing.T, name, id string) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	status, body := w.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(`{"operation":"move-backup","workspace":%q,"backupRepositoryId":%q}`, name, id))
 	if status != http.StatusAccepted {
@@ -45,7 +47,7 @@ func (w *world) moveBackup(t *testing.T, name, id string) (*jobs.Job, jobs.Snaps
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, ok := w.manager.Get(snap.JobID)
+	job, ok := w.hosts.Get(snap.JobID)
 	if !ok {
 		t.Fatalf("job %s not found", snap.JobID)
 	}
@@ -235,8 +237,8 @@ func TestMoveRequestRefusals(t *testing.T) {
 		kind   string
 	}{
 		{`{"operation":"move-backup","workspace":"alpha"}`, http.StatusBadRequest, "invalid-request"},
-		{`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"absent"}`, http.StatusNotFound, KindUnknownBackupRepository},
-		{`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"backups"}`, http.StatusConflict, KindBackupRepositoryUnchanged},
+		{`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"absent"}`, http.StatusNotFound, api.KindUnknownBackupRepository},
+		{`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"backups"}`, http.StatusConflict, api.KindBackupRepositoryUnchanged},
 		{`{"operation":"move-backup","workspace":"nowhere","backupRepositoryId":"backups"}`, http.StatusNotFound, "workspace-not-found"},
 	} {
 		status, body := w.do(t, http.MethodPost, "/api/jobs", c.body)

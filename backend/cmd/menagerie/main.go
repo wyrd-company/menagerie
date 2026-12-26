@@ -118,7 +118,7 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	jobOpts, webhook, err := jobOptions(cfg)
+	webhook, err := alertWebhook(cfg)
 	if err != nil {
 		return err
 	}
@@ -131,8 +131,8 @@ func run(configPath string) error {
 		return err
 	}
 	credentials := gitCredentials(cfg, apps)
-	manager := jobs.NewManager(ctx, jobOpts)
-	commitJobs := commits.New(commits.Options{Root: root, Remote: &backuprepos.Registry{Data: data, Credentials: credentials}, Jobs: manager})
+	manager := jobs.NewManager(ctx, jobs.Options{Limits: jobLimits(cfg)})
+	commitJobs := newCommits(root, &backuprepos.Registry{Data: data, Credentials: credentials}, manager)
 	client, err := clientPath()
 	if err != nil {
 		return err
@@ -144,7 +144,7 @@ func run(configPath string) error {
 	if sockets != nil {
 		defer sockets.Close()
 	}
-	parts := throwawayContainers(ctx, cfg, root, docker, data, &opts)
+	parts := throwawayContainers(ctx, cfg, root, docker, &opts)
 	runtime := devcontainer.New(docker, opts)
 	if err := prepareData(ctx, cfg, root, data, runtime, provisioning.Records{Folder: provisioning.DefaultRecords}); err != nil {
 		return err
@@ -171,10 +171,18 @@ func run(configPath string) error {
 	if err := policySteps.PrepareSelectionImports(ctx, root, log.Printf); err != nil {
 		return err
 	}
-	hosts, disconnect := connectHostRequests(ctx, cfg, root, runtime, clients, credentials)
+	operations, interviews := hostOperations(cfg, root, data, credentials, policySteps, commitJobs, parts.hooks, parts.images)
+	hosts, disconnect, err := connectAgent(ctx, controllerOptions(cfg, data, webhook), agent.Options{
+		Host: func() agentprotocol.Host { return host(cfg, root) }, HostRequests: hostRequests(cfg, root, runtime, clients, credentials),
+		Jobs: manager, Operations: operations, Interviews: interviews, Logf: log.Printf,
+	})
+	if err != nil {
+		return err
+	}
 	defer disconnect()
 	versions := &registry.Registry{Data: data, Hosts: hosts, Root: root}
-	handler, err := newHandler(cfg, root, data, credentials, runtime, clients, manager, parts.hooks, parts.images, versions, hosts)
+	server := newServer(cfg, root, data, runtime, clients, policySteps, hosts, versions)
+	handler, err := signedIn(server, cfg.OIDC)
 	if err != nil {
 		return err
 	}
@@ -187,12 +195,11 @@ func run(configPath string) error {
 		Handler:     handler,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	policyServer := api.New(api.Options{Root: root, Data: data, Jobs: manager, Hosts: hosts, PolicyApplication: policySteps})
 	return serveWorkspace(ctx, httpServer, hookErrors, func(ctx context.Context) error {
 		if err := policySteps.ImportSelections(ctx, root, log.Printf); err != nil {
 			return err
 		}
-		return policyServer.ApplyPending(ctx)
+		return server.ApplyPending(ctx)
 	})
 }
 
@@ -397,8 +404,8 @@ type containers struct {
 // services' user, with the configured runner images, removes the ones a
 // previous run left, and gives the devcontainer runtime options their
 // initializeCommand runner.
-func throwawayContainers(ctx context.Context, cfg *config.Config, root *workspace.Root, docker *dockerclient.Client, data *store.Store, opts *devcontainer.Options) containers {
-	images := runnerImages(cfg, docker, data)
+func throwawayContainers(ctx context.Context, cfg *config.Config, root *workspace.Root, docker *dockerclient.Client, opts *devcontainer.Options) containers {
+	images := runnerImages(cfg, docker)
 	runner := throwaway.NewDocker(docker, throwaway.DockerOptions{
 		Root:        root.Path(),
 		User:        throwaway.ServiceUser(),
@@ -449,24 +456,19 @@ func hookRoutes(hooks *throwaway.HookRunner, apps githubapp.Apps) http.Handler {
 	})
 }
 
-func connectHostRequests(ctx context.Context, cfg *config.Config, root *workspace.Root, runtime *devcontainer.Runtime, clients provisioning.Clients, credentials *gitcreds.Source) (*controller.Controller, func()) {
+// hostRequests are what the agent of this host answers a request with that is no
+// job.
+func hostRequests(cfg *config.Config, root *workspace.Root, runtime *devcontainer.Runtime, clients provisioning.Clients, credentials *gitcreds.Source) agent.HostRequests {
 	policySource, _ := clients.Bindings.(api.PolicySource)
-	return connectAgent(ctx, agent.Options{
-		Host: func() agentprotocol.Host { return host(cfg, root) },
-		Logf: log.Printf,
-		HostRequests: agent.HostRequests{
-			Root: root, Status: runtime, PairingTokens: t3code.NewMinter(runtime.Docker()),
-			Policies: policySource, Credentials: credentials,
-			Templates: registry.AgentChecks{Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials},
-			Backups:   &backuprepos.Registry{Credentials: credentials},
-		},
-	})
-}
-
-// newHandler is the workspace service's whole HTTP surface: the workspace
-// API behind manager sign-in.
-func newHandler(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry, hosts *controller.Controller) (http.Handler, error) {
-	return signedIn(newServer(cfg, root, data, credentials, runtime, clients, manager, hooks, images, versions, hosts), cfg.OIDC)
+	return agent.HostRequests{
+		Root: root, Status: runtime,
+		// Runs in the workspace's own container, as the t3code-server
+		// Feature's service user.
+		PairingTokens: t3code.NewMinter(runtime.Docker()),
+		Policies:      policySource, Credentials: credentials,
+		Templates: registry.AgentChecks{Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials},
+		Backups:   &backuprepos.Registry{Credentials: credentials},
+	}
 }
 
 // signedIn serves server behind manager sign-in: the sign-in routes are
@@ -480,70 +482,66 @@ func signedIn(server *api.Server, c config.OIDC) (http.Handler, error) {
 	return authn.Wrap(server), nil
 }
 
-// newServer composes the workspace API: the container operations, create
-// and upgrade with their interviews, commit, and the web UI embedded at build time.
-// Each workspace backs up to its backup repository in data, reached with
-// the credential it names, from credentials. Template hooks run through hooks in the template's
-// runner image; nil hooks refuse every hook. Every job that can create a
-// container runs through the provisioning steps, which keep what they provision
-// in data.
-func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry, hosts *controller.Controller) *api.Server {
-	service := templates.New(cfg.TemplateService.Socket)
-	backups := &backuprepos.Registry{Data: data, Credentials: credentials}
-	var image func(context.Context, string) (string, error)
+// newCommits composes the commit operation, whose own commits back up to the
+// repository each workspace has in backups' data.
+func newCommits(root *workspace.Root, backups *backuprepos.Registry, manager *jobs.Manager) *commits.Commits {
+	return commits.New(commits.Options{Root: root, Remote: backups, Jobs: manager,
+		Assigned: func(a agentprotocol.Assignment) commits.Remote { return backups.Assigned(a) }})
+}
+
+// hostOperations are what the agent of this host does for a start-job, and the
+// interviews of its creates and upgrades. Backups reach their repository with
+// the credential it names, from credentials. Template hooks run through hooks in
+// the template's runner image; nil hooks refuse every hook. Every job that can
+// create a container runs through steps, which keep what they provision in data.
+func hostOperations(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, steps *provisioning.Steps, commitJobs *commits.Commits, hooks *throwaway.HookRunner, images *throwaway.Images) (agent.Operations, agent.Interviews) {
+	options := workflows.Options{
+		Root:      root,
+		Data:      data,
+		Templates: templates.New(cfg.TemplateService.Socket),
+		Remotes:   &backuprepos.Registry{Data: data, Credentials: credentials},
+		Runtime:   steps,
+		Hooks:     hooks,
+	}
 	if images != nil {
-		image = images.ForTemplate
+		options.RunnerImage = images.ForTemplate
 	}
-	var restart time.Duration
 	if cfg.JobLimits != nil {
-		restart = cfg.JobLimits.Operations.Start.Value()
+		options.RestartLimit = cfg.JobLimits.Operations.Start.Value()
 	}
-	steps := provisioning.New(provisioning.Options{
-		Clients: clients,
-		Runtime: provisioning.Adapt(runtime),
-		Data:    data,
-	})
-	policySource, _ := clients.Bindings.(api.PolicySource)
-	flows := workflows.New(workflows.Options{
-		Policies:     policySource,
-		Root:         root,
-		Data:         data,
-		Templates:    service,
-		Remotes:      backups,
-		Runtime:      steps,
-		Hooks:        hooks,
-		RunnerImage:  image,
-		RestartLimit: restart,
-	})
-	operations := api.ContainerOperations(root, steps)
-	for name, op := range flows.Operations() {
-		operations[name] = op
+	flows := workflows.New(options)
+	operations := agent.ContainerOperations(root, steps)
+	for name, operation := range flows.Operations() {
+		operations[name] = operation
 	}
-	operations[api.OperationCommit] = commits.New(commits.Options{Root: root, Remote: backups, Jobs: manager}).Operation()
-	operations[api.OperationApplyPolicies] = func(req api.JobRequest) (jobs.Runner, error) {
-		folder, err := api.ExistingFolder(root, req.Workspace)
+	operations[agentprotocol.OperationCommit] = commitJobs.Operation()
+	operations[agentprotocol.OperationApplyPolicies] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+		folder, err := agent.ExistingFolder(root, command.Assignment.Workspace)
 		if err != nil {
 			return nil, err
 		}
 		return func(ctx context.Context, run *jobs.Run) error { return steps.ApplyPolicies(ctx, folder, run) }, nil
 	}
-	server := api.New(api.Options{
-		Hosts:             hosts,
+	return operations, flows
+}
+
+// newServer composes the workspace API, whose jobs and host requests go to hosts,
+// and the web UI embedded at build time.
+func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, runtime *devcontainer.Runtime, clients provisioning.Clients, steps *provisioning.Steps, hosts *controller.Controller, versions *registry.Registry) *api.Server {
+	policySource, _ := clients.Bindings.(api.PolicySource)
+	return api.New(api.Options{
 		PolicyApplication: steps,
 		Provisioned:       cfg.Provisioning != nil,
 		Policies:          policySource,
 		Root:              root,
 		Data:              data,
 		Status:            runtime,
-		Jobs:              manager,
-		Operations:        operations,
-		Interviews:        flows,
+		Hosts:             hosts,
 		Registry:          versions,
 		Backups:           &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
 		AppliedRecord:     registry.Join,
 		UI:                web.FS,
 	})
-	return server
 }
 
 // gitCredentials are the credentials a backup repository can name: the
@@ -620,52 +618,41 @@ func provisioningClients(cfg *config.Config) (provisioning.Clients, error) {
 	return clients, nil
 }
 
-// jobOptions configures the jobs manager: the configured time limits, and
-// the alert webhook when one is configured. Console links in alerts start
-// with the browser origin of the OIDC redirect URL.
-func jobOptions(cfg *config.Config) (jobs.Options, *alerts.Webhook, error) {
-	var opts jobs.Options
-	if l := cfg.JobLimits; l != nil {
-		opts.Limits = jobs.Limits{Default: l.Default.Value(), Operations: map[string]time.Duration{}, Phases: map[string]time.Duration{}}
-		for name, d := range l.Operations.ByName() {
-			if d != "" {
-				opts.Limits.Operations[name] = d.Value()
-			}
-		}
-		for name, d := range l.Phases {
-			opts.Limits.Phases[name] = d.Value()
+// jobLimits are the configured time limits of a host's jobs.
+func jobLimits(cfg *config.Config) jobs.Limits {
+	l := cfg.JobLimits
+	if l == nil {
+		return jobs.Limits{}
+	}
+	limits := jobs.Limits{Default: l.Default.Value(), Operations: map[string]time.Duration{}, Phases: map[string]time.Duration{}}
+	for name, d := range l.Operations.ByName() {
+		if d != "" {
+			limits.Operations[name] = d.Value()
 		}
 	}
+	for name, d := range l.Phases {
+		limits.Phases[name] = d.Value()
+	}
+	return limits
+}
+
+// alertWebhook is the configured alert webhook, or nil. Console links in alerts
+// start with the browser origin of the OIDC redirect URL.
+func alertWebhook(cfg *config.Config) (*alerts.Webhook, error) {
 	if cfg.Alerts == nil {
-		return opts, nil, nil
+		return nil, nil
 	}
 	redirect, err := url.Parse(cfg.OIDC.RedirectURL)
 	if err != nil {
-		return opts, nil, fmt.Errorf("oidc.redirect-url: %w", err)
+		return nil, fmt.Errorf("oidc.redirect-url: %w", err)
 	}
-	webhook, err := alerts.New(alerts.Options{URL: string(cfg.Alerts.Webhook), Origin: redirect.Scheme + "://" + redirect.Host})
-	if err != nil {
-		return opts, nil, err
-	}
-	opts.Alerts, opts.LongRunning = webhook, cfg.Alerts.LongRunning.Value()
-	return opts, webhook, nil
+	return alerts.New(alerts.Options{URL: string(cfg.Alerts.Webhook), Origin: redirect.Scheme + "://" + redirect.Host})
 }
 
-// runnerImages chooses the throwaway containers' images: each registered
-// template's runner image in data, else the global one, else Menagerie's own
-// image.
-func runnerImages(cfg *config.Config, docker throwaway.Inspector, data *store.Store) *throwaway.Images {
-	images := &throwaway.Images{Default: cfg.RunnerImage, Docker: docker}
-	if data != nil {
-		images.Template = func(ctx context.Context, id string) (string, error) {
-			tpl, err := data.Template(ctx, id)
-			if errors.Is(err, store.ErrNoTemplate) {
-				return "", nil
-			}
-			return tpl.RunnerImage, err
-		}
-	}
-	return images
+// runnerImages chooses the throwaway containers' images: a template's own runner
+// image, else the configured one, else Menagerie's own image.
+func runnerImages(cfg *config.Config, docker throwaway.Inspector) *throwaway.Images {
+	return &throwaway.Images{Default: cfg.RunnerImage, Docker: docker}
 }
 
 // pullCredentials gives runner image pulls the credential source of the

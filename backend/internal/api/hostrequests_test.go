@@ -28,6 +28,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/t3code"
@@ -40,22 +41,42 @@ func hostController(t *testing.T, f *fixture, locate func(context.Context, strin
 	if locate == nil {
 		locate = func(context.Context, string) (string, error) { return "local", nil }
 	}
-	c := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: locate, Logf: logf})
+	data := f.data
+	if data == nil {
+		var err error
+		if data, err = store.Open(filepath.Join(t.TempDir(), "menagerie.db")); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = data.Close() })
+	}
+	c := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: locate, Data: data, Logf: logf,
+		HostOf: func(name string) string { host, _ := locate(ctx, name); return host }})
 	t.Cleanup(func() { cancel(); c.Wait() })
 	f.server.opts.Hosts = c
 	return c
 }
 
+// connectHost connects an agent that runs no job.
 func connectHost(t *testing.T, c *controller.Controller, name string, opts agent.HostRequests, advertised []agentprotocol.Credential, dial agentsession.Dial, logf func(string, ...any)) func() {
+	t.Helper()
+	return connectAgent(t, c, name, agent.Options{HostRequests: opts, Jobs: jobs.NewManager(context.Background(), jobs.Options{}), Logf: logf, Host: func() agentprotocol.Host {
+		return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces", Credentials: advertised}
+	}}, dial, logf)
+}
+
+func connectAgent(t *testing.T, c *controller.Controller, name string, opts agent.Options, dial agentsession.Dial, logf func(string, ...any)) func() {
 	t.Helper()
 	if dial == nil {
 		dial = c.Pipe(name)
 	}
+	if opts.Host == nil {
+		opts.Host = func() agentprotocol.Host {
+			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan struct{})
-	a := agent.New(agent.Options{HostRequests: opts, Logf: logf, Host: func() agentprotocol.Host {
-		return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces", Credentials: advertised}
-	}})
+	a := agent.New(context.Background(), opts)
 	go func() { defer close(ended); a.Run(ctx, dial) }()
 	stop := func() { cancel(); <-ended }
 	t.Cleanup(stop)
@@ -115,6 +136,8 @@ func pairingAudit(t *testing.T, f *fixture, logs *pairingLogs) func(...[]byte) {
 	if resp, body := f.do(t, http.MethodPost, "/api/jobs", `{"operation":"stop","workspace":"alpha"}`); resp.StatusCode != 202 {
 		t.Fatalf("start the existing job: %d %s", resp.StatusCode, body)
 	}
+	// Its events are read with the host away, so the controller must have its end.
+	f.settle(t)
 	return func(otherResponses ...[]byte) {
 		t.Helper()
 		jobs := f.manager.List()
@@ -155,8 +178,8 @@ func pairingAudit(t *testing.T, f *fixture, logs *pairingLogs) func(...[]byte) {
 func TestPairingThroughSessionKeepsTheTokenOnlyInTheResponse(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	c := hostController(t, f, nil, logs.printf)
-	stop := connectHost(t, c, "local", f.hostOptions, nil, nil, logs.printf)
+	hostController(t, f, nil, logs.printf)
+	stop := f.connect(t, "local", nil, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	resp, body := f.do(t, http.MethodPost, pairingURL("alpha"), "")
 	issued := decode[t3code.PairingToken](t, body)
@@ -187,7 +210,7 @@ func TestPairingWithALostReplyReturnsHostOfflineWithoutMintingAgain(t *testing.T
 		}
 		return t3code.PairingToken{Token: sampleToken, ExpiresAt: "2030-01-02T03:04:05Z"}, nil
 	})
-	stop := connectHost(t, c, "local", f.hostOptions, nil, dial, logs.printf)
+	stop := f.connect(t, "local", dial, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	resp, data := f.do(t, http.MethodPost, pairingURL("alpha"), "")
 	if err := decode[checkBody](t, data); resp.StatusCode != 503 || err.Error.Kind != "host-offline" {
@@ -208,11 +231,11 @@ func TestPairingWithALostReplyReturnsHostOfflineWithoutMintingAgain(t *testing.T
 func TestPairingFailureDoesNotExposeTheToken(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	c := hostController(t, f, nil, logs.printf)
+	hostController(t, f, nil, logs.printf)
 	f.hostOptions.PairingTokens = mintToken(func(context.Context, string) (t3code.PairingToken, error) {
 		return t3code.PairingToken{Token: sampleToken}, fmt.Errorf("%w: its command exited with code 7 (%s)", t3code.ErrFailed, sampleToken)
 	})
-	stop := connectHost(t, c, "local", f.hostOptions, nil, nil, logs.printf)
+	stop := f.connect(t, "local", nil, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	resp, data := f.do(t, http.MethodPost, pairingURL("alpha"), "")
 	got := decode[checkBody](t, data).Error
@@ -256,7 +279,7 @@ func TestPairingDiscardsAReplyAfterTheHTTPClientLeaves(t *testing.T) {
 		conn, err := c.Pipe("local")(ctx)
 		return pairingReplyObserver{conn, wrote}, err
 	}
-	stop := connectHost(t, c, "local", f.hostOptions, nil, dial, logs.printf)
+	stop := f.connect(t, "local", dial, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -739,7 +762,8 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	f := newFixture(t, nil)
 	c := hostController(t, f, func(context.Context, string) (string, error) { return "z-host", nil }, nil)
 	connectHost(t, c, "a-host", agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-a"}}}}, nil, nil, nil)
-	connectHost(t, c, "z-host", agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}}, nil, nil, nil)
+	f.hostOptions.Policies = &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}
+	f.connect(t, "z-host", nil, nil)
 	app := &selectionApplication{data: f.data, applied: make(chan string, 1)}
 	f.server.opts.PolicyApplication = app
 	resp, body := f.do(t, http.MethodPut, "/api/workspaces/alpha/policies", `{"policies":["only-a"],"revision":0}`)

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
@@ -24,7 +26,7 @@ import (
 
 // upgraded runs an upgrade of alpha to completion of its interview and
 // returns the job when it ends.
-func (w *world) upgraded(t *testing.T) (*jobs.Job, jobs.Snapshot) {
+func (w *world) upgraded(t *testing.T) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	job := w.startJob(t, "upgrade", "alpha", "")
 	waitWaiting(t, job, 0)
@@ -192,7 +194,7 @@ func TestAReansweredUpgradeAsksTheTemplateServiceToReanswer(t *testing.T) {
 		}
 		var snap jobs.Snapshot
 		_ = json.Unmarshal([]byte(reply), &snap)
-		job, _ := w.manager.Get(snap.JobID)
+		job, _ := w.hosts.Get(snap.JobID)
 		if ended := waitEnded(t, job); ended.State != jobs.Succeeded {
 			t.Fatalf("%+v %+v", ended, ended.Error)
 		}
@@ -309,7 +311,7 @@ func TestAnUpgradeAppliesItsTemplatesCurrentVersionAndMovesOnlyForward(t *testin
 	}
 	// The workspace has the template's current version.
 	status, body := w.do(t, http.MethodPost, "/api/jobs", `{"operation":"upgrade","workspace":"alpha"}`)
-	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "1.0.0") {
+	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+api.KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "1.0.0") {
 		t.Fatalf("%d %s", status, body)
 	}
 	apply := w.tmpl.applyUpgrade
@@ -325,7 +327,7 @@ func TestAnUpgradeAppliesItsTemplatesCurrentVersionAndMovesOnlyForward(t *testin
 	}
 	// Its record now names the current version, so a second upgrade is not needed.
 	status, body = w.do(t, http.MethodPost, "/api/jobs", `{"operation":"upgrade","workspace":"alpha"}`)
-	if status != http.StatusConflict || !strings.Contains(body, KindUpgradeNotNeeded) {
+	if status != http.StatusConflict || !strings.Contains(body, api.KindUpgradeNotNeeded) {
 		t.Fatalf("%d %s", status, body)
 	}
 }
@@ -338,7 +340,7 @@ func TestAnUpgradeComparesTheStoredAppliedVersion(t *testing.T) {
 	folder := filepath.Join(w.root, "alpha")
 	writeFile(t, folder, ".toha.json", appliedRecord(templates.Selector{Address: sampleTemplate.Address, Ref: "main"}))
 	status, body := w.do(t, http.MethodPost, "/api/jobs", `{"operation":"upgrade","workspace":"alpha"}`)
-	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "version 1.0.0") {
+	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+api.KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "version 1.0.0") {
 		t.Fatalf("%d %s", status, body)
 	}
 }
@@ -454,7 +456,7 @@ func TestJobsKeepAnAppliedVersionFilledInByAConcurrentCheck(t *testing.T) {
 				}
 			}
 
-			var job *jobs.Job
+			var job *controller.Job
 			if tc.job == "upgrade" {
 				job = w.startJob(t, "upgrade", "alpha", "")
 			} else {
@@ -501,7 +503,7 @@ func ptr[T any](v T) *T { return &v }
 // refusedWithin waits up to limit for a job that must end on its own, and
 // fails the test by name when it is still running then, as one that went on
 // to wait for answers is.
-func refusedWithin(t *testing.T, job *jobs.Job, limit time.Duration) jobs.Snapshot {
+func refusedWithin(t *testing.T, job *controller.Job, limit time.Duration) jobs.Snapshot {
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for !job.Snapshot().State.Terminal() {
@@ -572,7 +574,7 @@ func TestAMovedTagRefusesCreatesAndUpgradesUntilTakenAgain(t *testing.T) {
 		`{"operation":"upgrade","workspace":"alpha"}`,
 	} {
 		status, reply := w.do(t, http.MethodPost, "/api/jobs", body)
-		if status != http.StatusConflict || !strings.Contains(reply, `"kind":"`+KindTemplateVersionMoved+`"`) || !strings.Contains(reply, "2.0.0") {
+		if status != http.StatusConflict || !strings.Contains(reply, `"kind":"`+api.KindTemplateVersionMoved+`"`) || !strings.Contains(reply, "2.0.0") {
 			t.Fatalf("%s: %d %s", body, status, reply)
 		}
 	}
@@ -594,7 +596,7 @@ func TestAMovedTagRefusesCreatesAndUpgradesUntilTakenAgain(t *testing.T) {
 }
 
 // startJobBody posts a job request as given and returns its job.
-func (w *world) startJobBody(t *testing.T, body string) *jobs.Job {
+func (w *world) startJobBody(t *testing.T, body string) *controller.Job {
 	t.Helper()
 	status, reply := w.do(t, http.MethodPost, "/api/jobs", body)
 	if status != http.StatusAccepted {
@@ -602,16 +604,15 @@ func (w *world) startJobBody(t *testing.T, body string) *jobs.Job {
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(reply), &snap)
-	job, ok := w.manager.Get(snap.JobID)
+	job, ok := w.hosts.Get(snap.JobID)
 	if !ok {
 		t.Fatalf("job %s not found", snap.JobID)
 	}
 	return job
 }
 
-// A job re-checks the stored applied version it starts from: one the
-// workspace took after the request was checked, the current version or a
-// newer one, refuses the upgrade as template-refused before anything runs.
+// A job checks the applied version its command names: the version it would apply
+// or a newer one refuses the upgrade as template-refused before anything runs.
 func TestAnUpgradeJobRefusesAnAppliedVersionNotOlderThanTheCurrent(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -622,19 +623,15 @@ func TestAnUpgradeJobRefusesAnAppliedVersionNotOlderThanTheCurrent(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, version := range []string{"2.0.0", "3.0.0"} {
-		if err := w.data.SetAppliedVersion(ctx, "alpha", store.AppliedVersion{Version: version, Commit: "3000000000000000000000000000000000000003"}); err != nil {
-			t.Fatal(err)
-		}
-		_, _, err := (&upgrading{w: w.flows, name: "alpha"}).forward(ctx, nil, tpl)
+		applied := store.AppliedVersion{Version: version, Commit: "3000000000000000000000000000000000000003"}
+		_, _, err := (&upgrading{w: w.flows, name: "alpha", previous: applied}).forward(ctx, nil, tpl)
 		var failure *jobs.Failure
 		if !errors.As(err, &failure) || failure.Kind != KindTemplateRefused || !strings.Contains(err.Error(), "already has version "+version) {
 			t.Fatalf("%s: %v", version, err)
 		}
 	}
-	if err := w.data.SetAppliedVersion(ctx, "alpha", store.AppliedVersion{Version: "1.0.0", Commit: sampleTemplate.CurrentCommit}); err != nil {
-		t.Fatal(err)
-	}
-	if from, _, err := (&upgrading{w: w.flows, name: "alpha"}).forward(ctx, nil, tpl); err != nil || from != "version 1.0.0" {
+	applied := store.AppliedVersion{Version: "1.0.0", Commit: sampleTemplate.CurrentCommit}
+	if from, _, err := (&upgrading{w: w.flows, name: "alpha", previous: applied}).forward(ctx, nil, tpl); err != nil || from != "version 1.0.0" {
 		t.Fatalf("%q %v", from, err)
 	}
 }

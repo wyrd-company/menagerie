@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -98,10 +100,9 @@ func TestSelectionHTTPQueuesAfterBusyJobAndAcceptsLastRemoval(t *testing.T) {
 		t.Fatalf("%d %s", response.Code, response.Body.String())
 	}
 	close(hold)
-	f.manager.Wait()
 	select {
 	case <-app.applied:
-	default:
+	case <-time.After(10 * time.Second):
 		t.Fatal("policy edit was not applied after the active job")
 	}
 	current, err := f.data.Selection(context.Background(), "alpha")
@@ -112,7 +113,7 @@ func TestSelectionHTTPQueuesAfterBusyJobAndAcceptsLastRemoval(t *testing.T) {
 
 func TestCreatePolicyRefusalsHappenBeforeAJob(t *testing.T) {
 	f := newFixture(t, nil)
-	f.server.opts.Operations[OperationCreate] = func(JobRequest) (jobs.Runner, error) {
+	f.operations[agentprotocol.OperationCreate] = func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
 		return func(context.Context, *jobs.Run) error { return nil }, nil
 	}
 	source := &policyFixture{policies: []operator.Policy{{Name: "one"}, {Name: "two"}}}
@@ -150,13 +151,14 @@ func TestCreatePolicyRefusalsHappenBeforeAJob(t *testing.T) {
 func TestCreateWithNoPoliciesIsAccepted(t *testing.T) {
 	f := newFixture(t, nil)
 	f.usePolicies(t, &policyFixture{policies: []operator.Policy{{Name: "one"}}})
-	f.server.opts.Operations[OperationCreate] = func(JobRequest) (jobs.Runner, error) {
+	f.operations[agentprotocol.OperationCreate] = func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
 		return func(context.Context, *jobs.Run) error { return nil }, nil
 	}
-	if response := policyCall(f.server, "POST", "/api/jobs", `{"operation":"create","workspace":"new","policies":[]}`); response.Code != 202 {
+	f.register(t)
+	if response := policyCall(f.server, "POST", "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample","policies":[]}`); response.Code != 202 {
 		t.Fatalf("%d %s", response.Code, response.Body.String())
 	}
-	f.manager.Wait()
+	f.settle(t)
 }
 
 func TestSelectionHTTPDoesNotRequireListingTheFolderFirst(t *testing.T) {
@@ -167,7 +169,7 @@ func TestSelectionHTTPDoesNotRequireListingTheFolderFirst(t *testing.T) {
 	if response.Code != 200 {
 		t.Fatalf("%d %s", response.Code, response.Body.String())
 	}
-	f.manager.Wait()
+	f.settle(t)
 	current, err := f.data.Selection(context.Background(), "alpha")
 	if err != nil || len(current.Policies) != 1 || current.Policies[0] != "one" {
 		t.Fatalf("%+v %v", current, err)
@@ -191,7 +193,7 @@ func TestStartupRetriesARevisionWhoseLaterBindingAttemptFailed(t *testing.T) {
 	if err = f.server.ApplyPending(ctx); err != nil {
 		t.Fatal(err)
 	}
-	f.manager.Wait()
+	f.settle(t)
 	for _, job := range f.manager.List() {
 		if job.Workspace == "alpha" {
 			t.Fatal("applied revision was retried")
@@ -203,9 +205,9 @@ func TestStartupRetriesARevisionWhoseLaterBindingAttemptFailed(t *testing.T) {
 	if err = f.server.ApplyPending(ctx); err != nil {
 		t.Fatal(err)
 	}
-	f.manager.Wait()
+	f.settle(t)
 	for _, job := range f.manager.List() {
-		if job.Workspace == "alpha" && job.Operation == OperationApplyPolicies {
+		if job.Workspace == "alpha" && job.Operation == agentprotocol.OperationApplyPolicies {
 			return
 		}
 	}
@@ -225,13 +227,13 @@ func TestSettingsApplySkipsWorkspacesWithNoFolder(t *testing.T) {
 	if response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
 	}
-	f.manager.Wait()
+	f.settle(t)
 	jobs := f.manager.List()
 	if len(jobs) != 3 {
 		t.Fatalf("want three folder workspaces only, got %+v", jobs)
 	}
 	for _, job := range jobs {
-		if job.Workspace == "gone" || job.State != "succeeded" || job.Operation != OperationApplyPolicies {
+		if job.Workspace == "gone" || job.State != "succeeded" || job.Operation != agentprotocol.OperationApplyPolicies {
 			t.Fatalf("unnecessary or failed apply: %+v", job)
 		}
 	}

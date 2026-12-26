@@ -63,8 +63,8 @@ func TestServiceListensWhilePolicyImportCannotReachWyrwood(t *testing.T) {
 	manager := jobs.NewManager(ctx, jobs.Options{})
 	defer manager.Wait()
 	defer cancel()
-	handler := newTestServer(t, cfg, root, data, gitCredentials(cfg, nil), devcontainer.New(nil, devcontainer.Options{}), provisioning.Clients{}, manager, nil, nil)
-	policies := api.New(api.Options{Root: root, Data: data, Jobs: manager, PolicyApplication: steps})
+	handler, hosts := compose(t, composition{cfg: cfg, root: root, data: data, runtime: devcontainer.New(nil, devcontainer.Options{}), jobs: manager})
+	policies := api.New(api.Options{Root: root, Data: data, Hosts: hosts, PolicyApplication: steps})
 	reservation, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -2,12 +2,13 @@ package registry
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 type testHosts struct {
@@ -18,11 +19,15 @@ type testHosts struct {
 func newTestHosts(t *testing.T, service TemplateService) *testHosts {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	ready := make(chan struct{}, 1)
+	data, err := store.Open(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = data.Close() })
 	c := controller.New(ctx, controller.Options{
-		Version:       "1.0.0",
+		Version: "1.0.0", Data: data,
+		HostOf:        func(string) string { return "local" },
 		WorkspaceHost: func(context.Context, string) (string, error) { return "local", nil },
-		Started:       func(context.Context, *agentsession.Session) { ready <- struct{}{} },
 	})
 	fixture := &testHosts{Controller: c, agent: AgentChecks{Templates: service}}
 	requests := agentsession.Requests{}
@@ -46,10 +51,8 @@ func newTestHosts(t *testing.T, service TemplateService) *testHosts {
 		}})
 	}()
 	t.Cleanup(func() { cancel(); <-done; c.Wait() })
-	select {
-	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the registry agent did not connect")
+	if err := c.AwaitHost(t.Context(), "local"); err != nil {
+		t.Fatalf("the registry agent did not connect: %v", err)
 	}
 	return fixture
 }

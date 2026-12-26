@@ -153,6 +153,15 @@ var migrations = []string{
 	`ALTER TABLE templates ADD COLUMN credential_app TEXT CHECK (credential_app != '');
 	ALTER TABLE templates ADD COLUMN credential_key TEXT CHECK (credential_key IS NULL OR (credential_key != '' AND credential_app IS NULL));
 	ALTER TABLE templates ADD COLUMN credential_changes INTEGER NOT NULL DEFAULT 0;`,
+	// 9: the alerts sent for the jobs that the agents' processes still know,
+	// so that a controller that restarted, and gets the jobs' events again,
+	// sends none twice.
+	`CREATE TABLE job_alerts (
+		host TEXT NOT NULL CHECK (host != ''),
+		job TEXT NOT NULL CHECK (job != ''),
+		event TEXT NOT NULL CHECK (event != ''),
+		PRIMARY KEY (host, job, event)
+	);`,
 }
 
 // SchemaVersion is the version of the schema this Menagerie reads and writes.

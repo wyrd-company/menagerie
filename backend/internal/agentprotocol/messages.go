@@ -257,6 +257,20 @@ type ParamsFor[R Result] interface {
 // Result is what a request's answer holds.
 type Result interface{ result() }
 
+// The operations of the workspace API, as a StartJob names them.
+const (
+	OperationCreate        = "create"
+	OperationStart         = "start"
+	OperationStop          = "stop"
+	OperationRebuild       = "rebuild"
+	OperationUpgrade       = "upgrade"
+	OperationCommit        = "commit"
+	OperationApplyBranch   = "apply-branch"
+	OperationApplyPolicies = "apply-policies"
+	OperationMoveBackup    = "move-backup"
+	OperationDelete        = "delete"
+)
+
 // StartJob starts a job. An agent that knows JobID answers as it did the
 // first time. The error workspace-busy has ActiveJobID.
 type StartJob struct {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
@@ -224,6 +225,40 @@ func (r *Registry) For(ctx context.Context, workspace string) (*backup.Remote, e
 // backup.Remote.Push.
 func (r *Registry) Push(ctx context.Context, folder, workspace string, progress io.Writer) (bool, error) {
 	remote, err := r.For(ctx, workspace)
+	if err != nil {
+		return false, err
+	}
+	return remote.Push(ctx, folder, workspace, progress)
+}
+
+// Assigned backs a workspace up to the repository a command's assignment names.
+type Assigned struct {
+	registry   *Registry
+	assignment agentprotocol.Assignment
+}
+
+// Assigned is the backup of the assignment's workspace.
+func (r *Registry) Assigned(assignment agentprotocol.Assignment) Assigned {
+	return Assigned{registry: r, assignment: assignment}
+}
+
+// Remote is the repository, or a *NoRepositoryError.
+func (a Assigned) Remote() (*backup.Remote, error) {
+	r := a.assignment.BackupRepository
+	if r == nil {
+		return nil, &NoRepositoryError{Workspace: a.assignment.Workspace}
+	}
+	return a.registry.Remote(Repository(*r)), nil
+}
+
+// Repository is the registered repository that an agent is told of as r.
+func Repository(r agentprotocol.BackupRepository) store.BackupRepository {
+	return store.BackupRepository{ID: r.ID, Name: r.Name, URL: r.URL, Credential: gitcreds.Assigned(r.Credential)}
+}
+
+// Push backs the workspace branch up; see backup.Remote.Push.
+func (a Assigned) Push(ctx context.Context, folder, workspace string, progress io.Writer) (bool, error) {
+	remote, err := a.Remote()
 	if err != nil {
 		return false, err
 	}

@@ -16,10 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"sync"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -31,13 +31,10 @@ const (
 	KindBackupFailed = "backup-failed"
 )
 
-// Commit messages of the commits Menagerie starts itself.
+// Commit messages of the commits an agent starts itself.
 const (
 	// AutomaticMessage is the message of a scheduled commit.
 	AutomaticMessage = "chore(menagerie): automatic commit"
-	// APIMessage is the message of a commit started through the workspace
-	// API.
-	APIMessage = "chore(menagerie): commit workspace changes"
 )
 
 // Remote backs up a workspace branch. *backup.Remote satisfies it.
@@ -47,9 +44,14 @@ type Remote interface {
 
 // Options compose the commit operation.
 type Options struct {
-	Root   *workspace.Root
+	Root *workspace.Root
+	// Remote backs up the commits the agent starts itself, each to the
+	// repository its workspace has.
 	Remote Remote
-	Jobs   *jobs.Manager
+	// Assigned backs up a commit that a manager asks for, to the repository the
+	// command's assignment names.
+	Assigned func(agentprotocol.Assignment) Remote
+	Jobs     *jobs.Manager
 }
 
 // Commits starts commit jobs.
@@ -75,20 +77,19 @@ func (o *Outcome) Result() (commit string, changed, pushed bool) {
 	return o.commit, o.changed, o.pushed
 }
 
-// Operation is the commit operation of POST /api/jobs. Its commit has the
-// message APIMessage.
-func (c *Commits) Operation() api.Operation {
-	return func(req api.JobRequest) (jobs.Runner, error) {
-		folder, err := c.opts.Root.Folder(req.Workspace)
-		switch {
-		case errors.Is(err, workspace.ErrInvalidName):
-			return nil, &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-workspace-name", Message: err.Error()}
-		case errors.Is(err, workspace.ErrNotFound):
-			return nil, &api.RequestError{Status: http.StatusNotFound, Kind: "workspace-not-found", Message: err.Error()}
-		case err != nil:
+// Operation is the commit operation of a start-job.
+func (c *Commits) Operation() agent.Operation {
+	return func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+		name := command.Assignment.Workspace
+		folder, err := agent.ExistingFolder(c.opts.Root, name)
+		if err != nil {
 			return nil, err
 		}
-		return c.runner(folder, req.Workspace, APIMessage, &Outcome{}), nil
+		parameters, ok := command.Parameters.(agentprotocol.CommitParameters)
+		if !ok {
+			return nil, errors.New("a commit with parameters of another operation")
+		}
+		return c.runner(folder, name, parameters.Message, c.opts.Assigned(command.Assignment), &Outcome{}), nil
 	}
 }
 
@@ -101,7 +102,7 @@ func (c *Commits) Start(name, message string) (*jobs.Job, *Outcome, error) {
 		return nil, nil, err
 	}
 	outcome := &Outcome{}
-	job, err := c.opts.Jobs.Start(name, api.OperationCommit, c.runner(folder, name, message, outcome))
+	job, err := c.opts.Jobs.Start(name, agentprotocol.OperationCommit, c.runner(folder, name, message, c.opts.Remote, outcome))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -111,7 +112,7 @@ func (c *Commits) Start(name, message string) (*jobs.Job, *Outcome, error) {
 // runner commits the workspace's changes, then force-pushes its branch.
 // The push runs even when nothing changed, so a backup that failed before
 // is retried.
-func (c *Commits) runner(folder, name, message string, outcome *Outcome) jobs.Runner {
+func (c *Commits) runner(folder, name, message string, remote Remote, outcome *Outcome) jobs.Runner {
 	return func(ctx context.Context, run *jobs.Run) error {
 		// A job started as Menagerie shuts down, or cancelled before it
 		// ran, writes nothing.
@@ -133,7 +134,7 @@ func (c *Commits) runner(folder, name, message string, outcome *Outcome) jobs.Ru
 		}
 
 		run.Phase("backup")
-		pushed, err := c.opts.Remote.Push(ctx, folder, name, run.Log("backup: "))
+		pushed, err := remote.Push(ctx, folder, name, run.Log("backup: "))
 		if err != nil {
 			return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("branch %s is at %s, but its backup failed: %w; the next commit job pushes it again", name, commit.Hash, err)}
 		}

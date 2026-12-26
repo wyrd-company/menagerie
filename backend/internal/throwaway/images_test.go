@@ -42,12 +42,11 @@ func ours(hostname, image string) container.InspectResponse {
 
 func TestATemplatesImageThenTheDefaultThenOurOwn(t *testing.T) {
 	docker := &inspector{containers: map[string]container.InspectResponse{"host-1": ours("host-1", "sha256:own")}}
-	byTemplate := map[string]string{"sample": "runner:template"}
-	images := &Images{Template: func(_ context.Context, id string) (string, error) { return byTemplate[id], nil }, Docker: docker, Hostname: func() (string, error) { return "host-1", nil }, MountInfo: "/absent"}
+	images := &Images{Docker: docker, Hostname: func() (string, error) { return "host-1", nil }, MountInfo: "/absent"}
 	ctx := context.Background()
-	for id, want := range map[string]string{"sample": "runner:template", "other": "sha256:own"} {
-		if got, err := images.ForTemplate(ctx, id); err != nil || got != want {
-			t.Errorf("template %s: %q %v", id, got, err)
+	for own, want := range map[string]string{"runner:template": "runner:template", "": "sha256:own"} {
+		if got, err := images.ForTemplate(ctx, own); err != nil || got != want {
+			t.Errorf("a template with the runner image %q: %q %v", own, got, err)
 		}
 	}
 	if got, err := images.ForWorkspace(ctx); err != nil || got != "sha256:own" {
@@ -58,7 +57,7 @@ func TestATemplatesImageThenTheDefaultThenOurOwn(t *testing.T) {
 	}
 	images.Default = "runner:default"
 	for _, got := range []func() (string, error){
-		func() (string, error) { return images.ForTemplate(ctx, "other") },
+		func() (string, error) { return images.ForTemplate(ctx, "") },
 		func() (string, error) { return images.ForWorkspace(ctx) },
 	} {
 		if image, err := got(); err != nil || image != "runner:default" {

@@ -17,6 +17,9 @@ import (
 	"testing/fstest"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registrycreds"
@@ -77,16 +80,48 @@ func (f *fakeRuntime) Rebuild(ctx context.Context, folder string, p devcontainer
 	return f.op("rebuild")(ctx, folder, p)
 }
 
+// fakeInterviews answers with reply or refusal, and takes a cancellation when
+// waiting.
+type fakeInterviews struct {
+	mu      sync.Mutex
+	reply   json.RawMessage
+	refusal error
+	waiting bool
+	// cancelled ends the job that waits.
+	cancelled chan struct{}
+}
+
+func (i *fakeInterviews) Answer(context.Context, string, json.RawMessage, json.RawMessage) (json.RawMessage, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.reply, i.refusal
+}
+
+func (i *fakeInterviews) Cancel(string) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.waiting {
+		return false
+	}
+	i.waiting = false
+	close(i.cancelled)
+	return true
+}
+
 type fixture struct {
-	root        string
-	rt          *fakeRuntime
-	manager     *jobs.Manager
-	server      *Server
-	http        *httptest.Server
-	tokens      *fakeMinter
+	root    string
+	rt      *fakeRuntime
+	manager *jobs.Manager
+	server  *Server
+	http    *httptest.Server
+	tokens  *fakeMinter
+	data    *store.Store
+	// hostOptions, operations and interviews are those of the agent, and stopLocal
+	// ends it.
 	hostOptions agent.HostRequests
+	operations  agent.Operations
+	interviews  *fakeInterviews
 	stopLocal   func()
-	data        *store.Store
 }
 
 func newFixture(t *testing.T, ui fsFS) *fixture {
@@ -114,12 +149,11 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })
+	operations, interviews := agent.ContainerOperations(root, rt), &fakeInterviews{}
 	opts := Options{
-		Root:       root,
-		Data:       data,
-		Status:     rt,
-		Jobs:       manager,
-		Operations: ContainerOperations(root, rt),
+		Root:   root,
+		Data:   data,
+		Status: rt,
 	}
 	if ui != nil {
 		opts.UI = ui
@@ -127,19 +161,38 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 	server := New(opts)
 	hs := httptest.NewServer(server)
 	t.Cleanup(hs.Close)
-	f := &fixture{root: dir, rt: rt, manager: manager, server: server, http: hs, tokens: tokens, data: data,
+	f := &fixture{root: dir, rt: rt, manager: manager, server: server, http: hs, tokens: tokens, data: data, operations: operations, interviews: interviews,
 		hostOptions: agent.HostRequests{Root: root, Status: rt, PairingTokens: tokens}}
+	operations[agentprotocol.OperationApplyPolicies] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+		folder, err := agent.ExistingFolder(root, command.Assignment.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		application, _ := server.opts.PolicyApplication.(interface {
+			ApplyPolicies(context.Context, string, devcontainer.Progress) error
+		})
+		return func(ctx context.Context, run *jobs.Run) error { return application.ApplyPolicies(ctx, folder, run) }, nil
+	}
 	hostController(t, f, nil, nil)
 	f.connectLocal(t)
 	return f
 }
 
+// connectLocal connects the agent of the fixture's host, which runs its jobs. It
+// replaces the one before.
 func (f *fixture) connectLocal(t *testing.T) {
 	t.Helper()
 	if f.stopLocal != nil {
 		f.stopLocal()
 	}
-	f.stopLocal = connectHost(t, f.server.opts.Hosts, "local", f.hostOptions, nil, nil, nil)
+	f.stopLocal = f.connect(t, "local", nil, nil)
+}
+
+// connect connects the agent of a host that has the fixture's jobs and answers with
+// its host options.
+func (f *fixture) connect(t *testing.T, host string, dial agentsession.Dial, logf func(string, ...any)) func() {
+	t.Helper()
+	return connectAgent(t, f.server.opts.Hosts, host, agent.Options{HostRequests: f.hostOptions, Jobs: f.manager, Operations: f.operations, Interviews: f.interviews, Logf: logf}, dial, logf)
 }
 
 func (f *fixture) usePolicies(t *testing.T, source PolicySource) {
@@ -147,6 +200,25 @@ func (f *fixture) usePolicies(t *testing.T, source PolicySource) {
 	f.server.opts.Policies = source
 	f.hostOptions.Policies = source
 	f.connectLocal(t)
+}
+
+// register registers what a create of a workspace names: the template sample and
+// the backup repository Backups.
+func (f *fixture) register(t *testing.T) {
+	t.Helper()
+	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Sample", Address: "gh:example-org/sample", Source: "github.com/example-org/sample",
+		RunnerImage: "runner:sample", Credential: store.Credential{App: "example-org"}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: strings.Repeat("a", 40)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.data.RegisterBackupRepository(t.Context(), store.BackupRepository{Name: "Backups", URL: "https://github.com/example-org/backups.git", Credential: store.Credential{Key: "ssh-ed25519 AAAA"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// settle waits until every job has ended, also at the controller.
+func (f *fixture) settle(t *testing.T) {
+	t.Helper()
+	controllertest.Settle(t, f.server.opts.Hosts, f.manager)
 }
 
 type fsFS = fstest.MapFS
@@ -385,14 +457,14 @@ func TestHeldJobExcludesSameWorkspace(t *testing.T) {
 	}
 	f.rt.hold <- struct{}{} // releases whichever op reads first
 	f.rt.hold <- struct{}{}
-	f.manager.Wait()
+	f.settle(t)
 	resp, _ = f.do(t, "POST", "/api/jobs", `{"operation":"stop","workspace":"alpha"}`)
 	if resp.StatusCode != 202 {
 		t.Fatalf("slot not released: %d", resp.StatusCode)
 	}
 	<-f.rt.entered
 	close(f.rt.hold)
-	f.manager.Wait()
+	f.settle(t)
 }
 
 func TestJobOutlivesTheRequest(t *testing.T) {
@@ -408,7 +480,7 @@ func TestJobOutlivesTheRequest(t *testing.T) {
 	if err := <-f.rt.ctxErr; err != nil {
 		t.Fatalf("job context ended with the request: %v", err)
 	}
-	f.manager.Wait()
+	f.settle(t)
 }
 
 func TestFailureKinds(t *testing.T) {
@@ -422,7 +494,7 @@ func TestFailureKinds(t *testing.T) {
 		f.rt.fail = failure
 		_, data := f.do(t, "POST", "/api/jobs", `{"operation":"start","workspace":"alpha"}`)
 		snap := decode[jobs.Snapshot](t, data)
-		f.manager.Wait()
+		f.settle(t)
 		_, data = f.do(t, "GET", "/api/jobs/"+snap.JobID, "")
 		done := decode[jobs.Snapshot](t, data)
 		if done.State != jobs.Failed || done.Error == nil || done.Error.Kind != kind {
@@ -443,7 +515,7 @@ func TestStartJobRejects(t *testing.T) {
 		{`{"operation":"start","workspace":".."}`, 400, "invalid-workspace-name", ""},
 		{`{"operation":"start","workspace":".shared"}`, 400, "invalid-workspace-name", ""},
 		{`{"operation":"start","workspace":"alpha/x"}`, 400, "invalid-workspace-name", ""},
-		{`{"operation":"create","workspace":"delta","templateId":"sample-template"}`, 400, "unknown-operation", `"create"`},
+		{`{"operation":"format","workspace":"alpha"}`, 400, "unknown-operation", `"format"`},
 		{`{"operation":"start","workspace":"alpha","extra":1}`, 400, "invalid-request", ""},
 		{`not json`, 400, "invalid-request", ""},
 		{`{"operation":"start","workspace":"alpha"} {"operation":"stop"}`, 400, "invalid-request", "exactly one JSON document"},
@@ -473,7 +545,7 @@ func TestUnknownJobAndRoutes(t *testing.T) {
 		t.Errorf("unknown route: %d %s", resp.StatusCode, data)
 	}
 	job, _ := f.manager.Start("alpha", "start", func(context.Context, *jobs.Run) error { return nil })
-	f.manager.Wait()
+	f.settle(t)
 	resp, data = f.do(t, "GET", "/api/jobs/"+job.ID()+"/events", "", "Last-Event-ID", "x")
 	if body := decode[errorBody](t, data); resp.StatusCode != 400 || body.Error.Kind != "invalid-request" {
 		t.Errorf("bad last event id: %d %s", resp.StatusCode, data)
@@ -527,7 +599,7 @@ func (w wrapped) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func TestEventsStreamThroughWrappingMiddleware(t *testing.T) {
 	f := newFixture(t, nil)
 	job, _ := f.manager.Start("alpha", "start", func(context.Context, *jobs.Run) error { return nil })
-	f.manager.Wait()
+	f.settle(t)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/api/jobs/"+job.ID()+"/events", nil)
 	f.server.ServeHTTP(wrapped{rec}, req)
@@ -557,7 +629,7 @@ func TestEmittedMultilinePayloadStreamsAsOneEvent(t *testing.T) {
 	job, _ := f.manager.Start("alpha", "create", func(_ context.Context, run *jobs.Run) error {
 		return run.Emit("interview", json.RawMessage(payload))
 	})
-	f.manager.Wait()
+	f.settle(t)
 	events := readStream(t, f, job.ID(), "")
 	if len(events) != 3 || events[1].event != "interview" {
 		t.Fatalf("events %+v", events)
@@ -591,5 +663,5 @@ func TestStartJobRejectsTrailingInput(t *testing.T) {
 		t.Fatalf("trailing whitespace: %d %s", resp.StatusCode, data)
 	}
 	<-f.rt.entered
-	f.manager.Wait()
+	f.settle(t)
 }
