@@ -391,10 +391,10 @@ func TestAWrongLineEndsTheSession(t *testing.T) {
 	}{
 		"an unknown member":              {`{"type":"ping","loud":true}`, `{"type":"ping","loud":true}`, nil},
 		"an unknown type":                {`{"type":"greeting"}`, `{"type":"greeting"}`, nil},
-		"an invalid value":               {`{"type":"job-event","jobId":"7","event":{"id":1,"type":"log","data":{}}}`, `{"type":"request","id":"7","method":"policies","params":{}}`, nil},
+		"an invalid value":               {`{"type":"job-event","jobId":"7","workspace":"sample","operation":"rebuild","event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log","data":{}}}`, `{"type":"request","id":"7","method":"policies","params":{}}`, nil},
 		"a line over the limit":          {long, long, agentprotocol.ErrTooLarge},
 		"no JSON":                        {`hello`, `welcome`, nil},
-		"a message only this side sends": {welcomeText, `{"type":"job-event","jobId":"` + jobA + `","event":{"id":1,"type":"log","data":{}}}`, nil},
+		"a message only this side sends": {welcomeText, `{"type":"job-event","jobId":"` + jobA + `","workspace":"sample","operation":"rebuild","event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log","data":{}}}`, nil},
 		"a request only this side makes": {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`, nil},
 		"a reply to no request":          {reply(jobA, "cancel-job"), reply(jobA, "record-backup-repository"), nil},
 		"the first message, once more":   {helloText, welcomeText, nil},

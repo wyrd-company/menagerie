@@ -435,10 +435,10 @@ func ReadLine(r *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// namePattern is the form of a host's or a workspace's name.
+// namePattern is the form of a host's name.
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-// ValidName reports whether name can be a host's or a workspace's name.
+// ValidName reports whether name can be a host's name.
 func ValidName(name string) bool { return namePattern.MatchString(name) }
 
 // NewID returns an identifier no other sender chose.

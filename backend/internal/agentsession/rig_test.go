@@ -62,7 +62,7 @@ const helloText = `{"type":"hello","protocol":1,"host":{"menagerieVersion":"1.0.
 const welcomeText = `{"type":"welcome","controllerVersion":"1.0.0"}`
 
 func event(id int64) agentprotocol.JobEvent {
-	return agentprotocol.JobEvent{JobID: jobA, Event: agentprotocol.Event{ID: id, Type: "log", Data: json.RawMessage(`{"text":"building"}`)}}
+	return agentprotocol.JobEvent{JobID: jobA, Workspace: "sample", Operation: "rebuild", Event: agentprotocol.Event{ID: id, Type: "log", Data: json.RawMessage(`{"text":"building"}`)}}
 }
 
 // buffer is one direction of a connection in memory. A write waits while the

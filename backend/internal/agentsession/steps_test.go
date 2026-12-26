@@ -43,7 +43,7 @@ const (
 func again(request string) string { return strings.Replace(request, jobA, idB, 1) }
 
 func reportText(id int) string {
-	return fmt.Sprintf(`{"type":"job-event","jobId":"%s","event":{"id":%d,"type":"log","data":{}}}`, jobA, id)
+	return fmt.Sprintf(`{"type":"job-event","jobId":"%s","workspace":"sample","operation":"rebuild","event":{"id":%d,"at":"2026-01-01T00:00:00Z","type":"log","data":{}}}`, jobA, id)
 }
 
 // table reads the steps of each side from the package documentation, in order.

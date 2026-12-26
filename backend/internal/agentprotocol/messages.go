@@ -70,10 +70,13 @@ type WorkspaceReport struct {
 	Report ReportedWorkspace `json:"report"`
 }
 
-// JobEvent is one event of a job.
+// JobEvent is one event of a job, with whose job it is: the agent also starts
+// jobs itself.
 type JobEvent struct {
-	JobID string `json:"jobId"`
-	Event Event  `json:"event"`
+	JobID     string `json:"jobId"`
+	Workspace string `json:"workspace"`
+	Operation string `json:"operation"`
+	Event     Event  `json:"event"`
 }
 
 // Ping asks the other side for a Pong.
@@ -154,7 +157,9 @@ type Job struct {
 // Event is one entry of a job's event stream, numbered as the job engine
 // numbers it.
 type Event struct {
-	ID   int64           `json:"id"`
+	ID int64 `json:"id"`
+	// At is when it happened, by the agent's clock.
+	At   time.Time       `json:"at"`
 	Type string          `json:"type"`
 	Data json.RawMessage `json:"data"`
 }
@@ -185,6 +190,9 @@ type Assignment struct {
 
 // Template is an assignment's template.
 type Template struct {
+	ID string `json:"id"`
+	// Source is what an applied record names the template by.
+	Source      string      `json:"source"`
 	Address     string      `json:"address"`
 	RunnerImage *string     `json:"runnerImage"`
 	Credential  *Credential `json:"credential"`
@@ -192,6 +200,8 @@ type Template struct {
 
 // BackupRepository is a Git repository workspaces back up to.
 type BackupRepository struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
 	URL        string      `json:"url"`
 	Credential *Credential `json:"credential"`
 }
