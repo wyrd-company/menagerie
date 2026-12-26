@@ -45,7 +45,7 @@ findings:
     measurements:
       files-changed-in-three-hours: 8314 files, 123 MB, listed in 1.4 s, in a folder of more than 1.3 million files
     notes: >-
-      `rsync` compares times in whole seconds. A second pass missed a byte changed within the same second as the copied version, and copied it with `--modify-window=-1`. With the time also set back to the nanosecond, that pass missed it too, and a pass with `--checksum` over the files whose status changed since the first pass began copied it. A file that was changed at the destination in the same way was missed too. Removing at the destination what had changed there since a given time, and then running the pass, left both folders equal by content, with a file whose time is zero, a hard link and a symbolic link among those changed. A comparison then reported only the folder's own time, so the content pass runs before the full one.
+      `rsync` compares times in whole seconds. A second pass missed a byte changed within the same second as the copied version, and copied it with `--modify-window=-1`. With the time also set back to the nanosecond, that pass missed it too, and a pass with `--checksum` over the files whose status changed since the first pass began copied it. A comparison then reported only the folder's own time, so the content pass runs before the full one.
   scan-time:
     verdict: small against a build
     measurements:
