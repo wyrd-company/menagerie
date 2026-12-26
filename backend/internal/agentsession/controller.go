@@ -27,9 +27,10 @@ type ControllerOptions struct {
 	HostKey ssh.Signer
 	// Approved reports whether peer's key is approved for its name. It is
 	// called with each agent that dials over SSH, which has proved that it has
-	// the key, and again when its session begins. For an agent it refuses it
-	// has all there is to know of a pending one, and no session starts. An
-	// error refuses the agent too. Serve needs it.
+	// the key, and again when its hello arrived. For an agent it refuses it has
+	// all there is to know of a pending one, and no session starts. An error
+	// refuses the agent too. A running session of the same host goes on unless
+	// both calls approve. Serve needs it.
 	Approved func(ctx context.Context, peer Peer) (bool, error)
 	// ProtocolDiffers, when not nil, is called with an approved host whose
 	// agent speaks another version of the protocol. No session starts.
@@ -45,9 +46,12 @@ type Controller struct {
 	ctx  context.Context
 	opts ControllerOptions
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// sessions has each host's session, from its approval to its end.
 	sessions map[string]*Session
-	serving  sync.WaitGroup
+	// candidates are the sessions whose approval is being looked up.
+	candidates map[*Session]struct{}
+	serving    sync.WaitGroup
 }
 
 // NewController returns a Controller that has no session. When ctx ends,
@@ -56,7 +60,7 @@ func NewController(ctx context.Context, opts ControllerOptions) *Controller {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
-	return &Controller{ctx: ctx, opts: opts, sessions: map[string]*Session{}}
+	return &Controller{ctx: ctx, opts: opts, sessions: map[string]*Session{}, candidates: map[*Session]struct{}{}}
 }
 
 // Session returns the running session of a host.
@@ -84,14 +88,20 @@ func (c *Controller) Hosts() []string {
 	return out
 }
 
-// End ends a host's session, one that is about to start included, with a
-// goodbye that gives the reason. It does not wait for the Handler's calls to
-// return.
+// End ends a host's session, and one that is about to start, with a goodbye that
+// gives the reason. Called after an approval was taken back, it leaves the host
+// without a session: one that starts later asks Approved after that. It does not
+// wait for the Handler's calls to return.
 func (c *Controller) End(host string, reason agentprotocol.Reason) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if s := c.sessions[host]; s != nil {
 		s.end(&GoodbyeError{reason})
+	}
+	for s := range c.candidates {
+		if s.host == host {
+			s.end(&GoodbyeError{reason})
+		}
 	}
 }
 
@@ -140,10 +150,11 @@ func (c *Controller) serve(host string, conn io.ReadWriteCloser, approved func()
 		return
 	}
 	s := newSession(c.ctx, &GoodbyeError{agentprotocol.ShuttingDown}, agentprotocol.Controller, host, hello, l, c.opts.Handler, c.opts.Logf)
-	c.mu.Lock()
-	before := c.sessions[host]
-	c.sessions[host] = s
-	c.mu.Unlock()
+	welcome, err := agentprotocol.Encode(agentprotocol.Controller, agentprotocol.Welcome{ControllerVersion: c.opts.Version})
+	if err != nil {
+		s.end(err)
+	}
+	c.admit(s, approved)
 	defer func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -151,26 +162,38 @@ func (c *Controller) serve(host string, conn io.ReadWriteCloser, approved func()
 			delete(c.sessions, host)
 		}
 	}()
-	if before != nil {
-		before.end(&GoodbyeError{agentprotocol.Replaced})
-		<-before.finished
+	if s.live() {
+		c.opts.Logf("menagerie: host %s is connected", host)
 	}
-	// The host can have been removed since its key was accepted. Asked now,
-	// when End finds this session, either sees the removal.
+	s.run(welcome)
+	c.opts.Logf("menagerie: the session with host %s ended: %v", host, context.Cause(s.ctx))
+}
+
+// admit makes s its host's session once its approval is certain, and ends it
+// otherwise. The approval can have been taken back since the key was accepted.
+// While it is looked up s is a candidate, which End finds, so either the lookup
+// or End sees that. The session before goes on until s is approved.
+func (c *Controller) admit(s *Session, approved func() (bool, error)) {
+	c.mu.Lock()
+	c.candidates[s] = struct{}{}
+	c.mu.Unlock()
 	if ok, err := approved(); err != nil {
 		s.end(err)
 	} else if !ok {
 		s.end(ErrNotApproved)
 	}
-	welcome, err := agentprotocol.Encode(agentprotocol.Controller, agentprotocol.Welcome{ControllerVersion: c.opts.Version})
-	if err != nil {
-		s.end(err)
+	c.mu.Lock()
+	delete(c.candidates, s)
+	var before *Session
+	if s.live() {
+		before = c.sessions[s.host]
+		c.sessions[s.host] = s
 	}
-	if s.ctx.Err() == nil {
-		c.opts.Logf("menagerie: host %s is connected", host)
+	c.mu.Unlock()
+	if before != nil {
+		before.end(&GoodbyeError{agentprotocol.Replaced})
+		<-before.finished
 	}
-	s.run(welcome)
-	c.opts.Logf("menagerie: the session with host %s ended: %v", host, context.Cause(s.ctx))
 }
 
 // receiveHello reads an agent's first message. It reads the version before the

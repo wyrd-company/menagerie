@@ -89,6 +89,11 @@ MUTANTS = [
      "\tloops.Go(s.read)\n\tloops.Go(s.write)\n\tif !starts {\n\t\treturn\n\t}\n",
      "TestBothSidesCanAskInStarted"),
     ("stop-before-the-start", RUNNING, "\tif s.parent.Err() != nil {", "\tif false {", "TestAStopComesBeforeTheStart"),
+    ("approval-before-the-replacement", CONTROLLER, "\tif ok, err := approved(); err != nil {",
+     "\tif s := c.sessions[s.host]; s != nil {\n\t\ts.end(&GoodbyeError{agentprotocol.Replaced})\n\t}\n"
+     "\tif ok, err := approved(); err != nil {", "TestAFailedLookupLeavesTheHostConnected"),
+    ("end-finds-a-candidate", CONTROLLER, "\t\tif s.host == host {", "\t\tif false {",
+     "TestARemovalDuringTheLookupIsSeen"),
     ("replaces", CONTROLLER, "\t\tbefore.end(&GoodbyeError{agentprotocol.Replaced})\n\t\t<-before.finished\n", "",
      "TestANewSessionReplacesTheOneBefore"),
     ("replaces-in-order", CONTROLLER, "\t\t<-before.finished\n", "", "TestANewSessionReplacesTheOneBefore"),

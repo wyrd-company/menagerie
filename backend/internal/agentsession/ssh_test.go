@@ -193,6 +193,76 @@ func TestAHostRemovedMeanwhileStartsNoSession(t *testing.T) {
 	}
 }
 
+// greeted dials, sends the hello and returns the connection.
+func (r *rig) greeted(t *testing.T, d SSH) *peer {
+	t.Helper()
+	p := dialPeer(t, d.Dial)
+	p.send(helloText)
+	return p
+}
+
+// TestAFailedLookupLeavesTheHostConnected dials a second time as a connected
+// host. Its approval is lost, or cannot be looked up, between the key and the
+// session.
+func TestAFailedLookupLeavesTheHostConnected(t *testing.T) {
+	t.Parallel()
+	for name, refuse := range map[string]func() (bool, error){
+		"an error":  func() (bool, error) { return true, errors.New("the database is locked") },
+		"a refusal": func() (bool, error) { return false, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Each connection is looked up twice.
+			c, address := listen(t, &approvals{answer: func(n int, _ Peer) (bool, error) {
+				if n == 4 {
+					return refuse()
+				}
+				return true, nil
+			}})
+			d := c.agent(t, address, testHost)
+			first := c.greeted(t, d)
+			first.expect(welcomeText)
+			eventually(t, "the session", c.has("started"))
+			before, _ := c.Session(testHost)
+			c.greeted(t, d).expect("")
+			if after, ok := c.Session(testHost); !ok || after != before || !c.has("started")() {
+				t.Errorf("the host is connected: %v, and the handler got %q", ok, c.said)
+			}
+			c.greeted(t, d).expect(welcomeText)
+			first.expect(`{"type":"goodbye","reason":"replaced"}`)
+		})
+	}
+}
+
+// TestARemovalDuringTheLookupIsSeen removes a host after the database was read
+// for its approval and before the answer arrives, with a session running and
+// without one.
+func TestARemovalDuringTheLookupIsSeen(t *testing.T) {
+	t.Parallel()
+	for _, connected := range []bool{false, true} {
+		removed := map[bool]int{false: 2, true: 4}[connected]
+		var c *rig
+		known := &approvals{answer: func(n int, _ Peer) (bool, error) {
+			if n == removed {
+				c.End(testHost, agentprotocol.HostRemoved)
+			}
+			return true, nil
+		}}
+		c, address := listen(t, known)
+		d := c.agent(t, address, testHost)
+		if connected {
+			first := c.greeted(t, d)
+			first.expect(welcomeText)
+			eventually(t, "the session", c.has("started"))
+			defer first.expect(`{"type":"goodbye","reason":"host-removed"}`)
+		}
+		c.greeted(t, d).expect(`{"type":"goodbye","reason":"host-removed"}`)
+		if hosts := c.Hosts(); len(hosts) != 0 {
+			t.Errorf("connected hosts %q", hosts)
+		}
+	}
+}
+
 // signedByAnother offers one key and signs with another.
 type signedByAnother struct {
 	ssh.Signer
