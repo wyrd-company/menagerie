@@ -48,12 +48,23 @@ MUTANTS = [
     ("sender-of-a-request", CODEC, "\t\tif known.from != from {", "\t\tif false && known.from != from {", "TestExamples"),
     ("sender-of-a-reply", CODEC, "\tif known.from == from {", "\tif false && known.from == from {", "TestExamples"),
     ("limit-of-sent", CODEC, "if len(raw) > MaxLine {", "if len(raw) > MaxLine+1 {", "TestALargerMessageIsNotSent"),
-    ("limit-of-received", CODEC, "if len(line)+len(part) > MaxLine {", "if len(line)+len(part) > 2*MaxLine {", "TestReadLine"),
+    ("limit-of-received", CODEC, "if len(line)+len(part) > MaxLine {", "if len(line)+len(part) > MaxLine+1 {",
+     "TestTheLargestMessageIsRead"),
+    ("limit-is-the-designs", CODEC, "const MaxLine = 64 << 20", "const MaxLine = 32 << 20", "TestTheLargestMessageIsSent"),
+    ("limit-stops-an-endless-line", CODEC, "if len(line)+len(part) > MaxLine {", "if whole && len(line)+len(part) > MaxLine {",
+     "TestReadLine"),
+    ("no-value-in-an-error-of-the-schema", CODEC,
+     "\tfor len(invalid.Causes) > 0 {", "\tif invalid != nil {\n\t\treturn err\n\t}\n\tfor len(invalid.Causes) > 0 {",
+     "TestErrorsHoldNoValue"),
     ("member-left-out-of-a-type", MESSAGES, '\tMoveID string `json:"moveId,omitzero"`\n', "", "TestTypesHaveTheSchemasMembers"),
     ("nullable-member", MESSAGES, 'Takeover *string `json:"takeover"`', 'Takeover string `json:"takeover"`',
      "TestTypesHaveTheSchemasMembers"),
-    ("version-before-the-rest", CONTROLLER, "if version != agentprotocol.Version {", "if false {", "TestAnotherVersionIsRefused"),
-    ("version-is-told", CONTROLLER, "\t\tl.leave(goodbye)\n", "\t\t_ = goodbye\n", "TestAnotherVersionIsRefused"),
+    ("version-before-the-rest", CONTROLLER, "\tif version == agentprotocol.Version {", "\tif true {", "TestAnotherVersionIsRefused"),
+    ("version-is-told", CONTROLLER, "version, agentprotocol.Version, &GoodbyeError{agentprotocol.ProtocolDiffers})",
+     "version, agentprotocol.Version, context.Canceled)", "TestAnotherVersionIsRefused"),
+    ("version-of-an-approved-key-only", CONTROLLER, "\tif !ok {\n\t\treturn ErrNotApproved\n\t}\n\tif version != agentprotocol.Version {",
+     "\tif !ok && version == agentprotocol.Version {\n\t\treturn ErrNotApproved\n\t}\n\tif version != agentprotocol.Version {",
+     "TestARetiredKeysVersionIsNotReported"),
     ("first-message-is-a-hello", CODEC, 'if head.Type != "hello" {', 'if head.Type != "hello" && head.Protocol == nil {',
      "TestHelloVersion"),
     ("nothing-before-the-welcome", AGENT,
@@ -62,10 +73,18 @@ MUTANTS = [
     ("no-second-hello", RUNNING,
      'return &agentprotocol.InvalidError{Path: "/type", Problem: "a first message in a running session"}',
      "return nil", "TestAWrongLineEndsTheSession"),
-    ("reply-to-no-request", RUNNING, "if !ok || request.method != reply.Method {", "if !ok {\n\t\treturn nil\n\t}\n\tif false {",
+    ("reply-to-no-request", RUNNING, "if !ok || request.method != reply.Method {", "if !ok {\n\t\treturn nil\n\t}\n\tif request.method != reply.Method {",
      "TestAWrongLineEndsTheSession"),
-    ("silence", LINK, "\t\tl.silent.Store(true)\n\t\tl.shut()\n", "\t\tl.silent.Store(true)\n", "TestASilentSessionEnds"),
+    ("reply-has-its-requests-method", RUNNING, "if !ok || request.method != reply.Method {", "if !ok {", "TestAReplyHasItsRequestsMethod"),
+    ("reply-before-the-end", RUNNING, "\tcase <-s.ctx.Done():\n\t}\n\tselect {\n\tcase r := <-reply:\n\t\treturn r, nil\n\tdefault:\n\t\treturn agentprotocol.Reply{}, s.over()\n\t}\n",
+     "\tcase <-s.ctx.Done():\n\t\treturn agentprotocol.Reply{}, s.over()\n\t}\n", "TestAReplyBeforeTheEndCounts"),
+    ("silence-is-the-designs", LINK, "silenceLimit = 45 * time.Second", "silenceLimit = 60 * time.Second", "TestASilentSessionEnds"),
     ("silence-is-no-byte", LINK, "\tif n > 0 {\n", "\tif n > 0 && p[n-1] == '\\n' {\n", "TestASlowMessageIsNotSilence"),
+    ("silence-before-a-session", SSH, "\ttimer := time.AfterFunc(silenceLimit,", "\ttimer := time.AfterFunc(2*silenceLimit,",
+     "TestASilentConnectionIsClosed"),
+    ("stop-before-a-session", SSH, "\tstop := context.AfterFunc(ctx, func() { _ = conn.Close() })\n", "\tstop := func() bool { return ctx != nil }\n",
+     "TestASilentConnectionIsClosed"),
+    ("silence", LINK, "\t\tl.silent.Store(true)\n\t\tl.shut()\n", "\t\tl.silent.Store(true)\n", "TestASilentSessionEnds"),
     ("pings", RUNNING, "\t\tcase <-pings.C:\n\t\t\tline = ping\n", "\t\tcase <-pings.C:\n\t\t\t_ = ping\n\t\t\tcontinue\n",
      "TestADeadNetworkIsNoticed"),
     ("reader-never-waits", RUNNING,
@@ -75,43 +94,56 @@ MUTANTS = [
     ("wait-doubles", AGENT, "wait = min(2*wait, lastWait)", "wait = min(wait, lastWait)", "TestTheAgentDialsAgain"),
     ("wait-has-an-end", AGENT, "wait = min(2*wait, lastWait)", "wait = 2 * wait", "TestTheAgentDialsAgain"),
     ("wait-starts-again", AGENT, 'wait, said = firstWait, ""\n\t\t}', 'said = ""\n\t\t}', "TestTheAgentDialsAgain"),
-    ("setup-before-the-rest", RUNNING,
-     "\tif starts {\n\t\ts.starting(welcome)\n\t}\n\t// One that ended still writes its goodbye.\n"
-     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n",
-     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n\tif starts {\n\t\ts.starting(welcome)\n\t}\n",
+    ("one-place-decides", RUNNING, "\tif life.Err() != nil {\n", "\tif false {\n", "TestTheEndAtEachStepOfTheController"),
+    ("one-place-decides-for-the-agent", RUNNING, "\tif life.Err() != nil {\n", "\tif false {\n", "TestTheEndAtEachStepOfTheAgent"),
+    ("one-truth-of-the-end", RUNNING, "\ts.ctx, s.cancel = context.WithCancelCause(parent)\n",
+     "\ts.ctx, s.cancel = context.WithCancelCause(context.Background())\n\tcontext.AfterFunc(parent, func() { s.end(stopped) })\n",
+     "TestTheEndAtEachStepOfTheController"),
+    ("one-truth-for-the-agent", RUNNING, "\ts.ctx, s.cancel = context.WithCancelCause(parent)\n",
+     "\ts.ctx, s.cancel = context.WithCancelCause(context.Background())\n\tcontext.AfterFunc(parent, func() { s.end(stopped) })\n",
+     "TestTheEndAtEachStepOfTheAgent"),
+    ("ended-waits-for-answers", RUNNING, "\ts.answers.Wait()\n", "", "TestTheEndAtEachStepOfTheController"),
+    ("ended-follows-starting", RUNNING, "\tif setUp && s.handler.Ended != nil {",
+     "\tif (setUp || s != nil) && s.handler.Ended != nil {", "TestTheEndAtEachStepOfTheController"),
+    ("end-finds-each-connection", CONTROLLER, "\tc.connections[s] = struct{}{}\n", "", "TestTheEndAtEachStepOfTheController"),
+    ("end-ends-only-its-host", CONTROLLER, "\t\tif s.host == host {", "\t\tif host != \"\" {", "TestEachHostHasASession"),
+    ("hosts-are-in-order", CONTROLLER, "\tslices.Sort(out)\n", "\t_ = slices.Sort[[]string]\n", "TestEachHostHasASession"),
+    ("leaves-only-its-own-place", CONTROLLER, "\t\tif c.current[s.host] == s {", "\t\tif true {", "TestANewSessionReplacesTheOneBefore"),
+    ("replaces", CONTROLLER, "\t\tbefore.end(&GoodbyeError{agentprotocol.Replaced})\n\t\t<-before.finished\n", "",
+     "TestTheEndAtEachStepOfTheController"),
+    ("replaces-in-order", CONTROLLER, "\t\t<-before.finished\n", "", "TestTheEndAtEachStepOfTheController"),
+    ("approval-before-the-replacement", CONTROLLER, "\tvar ok bool\n",
+     "\tc.mu.Lock()\n\tif before := c.current[s.host]; before != nil {\n\t\tbefore.end(&GoodbyeError{agentprotocol.Replaced})\n\t}\n"
+     "\tc.mu.Unlock()\n\tvar ok bool\n", "TestAFailedLookupLeavesTheHostConnected"),
+    ("wait-waits", CONTROLLER, "\tc.serving.Wait()\n", "", "TestTheControllerSaysGoodbye"),
+    ("goodbye-arrives", RUNNING, "\ttime.AfterFunc(goodbyeLimit, s.link.close)\n", "\ts.link.close()\n", "TestTheControllerSaysGoodbye"),
+    ("goodbye-has-a-limit", RUNNING, "\ttime.AfterFunc(goodbyeLimit, s.link.close)\n", "", "TestTheControllerSaysGoodbye"),
+    ("setup-before-the-rest", RUNNING, "\t\t\ts.handler.Starting(s)\n", "\t\t\tgo s.handler.Starting(s)\n",
      "TestNothingIsHandledBeforeStartingReturned"),
     ("nothing-carried-before-the-start", RUNNING, "if !s.isOpen() && s.ctx.Err() == nil {", "if false {",
      "TestASessionCarriesNothingBeforeItStarted"),
-    ("answers-beside-started", RUNNING,
-     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n\tif !starts {\n\t\treturn\n\t}\n"
-     "\tif s.handler.Started != nil && s.isOpen() {\n\t\ts.handler.Started(s.ctx, s)\n\t}\n",
-     "\tif starts && s.handler.Started != nil {\n\t\ts.handler.Started(s.ctx, s)\n\t}\n"
-     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n\tif !starts {\n\t\treturn\n\t}\n",
-     "TestBothSidesCanAskInStarted"),
-    ("stop-before-the-start", RUNNING, "\tif s.parent.Err() != nil {", "\tif false {", "TestAStopComesBeforeTheStart"),
-    ("approval-before-the-replacement", CONTROLLER, "\tif ok, err := approved(); err != nil {",
-     "\tif s := c.sessions[s.host]; s != nil {\n\t\ts.end(&GoodbyeError{agentprotocol.Replaced})\n\t}\n"
-     "\tif ok, err := approved(); err != nil {", "TestAFailedLookupLeavesTheHostConnected"),
-    ("end-finds-a-candidate", CONTROLLER, "\t\tif s.host == host {", "\t\tif false {",
-     "TestARemovalDuringTheLookupIsSeen"),
-    ("replaces", CONTROLLER, "\t\tbefore.end(&GoodbyeError{agentprotocol.Replaced})\n\t\t<-before.finished\n", "",
-     "TestANewSessionReplacesTheOneBefore"),
-    ("replaces-in-order", CONTROLLER, "\t\t<-before.finished\n", "", "TestANewSessionReplacesTheOneBefore"),
-    ("goodbye-arrives", RUNNING, "\ttime.AfterFunc(goodbyeLimit, s.link.close)\n", "\ts.link.close()\n",
-     "TestTheControllerSaysGoodbye"),
-    ("goodbye-has-a-limit", RUNNING, "\ttime.AfterFunc(goodbyeLimit, s.link.close)\n", "", "TestTheControllerSaysGoodbye"),
-    ("unknown-outcome", RUNNING, 'return fmt.Errorf("%w: %w", ErrEnded, context.Cause(s.ctx))', "return context.Cause(s.ctx)",
+    ("reports-after-started", RUNNING, "\t\t\ts.handler.Started(s.ctx, s)\n", "\t\t\tgo s.handler.Started(s.ctx, s)\n",
+     "TestReportsArriveInOrder"),
+    ("unknown-outcome", RUNNING, 'return fmt.Errorf("%w: %w", ErrEnded, s.cause())', "return s.cause()",
      "TestTheEndOfASessionLeavesARequestUnknown"),
     ("late-reply-is-known", RUNNING, "\t\t// The request stays in waiting, so that its late reply is known.\n",
      "\t\ts.mu.Lock()\n\t\tdelete(s.waiting, request.ID)\n\t\ts.mu.Unlock()\n", "TestARequestCanBeGivenUp"),
     ("host-key", SSH, "got != d.HostKey {", 'got == "" {', "TestAnotherHostKeyIsRefused"),
     ("not-approved", SSH, "\t\tif !approved {\n\t\t\t_ = channel", "\t\tif false {\n\t\t\t_ = channel",
      "TestAnUnknownAgentStartsNoSession"),
-    ("lookup-failed", SSH, "\tif err != nil {\n\t\treturn peer, nil, err\n\t}\n\tfor channel", "\tfor channel",
-     "TestAFailedLookupStartsNoSession"),
-    ("approved-still", CONTROLLER, "\t} else if !ok {\n", "\t} else if !ok && s == nil {\n", "TestAHostRemovedMeanwhileStartsNoSession"),
+    ("lookup-failed", SSH, "approved, err = c.opts.Approved(c.ctx, peer) }) || err != nil {",
+     "approved, err = c.opts.Approved(c.ctx, peer) }) {", "TestAFailedLookupStartsNoSession"),
+    ("approved-still", CONTROLLER, "\tif !ok {\n\t\treturn ErrNotApproved\n\t}\n", "\t_ = ok\n",
+     "TestAHostRemovedMeanwhileStartsNoSession"),
+    ("key-is-told-once-proved", SSH, "\tconfig := serverConfig(c.opts.HostKey)\n",
+     "\tconfig := serverConfig(c.opts.HostKey)\n\tprove := config.PublicKeyCallback\n"
+     "\tconfig.PublicKeyCallback = func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {\n"
+     "\t\t_, _ = c.opts.Approved(c.ctx, Peer{Name: conn.User(), Fingerprint: ssh.FingerprintSHA256(key)})\n"
+     "\t\treturn prove(conn, key)\n\t}\n", "TestAKeyIsToldOnlyOnceProved"),
+    ("kind-of-a-key", SSH, "if key.Type() != ssh.KeyAlgoED25519 {", "if false {", "TestOnlyAnEd25519KeyGetsIn"),
+    ("subsystem-by-name", SSH, "subsystem.Name == agentprotocol.Subsystem\n", "true\n", "TestTheAgentsPortDoesNothingElse"),
+    ("subsystem-by-type", SSH, 'ok := request.Type == "subsystem" && ', "ok := ", "TestTheAgentsPortDoesNothingElse"),
     ("name-of-a-host", SSH, "if !agentprotocol.ValidName(conn.User()) {", "if false {", "TestOnlyANameOfAHostGetsIn"),
-    ("subsystem", SSH, "subsystem.Name == agentprotocol.Subsystem\n", "true\n", "TestTheAgentsPortDoesNothingElse"),
     ("one-session-a-connection", SSH, "\t\tgo refuseChannels(channels)\n\t\treturn peer",
      "\t\tgo func() {\n\t\t\tfor c := range channels {\n\t\t\t\t_, _, _ = c.Accept()\n\t\t\t}\n\t\t}()\n\t\treturn peer",
      "TestTheAgentsPortDoesNothingElse"),
@@ -171,7 +203,9 @@ def mutate(scratch, mutant):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--only", help="run only the mutants whose name holds this text; the report then stays failed")
     args = parser.parse_args()
+    mutants = [m for m in MUTANTS if not args.only or args.only in m[0]]
     report = {"outcome": "failed", "baseline": [], "mutants": []}
 
     def save():
@@ -179,7 +213,9 @@ def main():
 
     save()
     for package in (PROTOCOL, SESSION):
-        guards = sorted({m[4] for m in MUTANTS if str(Path(m[1]).parent) == package})
+        guards = sorted({m[4] for m in mutants if str(Path(m[1]).parent) == package})
+        if not guards:
+            continue
         code, events, output = test(package, "(" + "|".join(guards) + ")")
         report["baseline"].append({"package": package, "tests": guards, "exitCode": code, "output": output[-4000:]})
         save()
@@ -188,14 +224,17 @@ def main():
             raise SystemExit("The baseline failed: " + output)
     with tempfile.TemporaryDirectory(prefix="menagerie-agent-session-guards-") as scratch:
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for result in pool.map(lambda m: mutate(scratch, m), MUTANTS):
+            for result in pool.map(lambda m: mutate(scratch, m), mutants):
                 report["mutants"].append(result)
                 save()
     unproved = [m for m in report["mutants"] if m["verdict"] != "killed"]
     for m in unproved:
         print(f"{m['name']}, {m['test']}: {m['verdict']}\n{m['output']}")
     if unproved:
-        raise SystemExit(f"{len(unproved)} of {len(MUTANTS)} guards are unproved")
+        raise SystemExit(f"{len(unproved)} of {len(mutants)} guards are unproved")
+    if len(mutants) != len(MUTANTS):
+        print(f"{len(mutants)} of {len(MUTANTS)} mutants ran and were rejected")
+        return
     report["outcome"] = "passed"
     save()
     print(f"AGENT_SESSION_GUARDS_PASSED: {len(MUTANTS)} compiling mutants rejected")
