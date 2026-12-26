@@ -441,3 +441,30 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// TestACreateCancelledAsItMakesItsFolderKeepsItsData ends every job's context
+// right before the folder is made. The workspace has a folder from then on, so it
+// keeps its template and its backup repository.
+func TestACreateCancelledAsItMakesItsFolderKeepsItsData(t *testing.T) {
+	w := newWorld(t)
+	answer := w.tmpl.answerInterview
+	w.tmpl.answerInterview = func(s templates.Selector, session, submission json.RawMessage) (*templates.Reply, error) {
+		w.cancel()
+		return answer(s, session, submission)
+	}
+	job := w.startJob(t, "create", "alpha", "sample")
+	waitWaiting(t, job, 0)
+	_, _ = w.answer(t, job, sessionAsking)
+	if snap := waitEnded(t, job); snap.State != jobs.Failed {
+		t.Fatalf("%+v", snap)
+	}
+	if _, err := os.Lstat(filepath.Join(w.root, "alpha")); err != nil {
+		t.Fatalf("the create made no folder, so it shows nothing: %v", err)
+	}
+	if repository, ok, err := w.data.WorkspaceBackupRepository(t.Context(), "alpha"); err != nil || !ok || repository.ID != "backups" {
+		t.Errorf("the workspace backs up to %+v, %v", repository, err)
+	}
+	if id, err := w.data.WorkspaceTemplate(t.Context(), "alpha"); err != nil || id != "sample" {
+		t.Errorf("the workspace's template is %q, %v", id, err)
+	}
+}
