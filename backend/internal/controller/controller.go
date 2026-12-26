@@ -119,7 +119,8 @@ func (c *Controller) spawn(f func()) bool {
 	return true
 }
 
-// AwaitHost waits until a session of host is open, or ctx ends.
+// AwaitHost waits until a session of host is open, ctx ends or the controller
+// stops, which is ErrOffline.
 func (c *Controller) AwaitHost(ctx context.Context, host string) error {
 	_, err := c.await(ctx, host)
 	return err
@@ -137,6 +138,8 @@ func (c *Controller) await(ctx context.Context, host string) (*agentsession.Sess
 		case <-arrived:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-c.ctx.Done():
+			return nil, ErrOffline
 		}
 	}
 }

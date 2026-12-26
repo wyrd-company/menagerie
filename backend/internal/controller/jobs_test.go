@@ -602,6 +602,46 @@ func TestARequestAboutAJobOfAGoneProcessIsRefused(t *testing.T) {
 	}
 }
 
+// TestAStoppedControllerAnswersWhoWaits stops the controller while a start, an
+// answer and a cancellation wait for the connection.
+func TestAStoppedControllerAnswersWhoWaits(t *testing.T) {
+	for method, ask := range map[string]func(r *rig, id string) error{
+		"start-job": func(r *rig, _ string) error {
+			_, err := r.hosts.Start(r.Context(), r.command("rebuild", "beta"))
+			return err
+		},
+		"answer-job": func(r *rig, id string) error {
+			_, err := r.hosts.Answer(r.Context(), id, json.RawMessage(`{}`), json.RawMessage(`1`))
+			return err
+		},
+		"cancel-job": func(r *rig, id string) error { return r.hosts.Cancel(r.Context(), id) },
+	} {
+		t.Run(method, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				job := r.start("create", "alpha")
+				r.question("alpha")
+				r.lose(agentprotocol.Controller, method)
+				answered := make(chan error, 1)
+				go func() { answered <- ask(r, job.ID()) }()
+				synctest.Wait()
+				if len(answered) != 0 {
+					r.Fatalf("answered %v", <-answered)
+				}
+				r.stopController()
+				synctest.Wait()
+				select {
+				case err := <-answered:
+					if !errors.Is(err, controller.ErrOffline) {
+						r.Errorf("answered %v", err)
+					}
+				default:
+					r.Error("the request still waits")
+				}
+			})
+		})
+	}
+}
+
 func TestNothingIsRecordedForAHostThatIsAway(t *testing.T) {
 	inBubble(t, func(r *rig) {
 		r.network.Cut()
@@ -1010,6 +1050,13 @@ func TestTheCopyTakesTheNextEventAlone(t *testing.T) {
 		}
 		if !slices.Equal(got, []int64{1, 2, 3, 4, 5}) {
 			r.Errorf("the copy has the events %v", got)
+		}
+		end := line(6)
+		end.Event.Type, end.Event.Data = "result", json.RawMessage(`{"state":"succeeded","error":null}`)
+		send(end)
+		send(line(7))
+		if snap := job.Snapshot(); snap.State != jobs.Succeeded || snap.LastEventID != 6 {
+			r.Errorf("an event after the end is taken: %s", text(snap))
 		}
 	})
 }

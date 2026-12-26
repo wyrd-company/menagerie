@@ -73,6 +73,9 @@ MUTANTS = [
     ("only-its-own-workspaces", COPY, "if c.opts.HostOf(workspace) != s.Host() {", "if false {", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
     ("a-command-outlives-its-request", COMMANDS, "\tif !c.spawn(func() { c.command(job, s, start) }) {\n", "\tif _, err := agentsession.Call(ctx, s, start); err != nil {\n\t\treturn nil, err\n\t}\n\tif false {\n", "TestARequestThatEndsLeavesItsCommand"),
     ("one-cancellation-at-a-time", COMMANDS, "\tif busy {\n\t\treturn ErrNotWaiting", "\tif busy && false {\n\t\treturn ErrNotWaiting", "TestOneRequestAtATimeCancelsAJob"),
+    ("a-stop-answers-a-start", COMMANDS, "\t\treturn nil, ctx.Err()\n\tcase <-c.ctx.Done():\n\t\treturn nil, ErrOffline\n", "\t\treturn nil, ctx.Err()\n", "TestAStoppedControllerAnswersWhoWaits"),
+    ("a-stop-answers-who-awaits-the-host", SESSIONS, "\t\tcase <-c.ctx.Done():\n\t\t\treturn nil, ErrOffline\n", "", "TestAStoppedControllerAnswersWhoWaits"),
+    ("nothing-follows-the-end", COPY, "{ return !j.ended && id ==", "{ return id ==", "TestTheCopyTakesTheNextEventAlone"),
     ("offline-before-the-data", COMMANDS, "\tif !ok {\n\t\treturn nil, ErrOffline\n\t}\n\tstart := ", "\tif !ok {\n\t\t_ = c.opts.Data.Update(ctx, func(tx *store.Tx) error { _, err := command.Prepare(tx); return err })\n\t\treturn nil, ErrOffline\n\t}\n\tstart := ", "TestNothingIsRecordedForAHostThatIsAway"),
     # A job's times are its events'.
     ("the-start-is-the-first-events", COPY, "\t\tj.created = event.At\n", "\t\tj.created = time.Now()\n", "TestARestartedControllerGetsTheJobsBack"),

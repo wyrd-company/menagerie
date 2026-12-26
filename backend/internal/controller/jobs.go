@@ -42,8 +42,9 @@ type Command struct {
 
 // Start has the agent of the workspace's host run a job, and returns it when it
 // has started. A refusal of the agent is an *agentprotocol.Error. A host that is
-// away is ErrOffline, and nothing is recorded then. When ctx ends first, the
-// command goes on without its caller.
+// away is ErrOffline, and nothing is recorded then; so is one whose answer the
+// controller did not get before it stopped. When ctx ends first, the command goes
+// on without its caller.
 func (c *Controller) Start(ctx context.Context, command Command) (*Job, error) {
 	host := c.opts.HostOf(command.Workspace)
 	s, ok := c.sessions.Session(host)
@@ -75,6 +76,8 @@ func (c *Controller) Start(ctx context.Context, command Command) (*Job, error) {
 		return nil, job.refusal
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-c.ctx.Done():
+		return nil, ErrOffline
 	}
 }
 
@@ -203,6 +206,8 @@ func (c *Controller) Cancel(ctx context.Context, id string) error {
 	case <-job.done:
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-c.ctx.Done():
+		return ErrOffline
 	}
 	job.mu.Lock()
 	defer job.mu.Unlock()
