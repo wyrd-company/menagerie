@@ -75,6 +75,20 @@ MUTANTS = [
     ("wait-doubles", AGENT, "wait = min(2*wait, lastWait)", "wait = min(wait, lastWait)", "TestTheAgentDialsAgain"),
     ("wait-has-an-end", AGENT, "wait = min(2*wait, lastWait)", "wait = 2 * wait", "TestTheAgentDialsAgain"),
     ("wait-starts-again", AGENT, 'wait, said = firstWait, ""\n\t\t}', 'said = ""\n\t\t}', "TestTheAgentDialsAgain"),
+    ("setup-before-the-rest", RUNNING,
+     "\tif starts {\n\t\ts.starting(welcome)\n\t}\n\t// One that ended still writes its goodbye.\n"
+     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n",
+     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n\tif starts {\n\t\ts.starting(welcome)\n\t}\n",
+     "TestNothingIsHandledBeforeStartingReturned"),
+    ("nothing-carried-before-the-start", RUNNING, "if !s.isOpen() && s.ctx.Err() == nil {", "if false {",
+     "TestASessionCarriesNothingBeforeItStarted"),
+    ("answers-beside-started", RUNNING,
+     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n\tif !starts {\n\t\treturn\n\t}\n"
+     "\tif s.handler.Started != nil && s.isOpen() {\n\t\ts.handler.Started(s.ctx, s)\n\t}\n",
+     "\tif starts && s.handler.Started != nil {\n\t\ts.handler.Started(s.ctx, s)\n\t}\n"
+     "\tloops.Go(s.read)\n\tloops.Go(s.write)\n\tif !starts {\n\t\treturn\n\t}\n",
+     "TestBothSidesCanAskInStarted"),
+    ("stop-before-the-start", RUNNING, "\tif s.parent.Err() != nil {", "\tif false {", "TestAStopComesBeforeTheStart"),
     ("replaces", CONTROLLER, "\t\tbefore.end(&GoodbyeError{agentprotocol.Replaced})\n\t\t<-before.finished\n", "",
      "TestANewSessionReplacesTheOneBefore"),
     ("replaces-in-order", CONTROLLER, "\t\t<-before.finished\n", "", "TestANewSessionReplacesTheOneBefore"),

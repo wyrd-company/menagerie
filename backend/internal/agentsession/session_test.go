@@ -41,6 +41,122 @@ func TestASessionStarts(t *testing.T) {
 	})
 }
 
+// TestNothingIsHandledBeforeStartingReturned sends each side a request in one
+// write with the message that begins the session, and the controller a report
+// too, which is earlier than an agent may. The setup takes a second.
+func TestNothingIsHandledBeforeStartingReturned(t *testing.T) {
+	t.Parallel()
+	slow := func(s *side, also func()) {
+		s.starting = func(*Session) {
+			time.Sleep(time.Second)
+			also()
+			s.note("set up")
+		}
+		s.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+			s.note("answer")
+			return agentprotocol.CancelJobResult{}, nil
+		}
+	}
+	setUpFirst := func(t *testing.T, s *side, want ...string) {
+		t.Helper()
+		got := s.history()
+		if len(got) == 0 || got[0] != "set up" {
+			t.Errorf("%s got %q, and the setup not first", s.name, got)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s got %q, not %q", s.name, got, want)
+		}
+	}
+	each(t, func(t *testing.T, over transport) {
+		line, err := agentprotocol.Encode(agentprotocol.Agent, event(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := newRig(t)
+		slow(&c.side, func() {
+			if _, ok := c.Session(testHost); ok || len(c.Hosts()) != 0 {
+				t.Error("the host is connected before its session is set up")
+			}
+		})
+		p := dialPeer(t, over.dial(t, c.Controller, testHost))
+		p.sendAtOnce(helloText, strings.TrimSpace(string(line)),
+			`{"type":"request","id":"`+jobA+`","method":"record-backup-repository","params":{"jobId":"`+jobA+`","workspace":"sample","url":"u"}}`)
+		p.expect(welcomeText)
+		time.Sleep(time.Second)
+		setUpFirst(t, &c.side, "answer", "event 1", "set up", "started")
+
+		played := make(chan struct{})
+		a := newAgent(t, over.script(t, func(p *peer) {
+			p.read()
+			p.sendAtOnce(welcomeText, `{"type":"request","id":"`+jobA+`","method":"cancel-job","params":{"jobId":"`+jobA+`"}}`)
+			p.expect(`{"type":"reply","id":"` + jobA + `","method":"cancel-job","result":{}}`)
+			close(played)
+			p.read()
+		}), func(a *agentRig) { slow(&a.side, func() {}) })
+		<-played
+		setUpFirst(t, &a.side, "answer", "set up", "started")
+	})
+}
+
+// TestASessionCarriesNothingBeforeItStarted makes a request and sends a report
+// in Starting. Both fail at once and leave the session as it is.
+func TestASessionCarriesNothingBeforeItStarted(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		c.starting = func(s *Session) {
+			if _, err := Call(t.Context(), s, agentprotocol.Policies{}); !errors.Is(err, ErrNotStarted) {
+				t.Errorf("a request: %v", err)
+			}
+		}
+		began := time.Now()
+		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.starting = func(s *Session) {
+				if err := s.Send(t.Context(), event(1)); !errors.Is(err, ErrNotStarted) {
+					t.Errorf("a report: %v", err)
+				}
+			}
+		})
+		c.expect(t, "started")
+		a.expect(t, "started")
+		if got := time.Since(began); got != 0 {
+			t.Errorf("the start took %v", got)
+		}
+	})
+}
+
+// TestBothSidesCanAskInStarted has each side wait in Started for the other's
+// answer.
+func TestBothSidesCanAskInStarted(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		c.started = func(ctx context.Context, s *Session) {
+			if _, err := Call(ctx, s, agentprotocol.CancelJob{JobID: jobA}); err != nil {
+				t.Errorf("the controller's request: %v", err)
+			}
+			c.note("answered")
+		}
+		c.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+			return agentprotocol.RecordBackupRepositoryResult{}, nil
+		}
+		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.started = func(ctx context.Context, s *Session) {
+				if _, err := Call(ctx, s, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"}); err != nil {
+					t.Errorf("the agent's request: %v", err)
+				}
+				a.note("answered")
+			}
+			a.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+				return agentprotocol.CancelJobResult{}, nil
+			}
+		})
+		c.expect(t, "started", "answered")
+		a.expect(t, "started", "answered")
+	})
+}
+
 // examples are the schema's examples of one type of message.
 func examples(t *testing.T, messageType string) []agentprotocol.Message {
 	t.Helper()

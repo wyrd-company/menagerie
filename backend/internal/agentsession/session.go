@@ -11,6 +11,46 @@
 // A Controller has at most one session for each host. Run keeps an agent's
 // session, and dials again when it ends. Each side gives a Handler what
 // arrives, sends reports with Session.Send and makes requests with Call.
+//
+// # What a Handler can rely on
+//
+// For each session, on both sides:
+//
+//   - Starting is called first, and nothing else of the session happens until
+//     it returned: no other call is made, nothing the other side sent is
+//     handled, and Controller.Session and Controller.Hosts do not show the
+//     session. State the other calls use is set up there. It cannot make
+//     requests or send reports, which fail with ErrNotStarted. It has to be
+//     quick, because the other side hears nothing until it returned.
+//   - Started is called next and can make requests and send reports. It is left
+//     out when the session ended meanwhile.
+//   - Answer is called once for each request, at any time after Starting
+//     returned, so also while Started runs, and beside itself and every other
+//     call but Ended. Two sides can therefore wait for each other's replies in
+//     Started.
+//   - Received is called with one report at a time, in the order they were sent,
+//     after Started returned.
+//   - Ended is called last, once for each Starting, when every other call has
+//     returned.
+//
+// The context of a call ends with the session. A call that begins as the
+// session ends gets a context that is already done.
+//
+// Between sessions:
+//
+//   - Two sessions of one host never overlap: Starting of the next is called
+//     after Ended of the one before returned. A call that does not return when
+//     its context ends therefore keeps its host away.
+//   - A connection that is not accepted, whose key is not approved or whose
+//     approval cannot be looked up, calls nothing and leaves the running session
+//     of its host as it is.
+//   - When the context of the Controller or of Run has ended, no session starts.
+//     Controller.Wait and Run return after the last call has.
+//
+// # Requests whose reply is lost
+//
+// The session sends nothing again by itself. ErrEnded says that the outcome of a
+// request is unknown, and its documentation says what its sender may send again.
 package agentsession
 
 import (
@@ -26,9 +66,14 @@ import (
 
 // ErrEnded means that the session is over. A request it interrupted has an
 // unknown outcome: the other side may have done it. Its sender may send it
-// again in the next session, a StartJob only to the same process of the agent,
-// which Session.Hello names.
+// again in the next session, with two exceptions. A StartJob is sent again only
+// to the same process of the agent, which Session.Hello names. A PairingToken is
+// never sent again: the manager's request fails as host-offline.
 var ErrEnded = errors.New("the session ended")
+
+// ErrNotStarted means that Starting has not returned yet, so the session
+// carries nothing.
+var ErrNotStarted = errors.New("the session has not started")
 
 // GoodbyeError is the end of a session the controller ended with a goodbye.
 type GoodbyeError struct{ Reason agentprotocol.Reason }
@@ -37,23 +82,21 @@ func (e *GoodbyeError) Error() string {
 	return "the controller ended the session: " + string(e.Reason)
 }
 
-// Handler is what a side does with a session. The context of a call ends with
-// the session, and a call must return soon after: the next session of the same
-// host starts when every call of this one has returned.
+// Handler is what a side does with a session. The package documentation says in
+// which order its functions are called. Each but Answer can be nil, which does
+// nothing.
 type Handler struct {
-	// Started is called first. Nil does nothing.
+	// Starting sets up what the other functions need for this session.
+	Starting func(s *Session)
+	// Started begins this side's part: what it asks for and reports first.
 	Started func(ctx context.Context, s *Session)
-	// Received is called with each report, in the order they were sent, one at
-	// a time, after Started returned. It can make requests. Reports that wait
-	// for it are lost when the session ends. Nil ignores them. Only an agent
-	// sends reports.
+	// Received takes a report. Reports that wait for it are lost when the
+	// session ends. Only an agent sends reports.
 	Received func(ctx context.Context, s *Session, report agentprotocol.Report)
-	// Answer is called with each request, at any time after the session
-	// began, and concurrently. An *agentprotocol.Error is answered as it is,
+	// Answer answers a request. An *agentprotocol.Error is answered as it is,
 	// and any other error as an internal-error with its text.
 	Answer func(ctx context.Context, s *Session, params agentprotocol.Params) (agentprotocol.Result, error)
-	// Ended is called last, once for each session that started, with what ended
-	// it. Nil does nothing.
+	// Ended takes down what Starting set up. cause is what ended the session.
 	Ended func(s *Session, cause error)
 }
 
@@ -66,6 +109,10 @@ type Session struct {
 	handler Handler
 	logf    func(format string, args ...any)
 
+	// parent is the context the side runs in, and stopped what ends the
+	// session when it does.
+	parent  context.Context
+	stopped error
 	// ctx ends with the session. Its cause is what ended it.
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -79,7 +126,9 @@ type Session struct {
 	// finished is closed when every call of the handler has returned.
 	finished chan struct{}
 
-	mu    sync.Mutex
+	mu sync.Mutex
+	// open says that the session carries requests and reports: from Starting's
+	// return to the end.
 	open  bool
 	ended bool
 	// waiting are the requests this side made that have no reply, by ID.
@@ -96,9 +145,11 @@ type pending struct {
 	reply  chan agentprotocol.Reply
 }
 
-func newSession(side agentprotocol.Side, host string, hello agentprotocol.Hello, l *link, handler Handler, logf func(string, ...any)) *Session {
+// newSession returns a session that run runs. It ends with stopped when parent
+// ends.
+func newSession(parent context.Context, stopped error, side agentprotocol.Side, host string, hello agentprotocol.Hello, l *link, handler Handler, logf func(string, ...any)) *Session {
 	s := &Session{
-		side: side, host: host, hello: hello, link: l, handler: handler, logf: logf,
+		parent: parent, stopped: stopped, side: side, host: host, hello: hello, link: l, handler: handler, logf: logf,
 		lines: make(chan []byte), pong: make(chan struct{}, 1), arrived: make(chan struct{}, 1),
 		finished: make(chan struct{}), waiting: map[string]pending{},
 	}
@@ -115,7 +166,8 @@ func (s *Session) Hello() agentprotocol.Hello { return s.hello }
 // Send hands a report to the connection, after those sent before. It waits
 // while the other side is slow. A report that is no valid message, or larger
 // than one can be (agentprotocol.ErrTooLarge), is an error and leaves the
-// session as it is. A nil error does not say that the report arrived.
+// session as it is. A nil error does not say that the report arrived. Its other
+// errors are those of Call.
 func (s *Session) Send(ctx context.Context, report agentprotocol.Report) error {
 	line, err := agentprotocol.Encode(s.side, report)
 	if err != nil {
@@ -127,8 +179,9 @@ func (s *Session) Send(ctx context.Context, report agentprotocol.Report) error {
 // Call makes a request and waits for its reply. A refusal is an
 // *agentprotocol.Error. A request that is no valid message, or larger than one
 // can be (agentprotocol.ErrTooLarge), is an error and leaves the session as it
-// is. When the session ends first the error is ErrEnded, and when ctx does,
-// its own; the outcome is then unknown.
+// is, and so is one before Starting returned (ErrNotStarted). When the session
+// ends first the error is ErrEnded, and when ctx does, its own. The outcome is
+// then unknown, and ErrEnded says which requests may be sent again.
 func Call[R agentprotocol.Result](ctx context.Context, s *Session, params agentprotocol.ParamsFor[R]) (R, error) {
 	var none R
 	reply, err := s.call(ctx, params)
@@ -175,6 +228,9 @@ func (s *Session) call(ctx context.Context, params agentprotocol.Params) (agentp
 
 // put gives the writer a line.
 func (s *Session) put(ctx context.Context, line []byte) error {
+	if !s.isOpen() && s.ctx.Err() == nil {
+		return ErrNotStarted
+	}
 	select {
 	case s.lines <- line:
 		return nil
@@ -222,29 +278,34 @@ func (s *Session) isOpen() bool {
 	return s.open
 }
 
-// run writes the welcome, when there is one, and runs the session to its end:
-// until its connection closed and every call of the handler returned.
+// live reports whether the session goes on. It ends one whose parent context
+// has: AfterFunc does that too, but only a moment later.
+func (s *Session) live() bool {
+	if s.parent.Err() != nil {
+		s.end(s.stopped)
+	}
+	return s.ctx.Err() == nil
+}
+
+// run runs the session to its end: until its connection closed and every call
+// of the handler returned. The controller's side gives the welcome, which is
+// written once Starting returned.
 func (s *Session) run(welcome []byte) {
+	defer context.AfterFunc(s.parent, func() { s.end(s.stopped) })()
 	var loops sync.WaitGroup
 	defer loops.Wait()
 	defer close(s.finished)
-	if welcome != nil && s.ctx.Err() == nil {
-		if err := s.link.write(welcome); err != nil {
-			s.end(err)
-		}
+	starts := s.live()
+	if starts {
+		s.starting(welcome)
 	}
-	// Before anything is read: a session that starts calls Started, and one
-	// that does not calls nothing.
-	s.mu.Lock()
-	s.open = !s.ended
-	starts := s.open
-	s.mu.Unlock()
+	// One that ended still writes its goodbye.
 	loops.Go(s.read)
 	loops.Go(s.write)
 	if !starts {
 		return
 	}
-	if s.handler.Started != nil {
+	if s.handler.Started != nil && s.isOpen() {
 		s.handler.Started(s.ctx, s)
 	}
 	for report := s.next(); report != nil; report = s.next() {
@@ -256,6 +317,22 @@ func (s *Session) run(welcome []byte) {
 	if s.handler.Ended != nil {
 		s.handler.Ended(s, context.Cause(s.ctx))
 	}
+}
+
+// starting has the handler set up, before anything is read, and opens the
+// session.
+func (s *Session) starting(welcome []byte) {
+	if s.handler.Starting != nil {
+		s.handler.Starting(s)
+	}
+	if welcome != nil && s.ctx.Err() == nil {
+		if err := s.link.write(welcome); err != nil {
+			s.end(err)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open = !s.ended
 }
 
 // next waits for a report. It returns nil when the session ended.

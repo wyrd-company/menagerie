@@ -139,8 +139,7 @@ func (c *Controller) serve(host string, conn io.ReadWriteCloser, approved func()
 		c.opts.Logf("menagerie: no session with host %s: %v", host, err)
 		return
 	}
-	s := newSession(agentprotocol.Controller, host, hello, l, c.opts.Handler, c.opts.Logf)
-	defer context.AfterFunc(c.ctx, func() { s.end(&GoodbyeError{agentprotocol.ShuttingDown}) })()
+	s := newSession(c.ctx, &GoodbyeError{agentprotocol.ShuttingDown}, agentprotocol.Controller, host, hello, l, c.opts.Handler, c.opts.Logf)
 	c.mu.Lock()
 	before := c.sessions[host]
 	c.sessions[host] = s

@@ -283,11 +283,16 @@ func (p *peer) expect(want string) {
 	}
 }
 
+// sendAtOnce sends lines in one write, so that they arrive together.
+func (p *peer) sendAtOnce(lines ...string) { p.send(strings.Join(lines, "\n")) }
+
 func (p *peer) close() { _ = p.conn.Close() }
 
 // side records what a side's handler gets.
 type side struct {
 	name string
+	// starting, when not nil, is the handler's Starting.
+	starting func(s *Session)
 	// started, when not nil, is the handler's Started after it is recorded.
 	started  func(ctx context.Context, s *Session)
 	received func(ctx context.Context, s *Session, report agentprotocol.Report)
@@ -314,6 +319,11 @@ func (r *side) log(format string, args ...any) {
 
 func (r *side) handler() Handler {
 	return Handler{
+		Starting: func(s *Session) {
+			if r.starting != nil {
+				r.starting(s)
+			}
+		},
 		Started: func(ctx context.Context, s *Session) {
 			r.mu.Lock()
 			r.sessions = append(r.sessions, s)

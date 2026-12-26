@@ -355,6 +355,72 @@ func TestTheAgentStops(t *testing.T) {
 	})
 }
 
+// TestAStopComesBeforeTheStart stops each side at the last moment before a
+// session starts: the controller as the session it replaces ends, and the agent
+// as the welcome arrives. Nothing starts, however the goroutines run.
+func TestAStopComesBeforeTheStart(t *testing.T) {
+	t.Parallel()
+	for _, over := range transports {
+		t.Run(over.name, func(t *testing.T) {
+			t.Parallel()
+			for range 20 {
+				synctest.Test(t, func(t *testing.T) {
+					c := newRig(t)
+					dial := over.dial(t, c.Controller, testHost)
+					first := dialPeer(t, dial)
+					first.send(helloText)
+					first.expect(welcomeText)
+					c.received = func(ctx context.Context, _ *Session, _ agentprotocol.Report) {
+						<-ctx.Done()
+						c.stop()
+					}
+					line, err := agentprotocol.Encode(agentprotocol.Agent, event(1))
+					if err != nil {
+						t.Fatal(err)
+					}
+					first.send(strings.TrimSpace(string(line)))
+					synctest.Wait()
+					second := dialPeer(t, dial)
+					second.send(helloText)
+					first.expect(`{"type":"goodbye","reason":"replaced"}`)
+					first.close()
+					second.expect(`{"type":"goodbye","reason":"shutting-down"}`)
+					second.close()
+					c.Wait()
+					c.expect(t, "started", "event 1", "ended")
+				})
+				synctest.Test(t, func(t *testing.T) {
+					ctx, stop := context.WithCancel(context.Background())
+					a := &side{name: "the agent"}
+					dial := over.script(t, func(p *peer) {
+						defer p.close()
+						p.read()
+						p.send(welcomeText)
+						p.read()
+					})
+					Run(ctx, AgentOptions{Hello: testHello, Handler: a.handler(), Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+						conn, err := dial(ctx)
+						return stopsAfterRead{conn, stop}, err
+					}})
+					a.expect(t)
+				})
+			}
+		})
+	}
+}
+
+// stopsAfterRead calls stop once something was read.
+type stopsAfterRead struct {
+	io.ReadWriteCloser
+	stop func()
+}
+
+func (s stopsAfterRead) Read(p []byte) (int, error) {
+	n, err := s.ReadWriteCloser.Read(p)
+	s.stop()
+	return n, err
+}
+
 // TestNoSessionStartsAfterTheEnd dials a controller that stopped.
 func TestNoSessionStartsAfterTheEnd(t *testing.T) {
 	t.Parallel()

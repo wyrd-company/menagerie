@@ -79,8 +79,7 @@ func connect(ctx context.Context, opts AgentOptions) (welcomed bool, err error) 
 		return false, err
 	}
 	opts.Logf("menagerie: connected to the controller, Menagerie %s", welcome.ControllerVersion)
-	s := newSession(agentprotocol.Agent, "", hello, l, opts.Handler, opts.Logf)
-	defer context.AfterFunc(ctx, func() { s.end(ctx.Err()) })()
+	s := newSession(ctx, context.Canceled, agentprotocol.Agent, "", hello, l, opts.Handler, opts.Logf)
 	s.run(nil)
 	return true, context.Cause(s.ctx)
 }
