@@ -388,8 +388,12 @@ def test(package, name, overlay=None):
     return result.returncode, events, output
 
 
+def package_of(mutant):
+    return mutant[5] if len(mutant) > 5 else str(Path(mutant[1]).parent)
+
+
 def mutate(scratch, mutant):
-    name, file, before, after, guard = mutant
+    name, file, before, after, guard = mutant[:5]
     source = (ROOT / file).read_text()
     if source.count(before) != 1:
         raise SystemExit(f"The text mutant {name} replaces occurs {source.count(before)} times in {file}")
@@ -397,7 +401,7 @@ def mutate(scratch, mutant):
     changed.write_text(source.replace(before, after))
     overlay = Path(scratch) / (name + ".json")
     overlay.write_text(json.dumps({"Replace": {str(ROOT / file): str(changed)}}))
-    code, events, output = test(str(Path(file).parent), guard, overlay)
+    code, events, output = test(package_of(mutant), guard, overlay)
     assertion = READER.go_assertion(guard, events)
     if code == 0:
         verdict = "survived"
@@ -411,29 +415,28 @@ def mutate(scratch, mutant):
             "exitCode": code, "output": output[-4000:]}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(every=MUTANTS, name="AGENT_SESSION", about=__doc__):
+    """Runs the mutants, whose tests are those of the package of the file they change unless a sixth member names another."""
+    parser = argparse.ArgumentParser(description=about)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--only", help="run only the mutants whose name holds this text; the report then stays failed")
     args = parser.parse_args()
-    mutants = [m for m in MUTANTS if not args.only or args.only in m[0]]
+    mutants = [m for m in every if not args.only or args.only in m[0]]
     report = {"outcome": "failed", "baseline": [], "mutants": []}
 
     def save():
         args.report.write_text(json.dumps(report, indent=2) + "\n")
 
     save()
-    for package in (PROTOCOL, SESSION):
-        guards = sorted({m[4] for m in mutants if str(Path(m[1]).parent) == package})
-        if not guards:
-            continue
+    for package in sorted({package_of(m) for m in mutants}):
+        guards = sorted({m[4] for m in mutants if package_of(m) == package})
         code, events, output = test(package, "(" + "|".join(guards) + ")")
         report["baseline"].append({"package": package, "tests": guards, "exitCode": code, "output": output[-4000:]})
         save()
         passed = {e.get("Test") for e in events if e.get("Action") == "pass"}
         if code != 0 or not passed.issuperset(guards):
             raise SystemExit("The baseline failed: " + output)
-    with tempfile.TemporaryDirectory(prefix="menagerie-agent-session-guards-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="menagerie-agent-guards-") as scratch:
         with ThreadPoolExecutor(max_workers=4) as pool:
             for result in pool.map(lambda m: mutate(scratch, m), mutants):
                 report["mutants"].append(result)
@@ -443,12 +446,12 @@ def main():
         print(f"{m['name']}, {m['test']}: {m['verdict']}\n{m['output']}")
     if unproved:
         raise SystemExit(f"{len(unproved)} of {len(mutants)} guards are unproved")
-    if len(mutants) != len(MUTANTS):
-        print(f"{len(mutants)} of {len(MUTANTS)} mutants ran and were rejected")
+    if len(mutants) != len(every):
+        print(f"{len(mutants)} of {len(every)} mutants ran and were rejected")
         return
     report["outcome"] = "passed"
     save()
-    print(f"AGENT_SESSION_GUARDS_PASSED: {len(MUTANTS)} compiling mutants rejected")
+    print(f"{name}_GUARDS_PASSED: {len(every)} compiling mutants rejected")
 
 
 if __name__ == "__main__":
