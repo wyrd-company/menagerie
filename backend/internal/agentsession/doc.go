@@ -24,8 +24,11 @@
 //   - A goodbye, on the agent's side. A stop, a removal and a replacement on the
 //     controller's side reach the agent as one.
 //   - A lost connection: it closed, broke the protocol or was silent for 45
-//     seconds. A side notices this, and a goodbye, while it waits for the hello or
-//     its answer, and from the moment the session is open.
+//     seconds. A side notices this, and a goodbye, while it waits for the other
+//     side: for the channel at key, for the hello or its answer, and from the
+//     moment the session is open.
+//   - A step that failed: Dial or Approved returned an error, the key is not
+//     approved, or the welcome cannot be written.
 //
 // # The steps of a session
 //
@@ -37,7 +40,9 @@
 //	Step         Side        What it does                 When the end comes during it
 //	dial         agent       Dial                         Dial returns. The connection closes.
 //	key          controller  Approved, after SSH proved   Approved returns. The connection closes.
-//	                         the key. A pipe has none.
+//	                         the key, then waits for the
+//	                         agent's channel. A pipe has
+//	                         none.
 //	hello        agent       Hello, then waits for the    Hello returns. The connection closes.
 //	                         controller's answer
 //	hello        controller  waits for the agent's hello  The connection closes. An agent whose

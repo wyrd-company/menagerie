@@ -341,26 +341,6 @@ func TestAGoodbyeReachesAnAgentThatWrites(t *testing.T) {
 	})
 }
 
-// TestTheAgentStops ends an agent. The controller sees the end at once.
-func TestTheAgentStops(t *testing.T) {
-	t.Parallel()
-	each(t, func(t *testing.T, over transport) {
-		c := newRig(t)
-		a := newAgent(t, over.dial(t, c.Controller, testHost), nil)
-		a.expect(t, "started")
-		a.stop()
-		a.expect(t, "started", "ended")
-		c.expect(t, "started", "ended")
-		if len(c.Hosts()) != 0 {
-			t.Errorf("connected hosts %q", c.Hosts())
-		}
-		time.Sleep(time.Hour)
-		if got := a.dialed(); len(got) != 1 {
-			t.Errorf("a stopped agent dialed at %v", got)
-		}
-	})
-}
-
 // TestNoSessionStartsAfterTheEnd dials a controller that stopped.
 func TestNoSessionStartsAfterTheEnd(t *testing.T) {
 	t.Parallel()

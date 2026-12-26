@@ -136,6 +136,9 @@ func (s *Session) Hello() agentprotocol.Hello { return s.hello }
 // session as it is. A nil error does not say that the report arrived. Its other
 // errors are those of Call.
 func (s *Session) Send(ctx context.Context, report agentprotocol.Report) error {
+	if err := s.carries(); err != nil {
+		return err
+	}
 	line, err := agentprotocol.Encode(s.side, report)
 	if err != nil {
 		return err
@@ -162,6 +165,9 @@ func Call[R agentprotocol.Result](ctx context.Context, s *Session, params agentp
 }
 
 func (s *Session) call(ctx context.Context, params agentprotocol.Params) (agentprotocol.Reply, error) {
+	if err := s.carries(); err != nil {
+		return agentprotocol.Reply{}, err
+	}
 	request := agentprotocol.Request{ID: agentprotocol.NewID(), Params: params}
 	line, err := agentprotocol.Encode(s.side, request)
 	if err != nil {
@@ -193,11 +199,20 @@ func (s *Session) call(ctx context.Context, params agentprotocol.Params) (agentp
 	}
 }
 
-// put gives the writer a line.
-func (s *Session) put(ctx context.Context, line []byte) error {
-	if !s.isOpen() && s.ctx.Err() == nil {
+// carries says why the session carries nothing, and nil when it does.
+func (s *Session) carries() error {
+	switch {
+	case s.isOpen():
+		return nil
+	case s.ctx.Err() != nil:
+		return s.over()
+	default:
 		return ErrNotStarted
 	}
+}
+
+// put gives the writer a line.
+func (s *Session) put(ctx context.Context, line []byte) error {
 	select {
 	case s.lines <- line:
 		return nil

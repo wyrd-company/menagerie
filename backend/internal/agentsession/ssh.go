@@ -52,8 +52,10 @@ type SSH struct {
 	// Key is the agent's own.
 	Key ssh.Signer
 
-	// dial replaces the network in tests.
-	dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// dial replaces the network in tests, and connected is called before the
+	// channel is opened.
+	dial      func(ctx context.Context, network, address string) (net.Conn, error)
+	connected func()
 }
 
 // Dial is a Dial. It fails with ErrHostKey or ErrNotApproved when that is why.
@@ -92,6 +94,9 @@ func (d SSH) open(ctx context.Context, tcp net.Conn) (io.ReadWriteCloser, error)
 	}
 	go ssh.DiscardRequests(requests)
 	go refuseChannels(channels)
+	if d.connected != nil {
+		d.connected()
+	}
 	channel, requests, err := conn.OpenChannel(sessionChannel, nil)
 	var refused *ssh.OpenChannelError
 	if errors.As(err, &refused) && refused.Reason == ssh.Prohibited {
@@ -210,7 +215,10 @@ func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig, serve func(*
 	}
 	l := c.arrive(peer.Name)
 	defer c.leave(l)
-	lines, err := c.admitKey(l, tcp, peer, channels)
+	stop = closeUnless(l.ctx, tcp)
+	var lines ssh.Channel
+	err = l.take(stepKey, func() (err error) { lines, err = c.admitKey(l, peer, channels); return err })
+	stop()
 	if err != nil {
 		return err
 	}
@@ -220,23 +228,17 @@ func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig, serve func(*
 
 // admitKey asks whether an agent's key is approved, and waits for the channel of
 // its session. An agent whose key is not approved gets none.
-func (c *Controller) admitKey(l *life, tcp net.Conn, peer Peer, channels <-chan ssh.NewChannel) (ssh.Channel, error) {
-	defer closeUnless(l.ctx, tcp)()
-	err := l.take(stepKey, func() error {
-		ok, err := c.opts.Approved(l.ctx, peer)
-		if err == nil && !ok {
-			err = fmt.Errorf("%w: host %s with the key %s", ErrNotApproved, peer.Name, peer.Fingerprint)
-		}
-		return err
-	})
-	if errors.Is(err, ErrNotApproved) {
-		// The agent learns it as the answer to its channel.
-		if channel, ok := <-channels; ok {
-			_ = channel.Reject(ssh.Prohibited, "a manager has to approve this host's key")
-		}
-	}
+func (c *Controller) admitKey(l *life, peer Peer, channels <-chan ssh.NewChannel) (ssh.Channel, error) {
+	ok, err := c.opts.Approved(l.ctx, peer)
 	if err != nil {
 		return nil, err
+	}
+	if !ok {
+		// The agent learns it as the answer to its channel.
+		if channel, waits := <-channels; waits {
+			_ = channel.Reject(ssh.Prohibited, "a manager has to approve this host's key")
+		}
+		return nil, fmt.Errorf("%w: host %s with the key %s", ErrNotApproved, peer.Name, peer.Fingerprint)
 	}
 	for channel := range channels {
 		if channel.ChannelType() != sessionChannel {

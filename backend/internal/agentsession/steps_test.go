@@ -6,35 +6,45 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 )
 
 // These tests make their cases from the table in the package documentation:
 // each end of a session, just before and during each step of each side, over
-// both transports. What holds is the same in every case, so a case is not
-// written out, and a step without a row, or that no case reaches, fails.
+// both transports. The code tells them only when a step comes, so that the end
+// can be brought there. Whether a case passes is judged by what a caller and the
+// other side of the connection observe, and never by what the code decided.
 
 const (
 	otherHello   = `{"type":"hello","protocol":2}`
-	reportText   = `{"type":"job-event","jobId":"` + jobA + `","event":{"id":1,"type":"log","data":{}}}`
-	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`
-	cancelText   = `{"type":"request","id":"` + jobA + `","method":"cancel-job","params":{"jobId":"` + jobA + `"}}`
+	brokenLine   = `{"type":"greeting"}`
 	shuttingDown = `{"type":"goodbye","reason":"shutting-down"}`
 	removed      = `{"type":"goodbye","reason":"host-removed"}`
 	replaced     = `{"type":"goodbye","reason":"replaced"}`
 	differs      = `{"type":"goodbye","reason":"protocol-differs"}`
+	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`
+	cancelText   = `{"type":"request","id":"` + jobA + `","method":"cancel-job","params":{"jobId":"` + jobA + `"}}`
 )
+
+// again is the same request under another ID.
+func again(request string) string { return strings.Replace(request, jobA, idB, 1) }
+
+func reportText(id int) string {
+	return fmt.Sprintf(`{"type":"job-event","jobId":"%s","event":{"id":%d,"type":"log","data":{}}}`, jobA, id)
+}
 
 // table reads the steps of each side from the package documentation, in order.
 func table(t *testing.T) map[string][]step {
@@ -90,19 +100,36 @@ func TestEachStepHasARow(t *testing.T) {
 	}
 }
 
-// The moments an end comes at.
+// The ends a case brings.
+const (
+	aStop        = "a stop"
+	aRemoval     = "a removal"
+	aReplacement = "a replacement"
+	aGoodbye     = "a goodbye"
+	aLoss        = "a lost connection"
+	aBrokenLine  = "a broken line"
+	aFailure     = "a failure"
+	aRefusal     = "a refusal"
+)
+
+// The moments it comes at.
 const (
 	before = "before"
 	during = "during"
-	// waiting is during a step that waits for somebody else, once it does.
+	// waiting is during a step that waits for the other side or for another
+	// session, once it does.
 	waiting = "waiting during"
 )
+
+// seen is one line of a scene's log: what was observed of a connection.
+type seen struct{ name, what string }
 
 // scene is one case: an end that comes to the connection "ours", at a moment of
 // a step.
 type scene struct {
 	t      *testing.T
 	side   string
+	over   transport
 	rows   []step
 	at     step
 	end    string
@@ -110,303 +137,623 @@ type scene struct {
 	// other has ours speak another version of the protocol.
 	other bool
 
-	// bring makes the end come. It returns when the side can know of it.
+	// bring makes the end come.
 	bring func()
-	// shown is the host's session, on the controller's side.
-	shown func() (*Session, bool)
-	// ask is a request that the side makes.
-	ask agentprotocol.Params
+	// session and hosts are the Controller's.
+	session func() (*Session, bool)
+	hosts   func() []string
+	// ask is a request that the side makes, and answer what it is answered.
+	ask    agentprotocol.Params
+	answer string
 
-	mu sync.Mutex
-	// dialing names the next connection whose life shows up.
-	dialing  string
-	names    map[*life]string
-	last     map[*life]step
-	sessions map[*life]*Session
-	peers    map[string]*peer
-	read     map[string][]string
+	mu      sync.Mutex
+	dialing string
+	lives   map[*life]string
+	brought bool
+	// allowed is the call that the end comes during.
+	allowed  string
+	log      []seen
+	stopped  bool
+	gone     map[string]bool
+	sessions map[string]*Session
+	parties  map[string]*party
 	causes   map[string]error
-	trace    []moment
-	problems chan string
-	// brought says that the end was made to come, and came that it ended ours.
-	brought, came bool
+	quiet    bool
+
+	problemsMu sync.Mutex
+	problems   []string
 }
 
-// moment is one line of a scene's trace.
-type moment struct {
-	name string
-	at   step
-	what string
+func (c *scene) fail(format string, args ...any) {
+	c.problemsMu.Lock()
+	defer c.problemsMu.Unlock()
+	c.problems = append(c.problems, fmt.Sprintf(format, args...))
 }
 
-func newScene(t *testing.T, side string, rows []step, at step, end, when string, other bool) *scene {
-	return &scene{
-		t: t, side: side, rows: rows, at: at, end: end, moment: when, other: other,
-		names: map[*life]string{}, last: map[*life]step{}, sessions: map[*life]*Session{}, peers: map[string]*peer{},
-		read: map[string][]string{}, causes: map[string]error{}, problems: make(chan string, 1000),
+// report fails the case with everything that was wrong, after its log.
+func (c *scene) report() {
+	if len(c.problems) == 0 {
+		return
+	}
+	c.t.Logf("the log: %v", c.log)
+	for _, problem := range slices.Compact(c.problems) {
+		c.t.Error(problem)
 	}
 }
 
-func (c *scene) name(l *life) string {
+// locked runs do with what the goroutines of a case share.
+func (c *scene) locked(do func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.names[l] == "" {
-		c.names[l] = c.dialing
+	do()
+}
+
+func (c *scene) saw(name, what string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.log = append(c.log, seen{name, what})
+}
+
+func (c *scene) count(name, what string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, s := range c.log {
+		if s == (seen{name, what}) {
+			n++
+		}
 	}
-	return c.names[l]
+	return n
 }
 
-func (c *scene) note(l *life, at step, what string) {
-	name := c.name(l)
+func (c *scene) has(name, what string) bool { return c.count(name, what) > 0 }
+
+func (c *scene) isGone(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.last[l] = at
-	c.trace = append(c.trace, moment{name, at, what})
+	return c.stopped || c.gone[name]
 }
 
-func (c *scene) has(name string, at step, what string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Contains(c.trace, moment{name, at, what})
+func (c *scene) index(at step) int { return slices.Index(c.rows, at) }
+
+// row names the call that belongs to a step.
+func (c *scene) callAt(at step) string {
+	switch at {
+	case stepDial:
+		return "Dial"
+	case stepKey, stepApproval:
+		return "Approved"
+	case stepVersion:
+		return "ProtocolDiffers"
+	case stepHello:
+		return "Hello"
+	}
+	return string(at)
 }
 
-// peer is the other end of ours.
-func (c *scene) peer() *peer {
-	time.Sleep(time.Millisecond) // It has the connection by then.
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.peers["ours"]
-}
-
-func (c *scene) ended() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.came
-}
-
-// watch is told of every decision.
+// watch is told when a step comes. It judges nothing of it.
 func (c *scene) watch(l *life, at step, begins bool) {
-	name := c.name(l)
+	c.mu.Lock()
+	if c.lives[l] == "" {
+		c.lives[l] = c.dialing
+		if c.side == "agent" {
+			c.dialing = "another" // It dials by itself.
+		}
+	}
+	name := c.lives[l]
+	c.mu.Unlock()
 	if !slices.Contains(c.rows, at) {
 		c.fail("the step %s of the %s has no row in the table", at, c.side)
 	}
-	if name == "ours" {
-		c.over(l)
-	}
-	if begins {
-		if name == "ours" && at != stepEnded && c.ended() {
-			c.fail("%s began after the end", at)
-		}
-		c.note(l, at, "begins")
-	}
 	if name == "ours" && at == c.at && (c.moment == before && !begins || c.moment == during && begins) {
-		c.comes(l)
+		c.comes()
 		if begins {
-			// The step goes on.
 			time.Sleep(time.Second)
 		}
 	}
 }
 
 // comes makes the end come, once.
-func (c *scene) comes(l *life) {
+func (c *scene) comes() {
 	c.mu.Lock()
 	again := c.brought
 	c.brought = true
+	if c.moment == during {
+		c.allowed = c.callAt(c.at)
+	}
 	c.mu.Unlock()
 	if again {
 		return
 	}
 	c.bring()
 	c.mu.Lock()
-	c.came = c.ends()
-	c.mu.Unlock()
-	if l != nil {
-		c.over(l)
+	switch {
+	case c.end == aStop:
+		c.stopped = true
+	case c.end == aRemoval:
+		c.gone["before"], c.gone["ours"] = true, true
+	case c.atOnce():
+		c.gone["ours"] = true
 	}
+	c.mu.Unlock()
+	c.probe()
 }
 
-// ends says whether the end has ended ours when bring returned. The table says
-// so of each.
-func (c *scene) ends() bool {
-	at := slices.Index(c.rows, c.at)
+// atOnce says, of the ends that not every step notices, whether this one does.
+func (c *scene) atOnce() bool {
+	at := c.index(c.at)
 	switch c.end {
-	case "a stop", "a removal":
-		return true
-	case "a replacement":
+	case aReplacement:
 		// Only a session that has its host's place is replaced.
-		place := slices.Index(c.rows, stepReplacement)
-		return at > place || at == place && c.moment == waiting
-	default:
-		// The side reads it while it waits for the hello or its answer, and from
-		// the moment the session is open.
-		return at > slices.Index(c.rows, stepOpen) || c.at == stepHello && c.moment == waiting
+		return at > c.index(stepReplacement) || c.at == stepReplacement && c.moment == waiting
+	case aGoodbye, aLoss, aBrokenLine:
+		// A dial that loses its server fails, and only that ends it.
+		return at > c.index(stepOpen) || c.moment == waiting && c.at != stepReplacement && c.at != stepDial
 	}
+	return false
 }
 
-// over checks that nothing of ours is left to its callers once the end came.
-func (c *scene) over(l *life) {
-	if !c.ended() {
-		return
+// limit is the last step ours can take. What belongs to a later one must not be
+// observed.
+func (c *scene) limit() int {
+	if c.other {
+		return min(c.lastStep(), c.index(stepVersion))
 	}
-	if c.shown != nil {
-		if s, ok := c.shown(); ok && s.life == l {
-			c.fail("the session is shown after the end, at %s", c.last[l])
-		}
-	}
-	c.mu.Lock()
-	s := c.sessions[l]
-	c.mu.Unlock()
-	if s == nil {
-		return
-	}
-	if _, err := s.call(context.Background(), c.ask); !errors.Is(err, ErrEnded) {
-		c.fail("a request after the end gives %v", err)
-	}
+	return c.lastStep()
 }
 
-// lifeOf is the life whose context a call was given, and its last step.
-func (c *scene) lifeOf(ctx context.Context) (*life, step) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for l := range c.names {
-		if l.ctx == ctx {
-			return l, c.last[l]
+func (c *scene) lastStep() int {
+	at, last := c.index(c.at), len(c.rows)-1
+	switch {
+	case c.end == aStop, c.end == aRemoval, c.atOnce():
+		if c.moment == before {
+			return at - 1
 		}
+		return at
+	case c.end == aFailure, c.end == aRefusal:
+		return at
+	case c.end == aReplacement:
+		return last
+	case c.at == stepHello && c.side == "agent", c.at == stepKey, c.at == stepDial:
+		return at // The other side is not there to answer.
+	case c.end == aLoss && c.at == stepHello && c.over.name == "pipe":
+		return at // A pipe loses the hello that was not read.
+	case c.end == aLoss && c.side == "controller" && at <= c.index(stepWelcome):
+		return c.index(stepWelcome) // It cannot be written.
 	}
-	c.fail("a call has the context of no connection")
-	return nil, ""
+	return last // What the connection brings is read once the session is open.
 }
 
 // call is what every function of the caller does: it lasts a second.
-func (c *scene) call(ctx context.Context, l *life, at step) {
-	name := c.name(l)
-	if name == "ours" && at != stepEnded && c.ended() && !(at == c.at && c.moment == during) {
-		c.fail("%s was called after the end", at)
+func (c *scene) call(ctx context.Context, name, what string, do func()) {
+	c.mu.Lock()
+	over := c.stopped || c.gone[name]
+	if over && what != "Ended" {
+		if name != "ours" || c.allowed != what {
+			c.fail("%s of %s was called after the end", what, name)
+		}
+		c.allowed = ""
+	}
+	c.log = append(c.log, seen{name, what + " called"})
+	c.mu.Unlock()
+	if over && ctx != nil && ctx.Err() == nil {
+		c.fail("the context of %s goes on after the end", what)
+	}
+	if do != nil {
+		do()
 	}
 	time.Sleep(time.Second)
-	if name == "ours" && c.ended() && ctx != nil && ctx.Err() == nil {
-		c.fail("the context of %s goes on after the end", at)
+	if c.isGone(name) && ctx != nil && ctx.Err() == nil {
+		c.fail("the context of %s goes on after the end", what)
 	}
-	c.note(l, at, "returned")
+	c.saw(name, what+" returned")
+}
+
+func nameOf(s *Session) string { return s.Hello().Host.MenagerieVersion }
+
+// carries makes a request and sends a report, and checks what each answers.
+func (c *scene) carries(s *Session, where string, want error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, asked := s.call(ctx, c.ask)
+	sent := s.Send(ctx, event(9))
+	if want == nil && c.side == "controller" {
+		sent = nil // It has no report to send.
+	}
+	if name := nameOf(s); want == nil && (c.isGone(name) || name == "ours" && c.wasBrought() && c.atOnce() || name == "later" && !c.isGone("ours")) {
+		return // The end came meanwhile, or ours took the place of later.
+	}
+	if !errors.Is(asked, want) {
+		c.fail("Call %s gives %v, not %v", where, asked, want)
+	}
+	if !errors.Is(sent, want) {
+		c.fail("Send %s gives %v, not %v", where, sent, want)
+	}
+}
+
+// probe asks everything a caller can ask about a session. What only grows is
+// read on the right side of the question: that a session is over before it, and
+// that it was set up after it.
+func (c *scene) probe() {
+	c.mu.Lock()
+	sessions, over := maps.Clone(c.sessions), map[string]bool{}
+	for name := range c.sessions {
+		over[name] = c.stopped || c.gone[name] || slices.Contains(c.log, seen{name, "Ended called"})
+	}
+	c.mu.Unlock()
+	for name, s := range sessions {
+		if over[name] {
+			c.carries(s, "after the end", ErrEnded)
+		}
+	}
+	if c.session == nil {
+		return
+	}
+	usable := func(name string) bool { return !over[name] && c.has(name, "Starting returned") }
+	if s, ok := c.session(); ok {
+		if name := nameOf(s); !usable(name) {
+			c.fail("Session shows %s before it was set up or after its end", name)
+		} else if name == "ours" && c.wasBrought() && c.limit() < c.index(stepOpen) {
+			c.fail("Session shows ours, which was not to open")
+		}
+	}
+	if slices.Contains(c.hosts(), testHost) && !slices.ContainsFunc(slices.Collect(maps.Keys(sessions)), usable) {
+		c.fail("Hosts lists the host without a session that is set up and has not ended")
+	}
+}
+
+func (c *scene) wasBrought() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.brought
+}
+
+// probes asks again and again, until quiet.
+func (c *scene) probes() {
+	for {
+		c.mu.Lock()
+		quiet := c.quiet
+		c.mu.Unlock()
+		if quiet {
+			return
+		}
+		c.probe()
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func (c *scene) handler() Handler {
 	return Handler{
 		Starting: func(s *Session) {
+			name := nameOf(s)
 			c.mu.Lock()
-			c.sessions[s.life] = s
+			c.sessions[name] = s
 			c.mu.Unlock()
-			c.call(nil, s.life, stepStarting)
+			c.call(nil, name, "Starting", func() {
+				want := ErrNotStarted
+				if c.isGone(name) {
+					want = ErrEnded
+				}
+				c.carries(s, "in Starting", want)
+			})
 		},
-		Started: func(ctx context.Context, s *Session) { c.call(ctx, s.life, stepStarted) },
-		Received: func(ctx context.Context, s *Session, _ agentprotocol.Report) {
-			c.call(ctx, s.life, stepReceived)
+		Started: func(ctx context.Context, s *Session) {
+			name := nameOf(s)
+			c.call(ctx, name, "Started", func() {
+				if c.isGone(name) {
+					c.carries(s, "in Started after the end", ErrEnded)
+				} else if name != "ours" || !c.wasBrought() || c.end == aReplacement {
+					c.carries(s, "in Started", nil)
+				}
+			})
+		},
+		Received: func(ctx context.Context, s *Session, report agentprotocol.Report) {
+			c.call(ctx, nameOf(s), "Received", func() {
+				c.saw(nameOf(s), fmt.Sprint("report ", report.(agentprotocol.JobEvent).Event.ID))
+			})
 		},
 		Answer: func(ctx context.Context, s *Session, params agentprotocol.Params) (agentprotocol.Result, error) {
-			c.call(ctx, s.life, stepAnswer)
+			c.call(ctx, nameOf(s), "Answer", nil)
 			if params.Method() == "cancel-job" {
 				return agentprotocol.CancelJobResult{}, nil
 			}
 			return agentprotocol.RecordBackupRepositoryResult{}, nil
 		},
 		Ended: func(s *Session, cause error) {
-			name := c.name(s.life)
+			name := nameOf(s)
 			c.mu.Lock()
 			c.causes[name] = cause
 			c.mu.Unlock()
-			if name == "before" && c.at == stepReplacement && c.moment == waiting {
-				c.comes(nil)
-			}
-			c.call(nil, s.life, stepEnded)
+			c.call(nil, name, "Ended", func() {
+				if name == "before" && c.at == stepReplacement && c.moment == waiting {
+					c.comes()
+				}
+			})
 		},
 	}
 }
 
-// check looks at the whole trace: what holds of every connection, whatever
-// ended it.
-func (c *scene) check() {
+// party is the other side of a connection. Its lines are written by one
+// goroutine, because a write to a pipe holds a lock that the fake clock does not
+// see as waiting.
+type party struct {
+	*peer
+	out chan []string
+}
+
+func (c *scene) meet(name string, p *peer) *party {
+	other := &party{p, make(chan []string, 100)}
+	go func() {
+		for lines := range other.out {
+			other.sendAtOnce(lines...)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.brought {
+	c.parties[name] = other
+	return other
+}
+
+// ours is the other side of the connection under test.
+func (c *scene) ours() *party {
+	time.Sleep(time.Millisecond) // It has the connection by then.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.parties["ours"]
+}
+
+// reads takes what arrives until the connection closes. greeting is the line
+// that has the party say first, and the welcome or the hello itself the answer.
+func (c *scene) reads(name string, other *party, greeting string, first ...string) {
+	for line := other.read(); line != ""; line = other.read() {
+		switch {
+		case strings.HasPrefix(line, greeting):
+			c.saw(name, "greeting read")
+			if name == "ours" && c.side == "agent" && c.at == stepHello && c.moment == waiting {
+				time.Sleep(time.Second)
+				c.comes()
+			}
+			other.out <- first
+			if name != "ours" {
+				other.out <- []string{again(first[len(first)-1])}
+			}
+			if name == "ours" && c.at == stepEnded {
+				go func() { time.Sleep(6 * time.Second); other.close() }()
+			}
+		case strings.HasPrefix(line, `{"type":"goodbye"`):
+			c.saw(name, line)
+		case strings.HasPrefix(line, `{"type":"request"`):
+			c.saw(name, "request read")
+			other.out <- []string{replyTo(c.t, line, c.ask.Method(), c.answer)}
+		case strings.HasPrefix(line, `{"type":"reply"`):
+			c.saw(name, "reply read")
+		case strings.HasPrefix(line, `{"type":"job-event"`):
+			c.saw(name, "report read")
+		default:
+			c.fail("%s read %q", name, line)
+		}
+	}
+	c.saw(name, "closed")
+}
+
+// active is the connection whose session was set up and has not ended.
+func (c *scene) active() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	active := ""
+	for _, s := range c.log {
+		switch s.what {
+		case "Starting called":
+			active = s.name
+		case "Ended called":
+			active = ""
+		}
+	}
+	return active
+}
+
+// judge holds the log to what the package documentation promises of every
+// connection.
+func (c *scene) judge() {
+	c.mu.Lock()
+	log := slices.Clone(c.log)
+	causes := maps.Clone(c.causes)
+	brought := c.brought
+	c.mu.Unlock()
+	if !brought {
 		c.fail("no case reaches %s of the %s", c.at, c.side)
 	}
-	count := map[moment]int{}
-	running := ""
-	for _, m := range c.trace {
-		if count[moment{m.name, stepEnded, "returned"}] > 0 {
-			c.fail("%s of %s %s after Ended returned", m.at, m.name, m.what)
-		}
-		count[m]++
-		if m.what == "returned" && count[m] > count[moment{m.name, m.at, "begins"}] {
-			c.fail("%s of %s was called without a decision", m.at, m.name)
-		}
-		switch m {
-		case moment{m.name, stepStarting, "begins"}:
-			if running != "" {
-				c.fail("Starting of %s begins before the last call of %s returned", m.name, running)
+	first := func(name, what string) int { return slices.Index(log, seen{name, what}) }
+	count := func(name, what string) (n int) {
+		for _, s := range log {
+			if s == (seen{name, what}) {
+				n++
 			}
-			running = m.name
-		case moment{m.name, stepEnded, "begins"}:
-			for _, at := range []step{stepStarting, stepStarted, stepReceived, stepAnswer} {
-				if a, b := count[moment{m.name, at, "begins"}], count[moment{m.name, at, "returned"}]; a != b {
-					c.fail("Ended of %s begins while %s is under way", m.name, at)
+		}
+		return n
+	}
+	names := map[string]bool{}
+	for i, s := range log {
+		names[s.name] = true
+		if s.what == "Starting called" {
+			for other := range names {
+				if other != s.name && slices.Contains(log[:i], seen{other, "Starting called"}) && !slices.Contains(log[:i], seen{other, "Ended returned"}) {
+					c.fail("Starting of %s was called before Ended of %s returned", s.name, other)
 				}
 			}
-		case moment{m.name, stepEnded, "returned"}:
-			running = ""
 		}
 	}
-	for _, name := range c.names {
-		starting, ended := count[moment{name, stepStarting, "begins"}], count[moment{name, stepEnded, "begins"}]
-		if starting > 1 || ended > starting || ended < starting && name != running {
-			c.fail("Starting of %s was called %d times and Ended %d", name, starting, ended)
+	delete(names, "")
+	for name := range names {
+		starting, ended := first(name, "Starting returned"), first(name, "Ended called")
+		for i, s := range log {
+			call, called := strings.CutSuffix(s.what, " called")
+			if s.name != name || !called {
+				continue
+			}
+			handlers := slices.Contains([]string{"Started", "Received", "Answer", "Ended"}, call)
+			if handlers && (starting < 0 || i < starting) {
+				c.fail("%s of %s was called before Starting returned", call, name)
+			}
+			if ended >= 0 && i > ended {
+				c.fail("%s of %s was called after Ended", call, name)
+			}
+		}
+		for _, call := range []string{"Starting", "Started", "Received", "Answer"} {
+			if ended >= 0 {
+				if a, b := count(name, call+" called"), len(slices.DeleteFunc(slices.Clone(log[:ended]), func(s seen) bool { return s != seen{name, call + " returned"} })); a != b {
+					c.fail("Ended of %s was called while %s was under way", name, call)
+				}
+			}
+		}
+		for what, most := range map[string]int{"Starting called": 1, "Started called": 1, "Ended called": 1, "Answer called": 2, "report 1": 1, "report 2": 1, "greeting read": 1, "request read": count(name, "Started called")} {
+			if got := count(name, what); got > most {
+				c.fail("%s: %q %d times", name, what, got)
+			}
+		}
+		if at := first(name, "Received called"); at >= 0 && (first(name, "Started returned") < 0 || at < first(name, "Started returned")) {
+			c.fail("Received of %s was called before Started returned", name)
+		}
+		if two := first(name, "report 2"); two >= 0 && (first(name, "report 1") < 0 || two < first(name, "report 1") || count(name, "Received returned") < 1 || first(name, "Received returned") > two) {
+			c.fail("Received of %s did not get one report at a time, in order", name)
+		}
+		if c.side == "controller" && first(name, "greeting read") >= 0 && first(name, "greeting read") < starting {
+			c.fail("%s had the welcome before Starting returned", name)
+		}
+		// An end that is told arrives, and the connection closes.
+		var told *GoodbyeError
+		if c.side == "controller" && first(name, "Ended returned") >= 0 && errors.As(causes[name], &told) {
+			if goodbye := first(name, `{"type":"goodbye","reason":"`+string(told.Reason)+`"}`); goodbye < 0 || goodbye > first(name, "closed") {
+				c.fail("%s was not told %s", name, told.Reason)
+			}
+		}
+		if first(name, "Ended returned") >= 0 && first(name, "closed") < 0 {
+			c.fail("the connection of %s did not close", name)
+		}
+	}
+	// Nothing of ours belongs to a step after the last it can take. Answer runs
+	// beside the steps after open.
+	if limit := c.limit(); brought {
+		for what, at := range map[string]step{"Hello called": stepHello, "ProtocolDiffers called": stepVersion, "Starting called": stepStarting, "Started called": stepStarted, "Received called": stepReceived, "Answer called": stepOpen} {
+			if slices.Contains(c.rows, at) && c.index(at) > limit && first("ours", what) >= 0 {
+				c.fail("ours: %q after the last step it can take, %s", what, c.rows[max(limit, 0)])
+			}
+		}
+		if c.side == "controller" && c.index(stepWelcome) > limit && first("ours", "greeting read") >= 0 {
+			c.fail("ours had a welcome after the last step it can take")
+		}
+		if c.side == "controller" && c.over.name == "ssh" && c.index(stepApproval) > limit && count("ours", "Approved called") > 1 {
+			c.fail("ours was looked up again after the last step it can take")
 		}
 	}
 }
 
-// fail keeps what is wrong for report.
-func (c *scene) fail(format string, args ...any) {
-	c.problems <- fmt.Sprintf(format, args...)
-}
-
-// report fails the case with everything that was wrong, after its trace.
-func (c *scene) report() {
-	close(c.problems)
+// complete checks that a session that was left alone did everything.
+func (c *scene) complete(name string) {
+	reports := map[string]int{"controller": 2}[c.side]
+	requests := 2
+	if name == "ours" {
+		requests = 1
+	}
+	want := map[string]int{"Starting returned": 1, "Started returned": 1, "Received returned": reports, "Answer returned": requests, "reply read": requests, "request read": 1, "greeting read": 1}
+	if c.side == "agent" {
+		want["report read"] = 1
+	}
+	for what, times := range want {
+		if got := c.count(name, what); got != times {
+			c.fail("%s, which goes on: %q %d times, not %d", name, what, got, times)
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for problem := range c.problems {
-		if !c.t.Failed() {
-			c.t.Logf("the trace: %v", c.trace)
-		}
-		c.t.Error(problem)
+	if slices.Index(c.log, seen{name, "Answer called"}) > slices.Index(c.log, seen{name, "Started returned"}) {
+		c.fail("Answer of %s waited for Started", name)
+	}
+	calls := slices.DeleteFunc(slices.Clone(c.log), func(s seen) bool { return s.name != name || !strings.HasPrefix(s.what, "Answer ") })
+	if requests == 2 && len(calls) > 1 && calls[1].what != "Answer called" {
+		c.fail("Answer of %s waited for itself", name)
 	}
 }
 
-// open is the connection whose session has started and not ended.
-func (c *scene) open() string {
+// settled ends a case: the session that goes on falls silent, or the side stops
+// while it runs.
+func (c *scene) settled(stop func(), stopped string, wait func()) {
+	c.judge()
+	c.locked(func() { c.quiet = true })
+	if name := c.active(); name != "" {
+		c.complete(name)
+		if c.moment != before {
+			time.Sleep(50 * time.Second)
+			c.locked(func() {
+				if cause := c.causes[name]; !errors.Is(cause, ErrSilent) {
+					c.fail("%s fell silent, and Ended was told %v", name, cause)
+				}
+			})
+		}
+	}
+	c.locked(func() { c.stopped = true })
+	stop()
+	wait()
+	c.saw("", stopped)
+	time.Sleep(5 * time.Second)
+	c.judge()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	open := ""
-	for _, m := range c.trace {
-		switch m {
-		case moment{m.name, stepStarting, "begins"}:
-			open = m.name
-		case moment{m.name, stepEnded, "begins"}:
-			open = ""
+	log := slices.Clone(c.log)
+	for _, other := range c.parties {
+		close(other.out)
+		other.close()
+	}
+	c.mu.Unlock()
+	for _, s := range log[slices.Index(log, seen{"", stopped}):] {
+		if strings.HasSuffix(s.what, " called") || strings.HasSuffix(s.what, " returned") && s.name != "" {
+			c.fail("%s of %s after %s", s.what, s.name, stopped)
 		}
 	}
-	return open
+	for _, s := range log {
+		if s.what == "Starting called" && c.count(s.name, "Ended returned") != 1 {
+			c.fail("Starting of %s was called, and Ended returned %d times", s.name, c.count(s.name, "Ended returned"))
+		}
+	}
+	c.report()
 }
 
-// cases runs test for each end at each moment of each step of a side.
-func cases(t *testing.T, side string, ends []string, leftOut func(over transport, at step, end, when string) string, test func(t *testing.T, over transport, c *scene)) {
+// told checks what Ended was told of ours, when the end that came is the cause.
+func (c *scene) told() {
+	c.mu.Lock()
+	cause, called := c.causes["ours"]
+	c.mu.Unlock()
+	if !called || c.at == stepEnded || !c.isGone("ours") {
+		return
+	}
+	var goodbye *GoodbyeError
+	var invalid *agentprotocol.InvalidError
+	ok := false
+	switch reason := errors.As(cause, &goodbye); c.end {
+	case aStop:
+		ok = reason && goodbye.Reason == agentprotocol.ShuttingDown || c.side == "agent" && errors.Is(cause, context.Canceled)
+	case aRemoval, aGoodbye:
+		ok = reason && goodbye.Reason == agentprotocol.HostRemoved
+	case aReplacement:
+		ok = reason && goodbye.Reason == agentprotocol.Replaced
+	case aBrokenLine:
+		ok = errors.As(cause, &invalid)
+	case aLoss:
+		ok = !reason && !errors.Is(cause, context.Canceled) && !errors.Is(cause, ErrSilent)
+	}
+	if !ok {
+		c.fail("Ended was told %v of %s", cause, c.end)
+	}
+}
+
+// cases runs test for each end at each moment of each step of a side. leftOut
+// says why a case cannot be brought about.
+func cases(t *testing.T, side string, ends []string, leftOut func(c *scene) string, test func(t *testing.T, c *scene)) {
 	rows := table(t)[side]
 	for _, at := range rows {
 		for _, end := range ends {
 			for _, when := range []string{before, during, waiting} {
-				if when == waiting && at != stepHello && at != stepReplacement {
-					continue // The other steps wait for nobody.
+				if when == waiting && !slices.Contains([]step{stepDial, stepKey, stepHello, stepReplacement}, at) || when != during && (end == aFailure || end == aRefusal) {
+					continue // The other steps wait for nobody, and a step fails during it.
 				}
 				// Another version of the protocol goes as far as its own step.
 				for _, other := range []bool{false, true} {
@@ -421,10 +768,14 @@ func cases(t *testing.T, side string, ends []string, leftOut func(over transport
 					for _, over := range transports {
 						t.Run(name+"/"+over.name, func(t *testing.T) {
 							t.Parallel()
-							if why := leftOut(over, at, end, when); why != "" {
+							c := &scene{
+								side: side, over: over, rows: rows, at: at, end: end, moment: when, other: other,
+								lives: map[*life]string{}, gone: map[string]bool{}, sessions: map[string]*Session{}, parties: map[string]*party{}, causes: map[string]error{},
+							}
+							if why := leftOut(c); why != "" {
 								t.Skip(why)
 							}
-							synctest.Test(t, func(t *testing.T) { test(t, over, newScene(t, side, rows, at, end, when, other)) })
+							synctest.Test(t, func(t *testing.T) { c.t = t; test(t, c) })
 						})
 					}
 				}
@@ -433,225 +784,276 @@ func cases(t *testing.T, side string, ends []string, leftOut func(over transport
 	}
 }
 
-// agent plays an agent against the controller until its connection closes.
-func (c *scene) agent(name string, dial Dial) {
-	c.mu.Lock()
-	c.dialing = name
-	c.mu.Unlock()
-	conn, err := dial(context.Background())
-	if err != nil {
-		return
-	}
-	p := newPeer(c.t, conn)
-	defer p.close()
-	c.mu.Lock()
-	c.peers[name] = p
-	c.mu.Unlock()
-	hello := helloText
-	if name == "ours" {
-		if c.other {
-			hello = otherHello
-		}
-		if c.at == stepHello && c.moment == waiting {
-			time.Sleep(time.Second)
-			c.comes(nil)
-		}
-	}
-	p.send(hello)
-	for line := p.read(); line != ""; line = p.read() {
-		c.mu.Lock()
-		c.read[name] = append(c.read[name], line)
-		c.mu.Unlock()
-		if line != welcomeText {
-			continue
-		}
-		p.send(reportText, requestText)
-		if name == "ours" && c.at == stepEnded {
-			time.Sleep(5 * time.Second)
-			return
-		}
-	}
-}
-
-// TestTheEndAtEachStepOfTheController brings each end to a connection that
-// replaces the session of another one, "before".
-func TestTheEndAtEachStepOfTheController(t *testing.T) {
-	t.Parallel()
-	goodbyes := map[string]string{"a stop": shuttingDown, "a removal": removed, "a replacement": replaced}
-	leftOut := func(over transport, at step, end, when string) string {
-		switch {
-		case over.name == "pipe" && at == stepKey:
-			return "a pipe has no key"
-		case at == stepKey && end == "a lost connection":
-			return "SSH has no session to lose yet; TestASilentConnectionIsClosed closes such a connection"
-		}
+// failing says why a step that calls nothing cannot fail.
+func failing(c *scene, fails ...step) string {
+	if c.end != aFailure && c.end != aRefusal || slices.Contains(fails, c.at) {
 		return ""
 	}
-	cases(t, "controller", []string{"a stop", "a removal", "a replacement", "a lost connection"}, leftOut, func(t *testing.T, over transport, c *scene) {
+	switch c.at {
+	case stepHello:
+		return "a hello or an answer that is wrong is a broken line"
+	case stepWelcome:
+		return "a welcome that cannot be written is a lost connection"
+	}
+	return "it calls nothing that returns an error"
+}
+
+var errFailure = errors.New("the test has the step fail")
+
+// TestTheEndAtEachStepOfTheController brings each end to a connection that
+// replaces the session of another one, "before". An agent that takes the place
+// of ours is "later".
+func TestTheEndAtEachStepOfTheController(t *testing.T) {
+	t.Parallel()
+	ends := []string{aStop, aRemoval, aReplacement, aLoss, aBrokenLine, aFailure, aRefusal}
+	leftOut := func(c *scene) string {
+		switch {
+		case c.over.name == "pipe" && c.at == stepKey:
+			return "a pipe has no key"
+		case c.over.name == "pipe" && c.at == stepApproval && (c.end == aFailure || c.end == aRefusal):
+			return "a pipe needs no approval"
+		case c.at == stepKey && c.end == aBrokenLine:
+			return "there is no channel yet to write a line to"
+		}
+		return failing(c, stepKey, stepApproval)
+	}
+	cases(t, "controller", ends, leftOut, func(t *testing.T, c *scene) {
 		ctx, stop := context.WithCancel(context.Background())
+		names, sockets := map[string]string{}, map[string]net.Conn{}
 		controller := NewController(ctx, ControllerOptions{
 			Version: "1.0.0", HostKey: newKey(t), Handler: c.handler(), watch: c.watch,
 			// It says yes also after the end: a lookup can have been answered just
 			// before.
-			Approved: func(ctx context.Context, _ Peer) (bool, error) {
-				l, at := c.lifeOf(ctx)
-				c.call(ctx, l, at)
+			Approved: func(ctx context.Context, peer Peer) (bool, error) {
+				var name string
+				c.locked(func() { name = names[peer.Fingerprint] })
+				c.call(ctx, name, "Approved", nil)
+				if name == "ours" && (c.at == stepKey || c.count(name, "Approved called") == 2) {
+					switch c.end {
+					case aFailure:
+						return true, errFailure
+					case aRefusal:
+						return false, nil
+					}
+				}
 				return true, nil
 			},
-			ProtocolDiffers: func(ctx context.Context, _ Peer, _ int) {
-				l, _ := c.lifeOf(ctx)
-				c.call(ctx, l, stepVersion)
+			ProtocolDiffers: func(ctx context.Context, peer Peer, version int) {
+				c.locked(func() {
+					if version != 2 || c.over.name == "ssh" && names[peer.Fingerprint] != "ours" {
+						c.fail("version %d was reported of %+v", version, peer)
+					}
+				})
+				c.call(ctx, "ours", "ProtocolDiffers", nil)
 			},
 		})
-		dial := over.dial(t, controller, testHost)
-		c.shown = func() (*Session, bool) { return controller.Session(testHost) }
-		c.ask = agentprotocol.Policies{}
+		c.session, c.hosts = func() (*Session, bool) { return controller.Session(testHost) }, controller.Hosts
+		c.ask, c.answer = agentprotocol.Policies{}, `{"grant":null,"policies":[]}`
+
+		dial := func(string) Dial { return controller.Pipe(testHost) }
+		if c.over.name == "ssh" {
+			network := newMemory()
+			go func() {
+				if err := controller.Serve(network); err != nil {
+					c.fail("Serve returned %v", err)
+				}
+			}()
+			dial = func(name string) Dial {
+				key := newKey(t)
+				c.locked(func() { names[ssh.FingerprintSHA256(key.PublicKey())] = name })
+				d := SSH{HostKey: ssh.FingerprintSHA256(controller.opts.HostKey.PublicKey()), Name: testHost, Key: key}
+				d.dial = func(ctx context.Context, net, address string) (net.Conn, error) {
+					conn, err := network.dial(ctx, net, address)
+					c.locked(func() { sockets[name] = conn })
+					return conn, err
+				}
+				if name == "ours" && c.at == stepKey && c.moment == waiting {
+					// The lookup is over by then, and the controller waits for the channel.
+					d.connected = func() { time.Sleep(2 * time.Second); c.comes() }
+				}
+				return d.Dial
+			}
+		}
+		connect := func(name string) {
+			c.locked(func() { c.dialing = name })
+			conn, err := dial(name)(context.Background())
+			if err != nil {
+				c.saw(name, "closed")
+				return
+			}
+			agent := c.meet(name, newPeer(t, conn))
+			hello := strings.Replace(helloText, `"menagerieVersion":"1.0.0"`, `"menagerieVersion":"`+name+`"`, 1)
+			if name == "ours" {
+				if c.other {
+					hello = otherHello
+				}
+				if c.at == stepHello && c.moment == waiting {
+					time.Sleep(time.Second)
+					c.comes()
+				}
+			}
+			agent.out <- []string{hello}
+			c.reads(name, agent, `{"type":"welcome"`, reportText(1), reportText(2), requestText)
+		}
 		c.bring = map[string]func(){
-			"a stop":    stop,
-			"a removal": func() { controller.End(testHost, agentprotocol.HostRemoved) },
-			"a replacement": func() {
-				go c.agent("later", dial)
+			aStop:    stop,
+			aRemoval: func() { controller.End(testHost, agentprotocol.HostRemoved) },
+			aReplacement: func() {
+				go connect("later")
 				// Until it has the host's place, and waits for the one before.
 				time.Sleep(2500 * time.Millisecond)
 			},
-			"a lost connection": func() {
-				c.peer().close()
+			aLoss: func() {
+				if c.at == stepKey {
+					var socket net.Conn
+					c.locked(func() { socket = sockets["ours"] })
+					_ = socket.Close()
+				} else {
+					c.ours().close()
+				}
 				time.Sleep(time.Second)
 			},
+			aBrokenLine: func() { c.ours().out <- []string{brokenLine}; time.Sleep(time.Second) },
+			aFailure:    func() {},
+			aRefusal:    func() {},
 		}[c.end]
 
-		go c.agent("before", dial)
+		go c.probes()
+		go connect("before")
 		time.Sleep(8 * time.Second)
-		go c.agent("ours", dial)
-		time.Sleep(26 * time.Second)
+		c.complete("before")
+		go connect("ours")
+		time.Sleep(22 * time.Second)
 
-		c.check()
-		s, ok := controller.Session(testHost)
-		if open := c.open(); ok != (open != "") || ok && c.name(s.life) != open {
-			c.fail("the host's session is %v, and %q is open", ok, open)
-		}
-		took := !c.other && !c.ended()
-		want := map[string]string{"a replacement": "later", "a lost connection": "before"}[c.end]
-		if c.end == "a replacement" && took {
+		// Who is left, and what everybody is told of it.
+		want := ""
+		switch took := !c.other && c.limit() >= c.index(stepReplacement); {
+		case c.end == aStop, c.end == aRemoval:
+		case c.end == aReplacement && took && !c.isGone("ours"):
 			want = "ours" // It took the place last.
+		case c.end == aReplacement:
+			want = "later"
+		case !took:
+			want = "before"
 		}
-		if c.end == "a lost connection" && c.has("ours", stepReplacement, "begins") {
-			want = ""
+		if got := c.active(); got != want {
+			c.fail("the session that goes on is of %q, not %q", got, want)
 		}
-		if open := c.open(); open != want {
-			c.fail("the host's session is of %q, not %q", open, want)
+		s, ok := controller.Session(testHost)
+		if ok != (want != "") || ok && nameOf(s) != want {
+			c.fail("Session shows %v, and %q goes on", ok, want)
 		}
-
-		// What the agent and Ended were told.
-		read := c.read["ours"]
-		if got, want := slices.Contains(read, welcomeText), c.has("ours", stepWelcome, "begins"); got != want && c.end != "a lost connection" {
-			c.fail("the agent read %q, and the welcome was written: %v", read, want)
+		if got := controller.Hosts(); slices.Contains(got, testHost) != (want != "") {
+			c.fail("Hosts lists %q, and %q goes on", got, want)
 		}
-		goodbye := goodbyes[c.end]
-		if c.ended() && goodbye != "" && c.at != stepKey && c.at != stepHello && c.at != stepEnded {
-			if len(read) == 0 || read[len(read)-1] != goodbye {
-				c.fail("the agent read %q, and not the goodbye", read)
-			}
-			var told *GoodbyeError
-			if cause, called := c.causes["ours"]; called && (!errors.As(cause, &told) || !strings.Contains(goodbye, `"`+string(told.Reason)+`"`)) {
-				c.fail("Ended was told %v", cause)
-			}
-		} else if c.other && !c.ended() && c.end == "a replacement" && !slices.Contains(read, differs) {
-			c.fail("an agent of another version read %q", read)
+		c.told()
+		// A connection that had said hello is told why it ended.
+		if goodbye := map[string]string{aStop: shuttingDown, aRemoval: removed, aReplacement: replaced}[c.end]; c.isGone("ours") && goodbye != "" && c.index(c.at) > c.index(stepHello) && c.at != stepEnded && !c.has("ours", goodbye) {
+			c.fail("ours was not told of %s", c.end)
 		}
-
-		stop()
-		controller.Wait()
-		c.check()
-		if open := c.open(); open != "" {
-			c.fail("%s has not ended after Wait", open)
+		if c.other && c.limit() >= c.index(stepVersion) && c.end == aReplacement && !c.has("ours", differs) {
+			c.fail("ours was not told that the versions differ")
 		}
-		c.report()
+		c.settled(stop, "Wait returned", controller.Wait)
 	})
 }
 
-// TestTheEndAtEachStepOfTheAgent brings each end to an agent's first session. It
-// dials again after each but a stop.
+// TestTheEndAtEachStepOfTheAgent brings each end to an agent's first
+// connection. The agent dials again after each but a stop.
 func TestTheEndAtEachStepOfTheAgent(t *testing.T) {
 	t.Parallel()
-	leftOut := func(_ transport, at step, end, _ string) string {
-		if at == stepDial && end != "a stop" {
+	ends := []string{aStop, aGoodbye, aLoss, aBrokenLine, aFailure}
+	leftOut := func(c *scene) string {
+		switch {
+		case c.at == stepDial && c.moment == waiting && c.over.name == "pipe":
+			return "a pipe is there at once"
+		case c.at == stepDial && (c.end == aGoodbye || c.end == aBrokenLine):
+			return "there is no channel yet to write a line to"
+		case c.at == stepDial && c.end == aLoss && c.moment != waiting:
 			return "there is no connection yet"
 		}
-		return ""
+		return failing(c, stepDial)
 	}
-	cases(t, "agent", []string{"a stop", "a goodbye", "a lost connection"}, leftOut, func(t *testing.T, over transport, c *scene) {
+	cases(t, "agent", ends, leftOut, func(t *testing.T, c *scene) {
 		ctx, stop := context.WithCancel(context.Background())
-		c.ask = agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"}
-		// One at a time: a write to a pipe holds a lock, which the fake clock does not
-		// see as waiting.
-		saying := make(chan struct{}, 1)
-		say := func(p *peer, lines ...string) {
-			saying <- struct{}{}
-			p.send(lines...)
-			<-saying
-		}
-		var dials atomic.Int32
-		dial := over.script(t, func(p *peer) {
-			defer p.close()
-			name := "next"
-			if dials.Load() == 1 {
-				name = "ours"
-			}
+		c.ask, c.answer = agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"}, `{}`
+		dials := 0
+		current := func() string {
 			c.mu.Lock()
-			c.peers[name] = p
-			c.mu.Unlock()
-			for line := p.read(); line != ""; line = p.read() {
-				if !strings.HasPrefix(line, `{"type":"hello"`) {
-					continue
-				}
-				if name == "ours" && c.at == stepHello && c.moment == waiting {
-					time.Sleep(time.Second)
-					c.comes(nil)
-				}
-				say(p, welcomeText, cancelText)
-				if name == "ours" && c.at == stepEnded {
-					time.Sleep(5 * time.Second)
-					return
-				}
+			defer c.mu.Unlock()
+			if dials == 1 {
+				return "ours"
 			}
+			return fmt.Sprint("dial ", dials)
+		}
+		script := c.over.script(t, func(p *peer) {
+			name := current()
+			controller := c.meet(name, p)
+			c.reads(name, controller, `{"type":"hello"`, welcomeText, cancelText)
+			p.close()
 		})
+		// The server that ours reaches while it dials reads and says nothing.
+		var server socket
+		deaf := SSH{Name: testHost, Key: newKey(t), dial: func(context.Context, string, string) (net.Conn, error) {
+			a, b := newBuffer(), newBuffer()
+			server = socket{a, b}
+			go func() {
+				_, _ = server.Read(make([]byte, 1))
+				c.comes()
+				_, _ = io.Copy(io.Discard, server)
+			}()
+			return socket{b, a}, nil
+		}}
 		c.bring = map[string]func(){
-			"a stop":            stop,
-			"a goodbye":         func() { p := c.peer(); go say(p, removed); time.Sleep(time.Second) },
-			"a lost connection": func() { c.peer().close(); time.Sleep(time.Second) },
+			aStop:    stop,
+			aGoodbye: func() { c.ours().out <- []string{removed}; time.Sleep(time.Second) },
+			aLoss: func() {
+				if c.at == stepDial {
+					_ = server.Close()
+				} else {
+					c.ours().close()
+				}
+				time.Sleep(time.Second)
+			},
+			aBrokenLine: func() { c.ours().out <- []string{brokenLine}; time.Sleep(time.Second) },
+			aFailure:    func() {},
 		}[c.end]
 		c.dialing = "ours"
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			Run(ctx, AgentOptions{
-				Hello: func() agentprotocol.Hello { return testHello() }, Handler: c.handler(), watch: c.watch,
-				Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
-					dials.Add(1)
-					return dial(ctx)
+				Handler: c.handler(), watch: c.watch,
+				Hello: func() agentprotocol.Hello {
+					hello := testHello()
+					hello.Host.MenagerieVersion = current()
+					c.call(nil, current(), "Hello", nil)
+					return hello
+				},
+				Dial: func(ctx context.Context) (conn io.ReadWriteCloser, err error) {
+					c.locked(func() { dials++ })
+					name := current()
+					c.call(ctx, name, "Dial", func() {
+						switch {
+						case name == "ours" && c.end == aFailure:
+							err = errFailure
+						case name == "ours" && c.at == stepDial && c.moment == waiting:
+							conn, err = deaf.Dial(ctx)
+						default:
+							conn, err = script(ctx)
+						}
+					})
+					return conn, err
 				},
 			})
 		}()
-		time.Sleep(100 * time.Millisecond)
-		c.mu.Lock()
-		c.dialing = "next"
-		c.mu.Unlock()
-		time.Sleep(30 * time.Second)
+		go c.probes()
+		time.Sleep(26 * time.Second)
 
-		c.check()
-		if want := map[bool]string{false: "next"}[c.end == "a stop"]; c.open() != want {
-			c.fail("the agent's session is %q, not %q", c.open(), want)
+		if got := c.active(); (got == "") != (c.end == aStop) || got == "ours" {
+			c.fail("the session that goes on is of %q", got)
 		}
-		if c.at == stepHello && c.has("ours", stepStarting, "begins") {
-			c.fail("a session started of a connection that ended before its welcome")
-		}
-		stop()
-		<-done
-		c.check()
-		if open := c.open(); open != "" {
-			c.fail("%s has not ended after Run returned", open)
-		}
-		c.report()
+		c.told()
+		c.settled(stop, "Run returned", func() { <-done })
 	})
 }
