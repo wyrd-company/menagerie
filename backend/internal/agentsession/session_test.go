@@ -268,17 +268,17 @@ func TestAWrongLineEndsTheSession(t *testing.T) {
 		toController, toAgent string
 		is                    error
 	}{
-		"an unknown member":                {`{"type":"ping","loud":true}`, `{"type":"ping","loud":true}`, nil},
-		"an unknown type":                  {`{"type":"greeting"}`, `{"type":"greeting"}`, nil},
-		"an invalid value":                 {`{"type":"job-event","jobId":"7","event":{"id":1,"type":"log","data":{}}}`, `{"type":"request","id":"7","method":"policies","params":{}}`, nil},
-		"a line over the limit":            {long, long, agentprotocol.ErrTooLarge},
-		"no JSON":                          {`hello`, `welcome`, nil},
-		"a message only this side sends":   {welcomeText, `{"type":"job-event","jobId":"` + jobA + `","event":{"id":1,"type":"log","data":{}}}`, nil},
-		"a request only this side makes":   {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`, nil},
-		"a reply to no request":            {reply(jobA, "cancel-job"), reply(jobA, "record-backup-repository"), nil},
-		"the first message, once more":     {helloText, welcomeText, nil},
-		"a request of an unknown method":   {`{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, nil},
-		"a line that ends with no newline": {`{"type":"ping"`, `{"type":"ping"`, nil},
+		"an unknown member":              {`{"type":"ping","loud":true}`, `{"type":"ping","loud":true}`, nil},
+		"an unknown type":                {`{"type":"greeting"}`, `{"type":"greeting"}`, nil},
+		"an invalid value":               {`{"type":"job-event","jobId":"7","event":{"id":1,"type":"log","data":{}}}`, `{"type":"request","id":"7","method":"policies","params":{}}`, nil},
+		"a line over the limit":          {long, long, agentprotocol.ErrTooLarge},
+		"no JSON":                        {`hello`, `welcome`, nil},
+		"a message only this side sends": {welcomeText, `{"type":"job-event","jobId":"` + jobA + `","event":{"id":1,"type":"log","data":{}}}`, nil},
+		"a request only this side makes": {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`, nil},
+		"a reply to no request":          {reply(jobA, "cancel-job"), reply(jobA, "record-backup-repository"), nil},
+		"the first message, once more":   {helloText, welcomeText, nil},
+		"a request of an unknown method": {`{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, nil},
+		"JSON that is cut short":         {`{"type":"ping"`, `{"type":"ping"`, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
