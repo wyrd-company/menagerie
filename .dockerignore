@@ -6,6 +6,9 @@
 !web/
 !template-service/
 !image/
+# The workspace service embeds the agent protocol's schema.
+!docs/specifications/agent-protocol.go
+!docs/specifications/agent-protocol.message.schema.json
 
 # Local build output and dependencies are rebuilt in the image.
 web/node_modules/
