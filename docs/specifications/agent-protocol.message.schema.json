@@ -22,9 +22,6 @@
       "$ref": "#/$defs/message-job-event"
     },
     {
-      "$ref": "#/$defs/message-reply"
-    },
-    {
       "$ref": "#/$defs/message-ping"
     },
     {
@@ -65,6 +62,45 @@
     },
     {
       "$ref": "#/$defs/request-take-over"
+    },
+    {
+      "$ref": "#/$defs/message-error-reply"
+    },
+    {
+      "$ref": "#/$defs/reply-start-job"
+    },
+    {
+      "$ref": "#/$defs/reply-job-events"
+    },
+    {
+      "$ref": "#/$defs/reply-answer-job"
+    },
+    {
+      "$ref": "#/$defs/reply-cancel-job"
+    },
+    {
+      "$ref": "#/$defs/reply-assign"
+    },
+    {
+      "$ref": "#/$defs/reply-pairing-token"
+    },
+    {
+      "$ref": "#/$defs/reply-policies"
+    },
+    {
+      "$ref": "#/$defs/reply-check-template"
+    },
+    {
+      "$ref": "#/$defs/reply-check-backup-repository"
+    },
+    {
+      "$ref": "#/$defs/reply-plan-move"
+    },
+    {
+      "$ref": "#/$defs/reply-record-backup-repository"
+    },
+    {
+      "$ref": "#/$defs/reply-take-over"
     }
   ],
   "$defs": {
@@ -504,15 +540,31 @@
         "assignmentRevision": {
           "type": "integer",
           "minimum": 0
+        },
+        "processId": {
+          "$ref": "#/$defs/id"
+        },
+        "takeover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
         "assignmentRevision",
         "host",
         "jobs",
+        "processId",
         "protocol",
+        "takeover",
         "type"
-      ]
+      ],
+      "description": "`processId` is new for each process of the agent. `takeover` is the ID of an offer that is not settled."
     },
     "message-welcome": {
       "type": "object",
@@ -612,38 +664,6 @@
         "type"
       ]
     },
-    "message-reply": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "reply"
-        },
-        "id": {
-          "$ref": "#/$defs/id"
-        },
-        "result": {},
-        "error": {
-          "$ref": "#/$defs/error"
-        }
-      },
-      "required": [
-        "id",
-        "type"
-      ],
-      "oneOf": [
-        {
-          "required": [
-            "result"
-          ]
-        },
-        {
-          "required": [
-            "error"
-          ]
-        }
-      ]
-    },
     "message-ping": {
       "type": "object",
       "additionalProperties": false,
@@ -701,7 +721,7 @@
                 "apply-policies",
                 "move-backup",
                 "delete",
-                "remove-old-copy",
+                "remove-copy",
                 "move-copy",
                 "move-build",
                 "move-stop",
@@ -717,8 +737,7 @@
               "$ref": "#/$defs/id"
             },
             "parameters": {
-              "type": "object",
-              "description": "What the operation takes, with the members the workspace API gives it."
+              "type": "object"
             }
           },
           "required": [
@@ -726,6 +745,304 @@
             "jobId",
             "operation",
             "parameters"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "create"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "template": {
+                        "$ref": "#/$defs/pinnedVersion"
+                      }
+                    },
+                    "required": [
+                      "template"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "upgrade"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "template": {
+                        "$ref": "#/$defs/pinnedVersion"
+                      },
+                      "reanswer": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "reanswer",
+                      "template"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "commit"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "message": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "apply-branch"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "branch": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "branch"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "move-backup"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "destination": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "url": {
+                            "type": "string"
+                          },
+                          "credential": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/$defs/credential"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "credential",
+                          "url"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "destination"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "move-copy"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "side": {
+                        "type": "string",
+                        "enum": [
+                          "source",
+                          "destination"
+                        ]
+                      },
+                      "copyId": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "volume": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "pass": {
+                        "type": "string",
+                        "enum": [
+                          "full",
+                          "content",
+                          "compare"
+                        ]
+                      },
+                      "changedSince": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/$defs/time"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "The move's start, for a `content` pass."
+                      }
+                    },
+                    "required": [
+                      "changedSince",
+                      "copyId",
+                      "pass",
+                      "side",
+                      "volume"
+                    ],
+                    "description": "One pass of one side. The result event's data has `bytes`, `files` and, for `compare`, `differences`."
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "remove-copy"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "volumes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "volumes"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "enum": [
+                      "start",
+                      "stop",
+                      "rebuild",
+                      "apply-policies",
+                      "delete",
+                      "move-build",
+                      "move-stop",
+                      "move-start",
+                      "move-release",
+                      "move-undo"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {},
+                    "required": []
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "enum": [
+                      "move-copy",
+                      "move-build",
+                      "move-stop",
+                      "move-start",
+                      "move-release",
+                      "move-undo"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "moveId"
+                ]
+              }
+            }
           ]
         }
       },
@@ -1101,47 +1418,24 @@
             "needs": {
               "anyOf": [
                 {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "bytes": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "containerNames": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "bindSources": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "networks": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    }
-                  },
-                  "required": [
-                    "bindSources",
-                    "bytes",
-                    "containerNames",
-                    "networks"
-                  ]
+                  "$ref": "#/$defs/needs"
                 },
                 {
                   "type": "null"
                 }
               ]
+            },
+            "copies": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "For the destination, the volumes to copy."
             }
           },
           "required": [
             "assignment",
+            "copies",
             "moveId",
             "needs",
             "side"
@@ -1353,10 +1647,14 @@
                   "templateSource"
                 ]
               }
+            },
+            "offerId": {
+              "$ref": "#/$defs/id"
             }
           },
           "required": [
             "backupRepositories",
+            "offerId",
             "policySettings",
             "templates",
             "workspaces"
@@ -1369,7 +1667,701 @@
         "params",
         "type"
       ],
-      "description": "Agent to controller. Offers what an install of an earlier release registered."
+      "description": "Agent to controller. Offers what an install of an earlier release registered. The error `takeover-waiting` says what a manager or an operator has to settle first."
+    },
+    "pinnedVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "commit",
+        "tag",
+        "version"
+      ]
+    },
+    "volume": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "bytes",
+        "name"
+      ]
+    },
+    "needs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "containerNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/volume"
+          }
+        },
+        "externalVolumes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bindSources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "networks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "bindSources",
+        "bytes",
+        "containerNames",
+        "externalVolumes",
+        "networks",
+        "volumes"
+      ]
+    },
+    "message-error-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "start-job",
+            "job-events",
+            "answer-job",
+            "cancel-job",
+            "assign",
+            "pairing-token",
+            "policies",
+            "check-template",
+            "check-backup-repository",
+            "plan-move",
+            "record-backup-repository",
+            "take-over"
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "required": [
+        "error",
+        "id",
+        "method",
+        "type"
+      ]
+    },
+    "reply-start-job": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "start-job"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "jobId"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-job-events": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "job-events"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lastEventId": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "lastEventId"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-answer-job": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "answer-job"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "reply": {
+              "type": "object",
+              "description": "The template service's next reply."
+            }
+          },
+          "required": [
+            "reply"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-cancel-job": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "cancel-job"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-assign": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "assign"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "revision"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-pairing-token": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "pairing-token"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "token": {
+              "type": "string"
+            },
+            "expiresAt": {
+              "$ref": "#/$defs/time"
+            }
+          },
+          "required": [
+            "expiresAt",
+            "token"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-policies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "policies"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "grant": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "agents": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "policies": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "actions",
+                    "agents",
+                    "policies"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "policies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "valueNames": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "name",
+                  "valueNames"
+                ]
+              }
+            }
+          },
+          "required": [
+            "grant",
+            "policies"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-check-template": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "check-template"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "versions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "version": {
+                    "type": "string"
+                  },
+                  "tag": {
+                    "type": "string"
+                  },
+                  "commit": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "commit",
+                  "tag",
+                  "version"
+                ]
+              }
+            },
+            "check": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "commit": {
+                      "type": "string"
+                    },
+                    "definition": {
+                      "type": "boolean"
+                    },
+                    "descends": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "commit",
+                    "definition",
+                    "descends"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "check",
+            "source",
+            "versions"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-check-backup-repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "check-backup-repository"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-plan-move": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "plan-move"
+        },
+        "result": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "needs": {
+                  "$ref": "#/$defs/needs"
+                }
+              },
+              "required": [
+                "needs"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "refusals": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/error"
+                  }
+                },
+                "freeBytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "freeBytes",
+                "refusals"
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-record-backup-repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "record-backup-repository"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
+    },
+    "reply-take-over": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "take-over"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspaces": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "nameTaken": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kept": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "template",
+                      "backup-repository",
+                      "policy-settings"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "message",
+                  "name"
+                ]
+              }
+            }
+          },
+          "required": [
+            "kept",
+            "nameTaken",
+            "workspaces"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ]
     }
   },
   "examples": [
@@ -1397,7 +2389,9 @@
           "ended": false
         }
       ],
-      "assignmentRevision": 11
+      "assignmentRevision": 11,
+      "processId": "0000000000000000000000000000000c",
+      "takeover": null
     },
     {
       "type": "welcome",
@@ -1472,22 +2466,6 @@
         "data": {
           "text": "building"
         }
-      }
-    },
-    {
-      "type": "reply",
-      "id": "0000000000000000000000000000000b",
-      "result": {
-        "jobId": "0000000000000000000000000000000a"
-      }
-    },
-    {
-      "type": "reply",
-      "id": "0000000000000000000000000000000b",
-      "error": {
-        "kind": "workspace-busy",
-        "message": "workspace sample already has a job",
-        "activeJobId": "0000000000000000000000000000000c"
       }
     },
     {
@@ -1669,13 +2647,25 @@
           "containerNames": [
             "sample"
           ],
+          "volumes": [
+            {
+              "name": "sample-data",
+              "bytes": 4096
+            }
+          ],
+          "externalVolumes": [
+            "shared-cache"
+          ],
           "bindSources": [
             "/srv/shared"
           ],
           "networks": [
             "workspaces"
           ]
-        }
+        },
+        "copies": [
+          "sample-data"
+        ]
       }
     },
     {
@@ -1754,7 +2744,490 @@
             "templateSource": "github.com/example-org/template",
             "backupRepositoryId": "backups"
           }
+        ],
+        "offerId": "0000000000000000000000000000000c"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "create",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {
+          "template": {
+            "version": "1.4.0",
+            "tag": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "upgrade",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {
+          "template": {
+            "version": "1.4.0",
+            "tag": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          },
+          "reanswer": false
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "commit",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {
+          "message": "docs: note"
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "apply-branch",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {
+          "branch": "review"
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "move-backup",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {
+          "destination": {
+            "url": "https://github.com/example-org/other-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "move-copy",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {
+          "side": "source",
+          "copyId": "0000000000000000000000000000000c",
+          "volume": null,
+          "pass": "content",
+          "changedSince": "2026-01-01T00:00:00Z"
+        },
+        "moveId": "0000000000000000000000000000000b"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "move-start",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {},
+        "moveId": "0000000000000000000000000000000b"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "remove-copy",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {
+          "volumes": [
+            "sample-data"
+          ]
+        }
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "result": {
+        "jobId": "0000000000000000000000000000000a"
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "job-events",
+      "result": {
+        "lastEventId": 90
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "answer-job",
+      "result": {
+        "reply": {}
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "cancel-job",
+      "result": {}
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "assign",
+      "result": {
+        "revision": 12
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "pairing-token",
+      "result": {
+        "token": "example",
+        "expiresAt": "2026-01-01T00:05:00Z"
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "policies",
+      "result": {
+        "grant": {
+          "agents": [
+            "host-a"
+          ],
+          "policies": [
+            "workspace"
+          ],
+          "actions": [
+            "read",
+            "bind"
+          ]
+        },
+        "policies": [
+          {
+            "name": "workspace",
+            "valueNames": [
+              "xolotl_key_name"
+            ]
+          }
         ]
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-template",
+      "result": {
+        "source": "github.com/example-org/template",
+        "versions": [
+          {
+            "version": "1.4.0",
+            "tag": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
+        ],
+        "check": null
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-backup-repository",
+      "result": {}
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "plan-move",
+      "result": {
+        "refusals": [
+          {
+            "kind": "host-lacks-credential",
+            "message": "host-b does not offer the credential of backup repository Backups"
+          }
+        ],
+        "freeBytes": 900000000000
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "record-backup-repository",
+      "result": {}
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "take-over",
+      "result": {
+        "workspaces": [
+          "sample"
+        ],
+        "nameTaken": [],
+        "kept": []
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "plan-move",
+      "result": {
+        "needs": {
+          "bytes": 139536847581,
+          "containerNames": [
+            "sample"
+          ],
+          "volumes": [
+            {
+              "name": "sample-data",
+              "bytes": 4096
+            }
+          ],
+          "externalVolumes": [
+            "shared-cache"
+          ],
+          "bindSources": [
+            "/srv/shared"
+          ],
+          "networks": [
+            "workspaces"
+          ]
+        }
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "error": {
+        "kind": "workspace-busy",
+        "message": "workspace sample already has a job",
+        "activeJobId": "0000000000000000000000000000000c"
       }
     }
   ]

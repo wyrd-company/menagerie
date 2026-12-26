@@ -40,6 +40,12 @@ findings:
       database-rows-at-each-end: 192153
     notes: >-
       A process inserted rows into a SQLite database throughout the live pass. After it stopped, the second pass copied four files. Names, types, modes, numeric owners, link counts, times and sizes were then the same for every entry, a folder deleted after the first pass was gone, a hard link was still one, and a file only root can read had arrived. `pragma integrity_check` answered `ok` for both databases, with the same number of rows.
+  changes-without-a-new-size-or-time:
+    verdict: missed by default, found with two options
+    measurements:
+      files-changed-in-three-hours: 8314 files, 123 MB, listed in 1.4 s, in a folder of more than 1.3 million files
+    notes: >-
+      `rsync` compares times in whole seconds. A second pass missed a byte changed within the same second as the copied version, and copied it with `--modify-window=-1`. With the time also set back to the nanosecond, that pass missed it too, and a pass with `--checksum` over the files whose status changed since the first pass began copied it. A comparison then reported only the folder's own time, so the content pass runs before the full one.
   scan-time:
     verdict: small against a build
     measurements:

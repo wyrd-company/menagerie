@@ -2,6 +2,8 @@ $schema: https://refinery.systems/ontology/specification
 relationships:
   references:
     - menagerie
+    - controller-and-agents
+    - workspace-moves
     - t3-code-pairing-token
     - configuration
     - job-without-timeout-blocks-workspace
@@ -384,7 +386,8 @@ description: >-
   `branch`, and the interview operations `create`, which also names a
   registered template's `templateId` and optionally a registered backup
   repository's `backupRepositoryId`, and `upgrade`, which takes no
-  `templateId` and an optional boolean `reanswer`. Any other operation is refused as
+  `templateId` and an optional boolean `reanswer`, and `move` and
+  `remove-copy`, which the section "Moves" describes. Any other operation is refused as
   `unknown-operation`. The service acquires the workspace's job slot before
   any work begins. A workspace has at most one unfinished job; another
   request for it gets 409 `workspace-busy` with the holder's id, while other
@@ -562,8 +565,9 @@ description: >-
   only an untouched document question is left out, so the template service
   reads its input file. Another client may leave a question out to take
   its default. The body carries the whole session, so
-  it has no size bound, as the template service has none; the reply is
-  read whole for the same reason. It answers 200 with the next reply's
+  its only size bound is the 64 MiB of a message to the workspace's agent, past
+  which it is refused with 413 `answer-too-large` and the job keeps waiting; the reply is
+  read whole. It answers 200 with the next reply's
   exact text and appends it as an event. Only a waiting job takes an
   answer, one at a time; any other answer is 409 `job-not-waiting`, a
   malformed body 400 `invalid-request`, an unknown job 404. A template
@@ -572,7 +576,7 @@ description: >-
   `template-service-unavailable`; in both cases the job keeps waiting. A
   flow `stop` or `abort` ends the job as `ended` with nothing written.
 
-  `POST /api/jobs/{id}/cancel` takes no body. It cancels a create interview while it is waiting for answers, with the same one-request-at-a-time rule as answers. It returns 204 once the job has ended as `ended` and the workspace name is available again. An unknown job returns 404 `job-not-found`; a job other than a create waiting for answers returns 409 `job-not-waiting`.
+  `POST /api/jobs/{id}/cancel` takes no body. It cancels a create interview while it is waiting for answers, with the same one-request-at-a-time rule as answers, and a `move` as the section "Moves" says. It returns 204 once the job has ended as `ended` and the workspace name is available again. An unknown job returns 404 `job-not-found`; a job that is neither a create waiting for answers nor a move returns 409 `job-not-waiting`.
 
   The result event of a job that reached generation or apply adds `apply`, containing the template service's `{"outcome","files","recordPath","messages","hooks","conflicts"}`.
 
@@ -1022,6 +1026,12 @@ description: >-
   The service also serves the built web UI when one is supplied: `/assets/*`
   from the build, and `index.html` for `/`, `/create` and
   `/workspaces/{name}/upgrade`.
+
+
+  Hosts. A workspace has `host`, `{name, connected, reportedAt}`, and its other members are as that host last reported them. `POST /api/jobs` with `create` takes `host`, which may be left out while one host is approved; without it otherwise the request is 400 `invalid-request`. A name that a workspace on any host has is 409 `workspace-exists`. A request that needs a host that is not connected is 503 `host-offline`, and one that needs a credential the host does not offer is 409 `host-lacks-credential`, both before any job. A check that no connected host can run is 503 `host-unavailable`. A job whose agent's process ended fails as `agent-restarted`. `GET /api/hosts` answers `{controllerHostKey, hosts, pending}`. A host has `name`, `fingerprint`, `connected`, `reportedAt`, `updateNeeded`, `menagerieVersion`, `architecture`, `freeBytes`, `credentials`, `workspaces`, `nameTaken`, `copies` and `takeover`, which is null or has `state`, `waiting` or `done`, what it waits for, and its report. A pending key has `name`, `fingerprint`, `address` and `replaces`, whether an approved host has the name. `POST /api/hosts/{name}/approvals` takes `fingerprint` and answers 204, or 404 `unknown-host` when no such key is pending. `DELETE /api/hosts/{name}/approvals/{fingerprint}` rejects a pending key with 204. `POST /api/hosts/{name}/takeover` takes the `offerId` the report names, confirms a takeover that leaves names taken, and answers 204. `DELETE /api/hosts/{name}` removes a host with 204. While the host has a workspace, a copy or an unfinished move it is 409 `host-in-use`, except that a host that is not connected is removed when the body has `confirmOff` with its name. Each template and backup repository has `unusableOn`, the names of the hosts that do not offer its credential. Each policy has `notGrantedOn`, the names of the connected hosts whose grant does not cover it, and `inGrant` is true when one covers it. `GET /api/credentials` answers the credentials all connected hosts offer, each with `hosts`.
+
+
+  Moves. `POST /api/workspaces/{name}/move-plans` takes `host` and answers 200 with `{refusals, bytes, sourceArchitecture, architecture, bindSources, volumes, externalVolumes}`, where each refusal is `{kind, message}` and each volume `{name, bytes, selected}`. `POST /api/jobs` with `move` takes `host` and `volumes`, a list of names from the plan. It makes the plan again and answers 409 `move-refused` with its refusals in the message when there are any. The workspace's own host is 409 `host-unchanged`. The job's phases are `check`, `copy`, `build`, `stop`, `final-copy`, `start`, `switch`, `release` and `undo`, and it is `running` in each. While it is unfinished, every other operation on the workspace is 409 `workspace-moving` with the move's job ID. `POST /api/jobs/{id}/cancel` on a move answers 202 and undoes it, and the job ends as `ended`; from `switch` on it is 409 `move-switched`. A move that failed and was undone fails with the `error.kind` of the step that failed, or `move-failed`. While an undo waits for a destination that is away, the job has `waitingFor` `destination`, and `POST /api/jobs/{id}/destination-off` answers 204 and lets the undo go on; at any other time it is 409 `job-not-waiting`. A workspace has `copies`, each `{host, state, bytes, volumes, at}` with `state` `old` or `incomplete`. `POST /api/jobs` with `remove-copy` takes `workspace`, the copy's name, and `host`, and also removes a `nameTaken` folder. Its phases are `unbind`, `remove-container` and `remove-folder`. A name with no copy there is 404 `unknown-copy`.
 validation-criteria: >-
   `go test ./backend/internal/api/` checks that the routes the server
   registers equal the OpenAPI paths and methods, and exercises each response

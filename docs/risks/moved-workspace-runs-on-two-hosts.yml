@@ -5,7 +5,7 @@ relationships:
 slug: moved-workspace-runs-on-two-hosts
 title: A move leaves a workspace running on two hosts
 description: >-
-  Two running copies of a workspace diverge, act twice on the outside world and overwrite each other's backup branch. A host that loses its connection or restarts during a move could start its copy again. Mitigation: the source agent records that it holds the workspace, and removes its container's restart policy, before the destination starts anything; the destination's container has no restart policy until the move is recorded; and a move that is undone starts the source only after the destination confirmed its container is gone. A manager can confirm instead that the destination host is off, and is told what follows if it is not.
+  Two running copies of a workspace diverge, act twice on the outside world and overwrite each other's backup branch. A host that loses its connection or restarts during a move could start its copy again. Mitigation: the source agent records that it holds the workspace, and removes its containers' restart policies, before the destination starts anything; the destination's containers have no restart policy until the move is recorded; and a move that is undone after the destination was told to start starts the source only once the destination confirmed that every container is gone. A manager can confirm instead that the destination host is off, and is told what follows if it is not.
 categories:
   - operational
 likelihood: 1
