@@ -178,8 +178,9 @@ proposed-design:
   terms: >-
     A workspace is a folder under the workspace root, generated from a Toha
     template, together with the devcontainer it defines. Every folder directly
-    under the workspace root is a workspace, unless its name starts with a dot:
-    such a folder belongs to the host, or a move left it as a copy. Its git repository tracks only
+    under the workspace root is a workspace, with two exceptions: a folder whose
+    name starts with a dot belongs to the host, and a folder the agent has marked
+    as an old or incomplete copy is left from a move (see `workspace-moves`). Its git repository tracks only
     the files the template generated; repositories cloned inside the workspace
     are ignored by the template's `.gitignore`.
   screens: >-

@@ -466,13 +466,8 @@ description: >-
   long-running threshold passed while the job ran is alerted once, before
   any `job-failed` alert, at the latest when the job ends. A job's final
   step, `move-backup`'s `switch` record, settles the running time before
-  it begins, and the limits keep counting while it runs: when a limit's
-  timer runs, which can be after the limit passed, it cancels the job's
-  context, and a step that the cancellation interrupts, such as one
-  waiting for the database connection, records nothing and the job times
-  out. A step that records decides the outcome:
-  the job succeeds even if a limit passed while the step ran, so the
-  job's outcome agrees with what the step recorded. The slot is
+  it begins, and no limit counts from then on, so the job's outcome is what
+  the step recorded. The slot is
   released when the work returns, never before, so work that ignores
   cancellation keeps its workspace busy.
   A cancelled generate or apply revokes its hook token and kills and
