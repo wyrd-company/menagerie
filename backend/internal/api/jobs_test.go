@@ -105,15 +105,21 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 	f := newFixture(t, nil)
 	f.register(t)
 	const request = `{"operation":"create","workspace":"new","templateId":"sample"}`
-	asked := 0
+	asked, second := 0, false
 	f.operations["create"] = func(ctx context.Context, _ agentprotocol.StartJob) (jobs.Runner, error) {
+		if second {
+			t.Error("the agent is asked for the second create")
+			return nil, errors.New("asked twice")
+		}
 		asked++
 		if claimed, err := f.data.Claimed(ctx, "new"); err != nil || !claimed {
 			t.Errorf("the agent is asked before the name is taken: %v", err)
 		}
+		second = true
 		if resp, data := f.do(t, "POST", "/api/jobs", request); resp.StatusCode != http.StatusConflict || !strings.Contains(string(data), `"workspace-exists"`) {
 			t.Errorf("a second create: %d %s", resp.StatusCode, data)
 		}
+		second = false
 		return nil, &agentprotocol.Error{Kind: "workspace-exists", Message: "workspace new already exists"}
 	}
 	for range 2 {
