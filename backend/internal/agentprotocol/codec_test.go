@@ -115,6 +115,10 @@ func TestEncodeKeepsWhatItCarries(t *testing.T) {
 	}
 }
 
+// designLimit is the most bytes the specification lets a message have, so that a
+// test fails when the code's differ.
+const designLimit = 64 << 20
+
 // longLine is a message that has size bytes as a line, without its end, and
 // the opaque value that makes it so.
 func longLine(size int) (line, data []byte) {
@@ -125,7 +129,7 @@ func longLine(size int) (line, data []byte) {
 
 func TestTheLargestMessageIsRead(t *testing.T) {
 	t.Parallel()
-	line, _ := longLine(MaxLine)
+	line, _ := longLine(designLimit)
 	read, err := ReadLine(bufio.NewReaderSize(io.MultiReader(bytes.NewReader(line), strings.NewReader("\n")), 64<<10))
 	if err != nil || !bytes.Equal(read, line) {
 		t.Fatalf("read %d bytes, %v", len(read), err)
@@ -133,11 +137,15 @@ func TestTheLargestMessageIsRead(t *testing.T) {
 	if _, err := Decode(Agent, read); err != nil {
 		t.Error(err)
 	}
+	line = append(line, ' ')
+	if _, err := ReadLine(bufio.NewReaderSize(io.MultiReader(bytes.NewReader(line), strings.NewReader("\n")), 64<<10)); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("one byte more was read: %v", err)
+	}
 }
 
 func TestTheLargestMessageIsSent(t *testing.T) {
 	t.Parallel()
-	want, data := longLine(MaxLine)
+	want, data := longLine(designLimit)
 	line, err := Encode(Agent, JobEvent{JobID: testID, Event: Event{ID: 1, Type: "log", Data: data}})
 	if err != nil || !bytes.Equal(line, append(want, '\n')) {
 		t.Errorf("a message of 64 MiB: %d bytes written, %v", len(line), err)
@@ -146,16 +154,20 @@ func TestTheLargestMessageIsSent(t *testing.T) {
 
 func TestALargerMessageIsNotSent(t *testing.T) {
 	t.Parallel()
-	_, data := longLine(MaxLine + 1)
+	_, data := longLine(designLimit + 1)
 	if _, err := Encode(Agent, JobEvent{JobID: testID, Event: Event{ID: 1, Type: "log", Data: data}}); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("one byte more than 64 MiB: %v", err)
 	}
 }
 
-// endless is a stream of one line that never ends.
+// endless is a stream of one line that never ends. It fails a reader that goes
+// on far past the limit.
 type endless struct{ read int }
 
 func (e *endless) Read(p []byte) (int, error) {
+	if e.read > designLimit+1<<20 {
+		return 0, errors.New("the reader goes on past the limit")
+	}
 	for i := range p {
 		p[i] = 'x'
 	}
@@ -180,9 +192,6 @@ func TestReadLine(t *testing.T) {
 	long := &endless{}
 	if _, err := ReadLine(bufio.NewReader(long)); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("a line that never ends: %v", err)
-	}
-	if long.read > MaxLine+1<<20 {
-		t.Errorf("read %d bytes of a line over the limit", long.read)
 	}
 }
 

@@ -3,7 +3,11 @@ package agentsession
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -263,6 +268,42 @@ func TestARemovalDuringTheLookupIsSeen(t *testing.T) {
 	}
 }
 
+// TestARetiredKeysVersionIsNotReported retires a key between its first lookup and
+// a hello of another version, with a session of the host running. The version is
+// reported only for a key that is approved still, and never ends that session.
+func TestARetiredKeysVersionIsNotReported(t *testing.T) {
+	t.Parallel()
+	for _, retired := range []bool{true, false} {
+		known := &approvals{answer: func(n int, _ Peer) (bool, error) { return n < 4 || !retired, nil }}
+		c, address := listen(t, known)
+		told := make(chan Peer, 2)
+		c.opts.ProtocolDiffers = func(_ context.Context, peer Peer, version int) {
+			if version != 2 {
+				t.Errorf("version %d was reported", version)
+			}
+			told <- peer
+		}
+		c.greeted(t, c.agent(t, address, testHost)).expect(welcomeText)
+		eventually(t, "the session", c.has("started"))
+		d := c.agent(t, address, testHost)
+		p := dialPeer(t, d.Dial)
+		p.send(otherHello)
+		p.expect(map[bool]string{true: "", false: differs}[retired])
+		p.close()
+		switch peer := (Peer{}); {
+		case retired && len(told) > 0:
+			t.Errorf("the version of %+v was reported", <-told)
+		case !retired:
+			if peer = <-told; peer.Fingerprint != ssh.FingerprintSHA256(d.Key.PublicKey()) || peer.Name != testHost {
+				t.Errorf("the version was reported of %+v", peer)
+			}
+		}
+		if _, ok := c.Session(testHost); !ok || !c.has("started")() {
+			t.Error("the running session ended")
+		}
+	}
+}
+
 // signedByAnother offers one key and signs with another.
 type signedByAnother struct {
 	ssh.Signer
@@ -304,6 +345,117 @@ func TestOnlyANameOfAHostGetsIn(t *testing.T) {
 	}
 }
 
+// TestOnlyAnEd25519KeyGetsIn dials with a key of another kind.
+func TestOnlyAnEd25519KeyGetsIn(t *testing.T) {
+	t.Parallel()
+	known := &approvals{answer: func(int, Peer) (bool, error) { return true, nil }}
+	c, address := listen(t, known)
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.agent(t, address, testHost)
+	if d.Key, err = ssh.NewSignerFromKey(private); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := d.Dial(t.Context()); err == nil {
+		_ = conn.Close()
+		t.Error("an ECDSA key got in")
+	}
+	if peers := known.peers(); len(peers) != 0 {
+		t.Errorf("the controller was told of %+v", peers)
+	}
+}
+
+// TestASilentConnectionIsClosed connects each end of SSH to one that says
+// nothing, and an agent that opens no session. A controller that stops does not
+// wait for such a connection.
+func TestASilentConnectionIsClosed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c := newRig(t)
+		network := newMemory()
+		go func() { _ = c.Serve(network) }()
+		closesAfter := func(want time.Duration, conn net.Conn) {
+			t.Helper()
+			began := time.Now()
+			_, _ = io.Copy(io.Discard, conn)
+			if got := time.Since(began); got != want {
+				t.Errorf("the connection closed after %v, not %v", got, want)
+			}
+		}
+		silent, err := network.dial(t.Context(), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closesAfter(designSilence, silent)
+
+		began := time.Now()
+		tcp, err := network.dial(t.Context(), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, _, _, err := ssh.NewClientConn(tcp, "", &ssh.ClientConfig{User: testHost, Auth: []ssh.AuthMethod{ssh.PublicKeys(newKey(t))}, HostKeyCallback: ssh.FixedHostKey(c.opts.HostKey.PublicKey())})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Wait()
+		if got := time.Since(began); got != designSilence {
+			t.Errorf("an agent that opens no session was closed after %v", got)
+		}
+
+		// A server that accepts and says nothing.
+		deaf := newMemory()
+		go func() {
+			if tcp, err := deaf.Accept(); err == nil {
+				_, _ = io.Copy(io.Discard, tcp)
+			}
+		}()
+		began = time.Now()
+		if _, err := (SSH{Name: testHost, Key: newKey(t), dial: deaf.dial}).Dial(t.Context()); err == nil {
+			t.Error("a silent server answered")
+		}
+		if got := time.Since(began); got != designSilence {
+			t.Errorf("the agent waited %v for a silent server", got)
+		}
+
+		last, err := network.dial(t.Context(), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		began = time.Now()
+		c.stop()
+		c.Wait()
+		if got := time.Since(began); got != 0 {
+			t.Errorf("the controller took %v to stop", got)
+		}
+		closesAfter(0, last)
+	})
+}
+
+// TestAStopDuringTheKeyLookup is the table's row "key": it stops the controller
+// while it asks whether the key is approved. The connection comes no further.
+func TestAStopDuringTheKeyLookup(t *testing.T) {
+	t.Parallel()
+	var c *rig
+	known := &approvals{answer: func(int, Peer) (bool, error) { c.stop(); return true, nil }}
+	c, address := listen(t, known)
+	p := newPeer(t, nil)
+	if conn, err := c.agent(t, address, testHost).Dial(t.Context()); err == nil {
+		p = newPeer(t, conn)
+		p.send(helloText)
+		if got := p.read(); got != "" && got != shuttingDown {
+			t.Errorf("the agent read %q", got)
+		}
+		p.close()
+	}
+	c.Wait()
+	if !c.has()() || len(known.peers()) != 1 {
+		t.Errorf("asked %d times, and the handler got %q", len(known.peers()), c.said)
+	}
+}
+
 // TestTheAgentsPortDoesNothingElse asks an approved agent's connection for
 // what an SSH server can do.
 func TestTheAgentsPortDoesNothingElse(t *testing.T) {
@@ -326,9 +478,9 @@ func TestTheAgentsPortDoesNothingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, ask := range map[string]func() error{
-		"a command":         func() error { return session.Start("id") },
-		"another subsystem": func() error { return session.RequestSubsystem("sftp") },
-		"an environment":    func() error { return session.Setenv("A", "b") },
+		"a command of the subsystem's name": func() error { return session.Start(agentprotocol.Subsystem) },
+		"another subsystem":                 func() error { return session.RequestSubsystem("sftp") },
+		"an environment":                    func() error { return session.Setenv("A", "b") },
 	} {
 		if err := ask(); err == nil {
 			t.Errorf("it runs %s", name)

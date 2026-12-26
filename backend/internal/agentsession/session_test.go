@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"reflect"
 	"slices"
 	"strings"
@@ -95,6 +97,7 @@ func TestNothingIsHandledBeforeStartingReturned(t *testing.T) {
 			p.read()
 		}), func(a *agentRig) { slow(&a.side, func() {}) })
 		<-played
+		time.Sleep(time.Second)
 		setUpFirst(t, &a.side, "answer", "set up", "started")
 	})
 }
@@ -335,6 +338,8 @@ func TestReportsArriveInOrder(t *testing.T) {
 			if _, err := Call(ctx, s, agentprotocol.Assign{Revision: 1}); err != nil {
 				t.Error(err)
 			}
+			// The reports have arrived by now, and wait.
+			time.Sleep(time.Second)
 			c.note("assigned")
 		}
 		c.received = func(ctx context.Context, s *Session, _ agentprotocol.Report) {
@@ -368,6 +373,7 @@ func TestReportsArriveInOrder(t *testing.T) {
 		for i := range 50 {
 			want = append(want, fmt.Sprintf("event %d", i+1))
 		}
+		time.Sleep(2 * time.Second)
 		c.expect(t, want...)
 	})
 }
@@ -554,6 +560,85 @@ func TestTheEndOfASessionLeavesARequestUnknown(t *testing.T) {
 	})
 }
 
+// replyTo is a valid reply to the request on a line, as method.
+func replyTo(t *testing.T, line, method, result string) string {
+	t.Helper()
+	var request struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(line), &request); err != nil {
+		t.Errorf("no request: %q", line)
+	}
+	return `{"type":"reply","id":"` + request.ID + `","method":"` + method + `","result":` + result + `}`
+}
+
+// TestAReplyHasItsRequestsMethod answers a waiting request with its ID and the
+// valid reply of another method, on both sides.
+func TestAReplyHasItsRequestsMethod(t *testing.T) {
+	t.Parallel()
+	refused := func(t *testing.T, s *side, asked error) {
+		t.Helper()
+		var invalid *agentprotocol.InvalidError
+		if err := s.cause(t); !errors.As(err, &invalid) || invalid.Path != "/id" {
+			t.Errorf("the session of %s ended with %v", s.name, err)
+		}
+		if !errors.Is(asked, ErrEnded) {
+			t.Errorf("the request of %s ended with %v", s.name, asked)
+		}
+	}
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		p := dialPeer(t, over.dial(t, c.Controller, testHost))
+		p.send(helloText)
+		p.expect(welcomeText)
+		go func() { p.send(replyTo(t, p.read(), "check-backup-repository", `{}`)) }()
+		_, err := c.session(t).call(t.Context(), agentprotocol.CancelJob{JobID: jobA})
+		refused(t, &c.side, err)
+
+		a := newAgent(t, over.script(t, func(p *peer) {
+			defer p.close()
+			p.read()
+			p.send(welcomeText)
+			p.send(replyTo(t, p.read(), "take-over", `{"workspaces":[],"nameTaken":[],"kept":[]}`))
+			p.read()
+		}), nil)
+		_, err = a.session(t).call(t.Context(), agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"})
+		a.stop()
+		refused(t, &a.side, err)
+	})
+}
+
+// TestAReplyBeforeTheEndCounts has a reply and the end of the session come
+// together, before the one who asked looks. The request has its answer, not an
+// unknown outcome. It plays the writer and the reader itself, because over a
+// connection the two seldom come so close.
+func TestAReplyBeforeTheEndCounts(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		for range 500 {
+			_, conn := net.Pipe()
+			s := newSession(t.Context(), nil, agentprotocol.Controller, testHost, conn, Handler{}, nil)
+			s.open = true
+			go func() {
+				synctest.Wait() // The request waits for the writer.
+				s.mu.Lock()
+				var id string
+				for id = range s.waiting {
+				}
+				s.mu.Unlock()
+				<-s.lines
+				if err := s.deliver(agentprotocol.Reply{ID: id, Method: "cancel-job", Result: agentprotocol.CancelJobResult{}}); err != nil {
+					t.Error(err)
+				}
+				s.end(io.EOF)
+			}()
+			if _, err := s.call(t.Context(), agentprotocol.CancelJob{JobID: jobA}); err != nil {
+				t.Fatalf("the request ended with %v", err)
+			}
+		}
+	})
+}
+
 // TestARequestCanBeGivenUp ends a request's own context. Its late reply does
 // not end the session.
 func TestARequestCanBeGivenUp(t *testing.T) {
@@ -653,7 +738,7 @@ func TestAPingIsAnswered(t *testing.T) {
 		}
 		for i := range 2 {
 			line, err = agentprotocol.ReadLine(p.lines)
-			if want := time.Duration(i+1) * 15 * time.Second; err != nil || string(line) != `{"type":"ping"}` || time.Since(began) != want {
+			if want := time.Duration(i+1) * designPing; err != nil || string(line) != `{"type":"ping"}` || time.Since(began) != want {
 				t.Errorf("after %v the side sent %q (%v)", time.Since(began), line, err)
 			}
 		}
