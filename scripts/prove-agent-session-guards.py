@@ -4,16 +4,19 @@
 Run from any directory:
   python3 scripts/prove-agent-session-guards.py --report report.json
 Each mutant breaks one guard in an overlay, so the source stays unchanged, and
-has to fail the test that names what the guard is for. The report starts failed
+has to fail the test that names what the guard is for by one of that test's own
+assertions, as scripts/prove-template-version-guards.py reads them. A run that
+panics, times out or does not compile proves nothing. The report starts failed
 and passes only after the baseline passed and every mutant failed its test.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,15 +100,30 @@ MUTANTS = [
 ]
 
 
+def load_reader():
+    """The assertion reader whose self-test runs in task test:scripts."""
+    path = ROOT / "scripts/prove-template-version-guards.py"
+    spec = importlib.util.spec_from_file_location("version_guards", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(module)
+    return module
+
+
+READER = load_reader()
+
+
 def test(package, name, overlay=None):
-    command = ["nice", "-n", "15", "go", "test", "-count=1", "-timeout=60s", "-run", f"^{name}$"]
+    command = ["nice", "-n", "15", "go", "test", "-json", "-count=1", "-timeout=60s", "-run", f"^{name}$"]
     if overlay:
         command.append(f"-overlay={overlay}")
     command.append("./" + package)
     env = dict(os.environ, GOFLAGS="-p=2", GOMAXPROCS="4")
     result = subprocess.run(command, cwd=ROOT, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
-    return result.returncode, result.stdout
+    events = READER.go_events(result.stdout)
+    output = "".join(e.get("Output", "") for e in events) or result.stdout
+    return result.returncode, events, output
 
 
 def mutate(scratch, mutant):
@@ -117,10 +135,18 @@ def mutate(scratch, mutant):
     changed.write_text(source.replace(before, after))
     overlay = Path(scratch) / (name + ".json")
     overlay.write_text(json.dumps({"Replace": {str(ROOT / file): str(changed)}}))
-    code, output = test(str(Path(file).parent), guard, overlay)
-    killed = code != 0 and "[build failed]" not in output and (
-        re.search(rf"--- FAIL: {guard}\b", output) is not None or "panic: test timed out" in output)
-    return {"name": name, "test": guard, "killed": killed, "exitCode": code, "output": output[-4000:]}
+    code, events, output = test(str(Path(file).parent), guard, overlay)
+    assertion = READER.go_assertion(guard, events)
+    if code == 0:
+        verdict = "survived"
+    elif assertion is not None:
+        verdict = "killed"
+    elif "test timed out" in output:
+        verdict = "timed out"
+    else:
+        verdict = "failed without an assertion of its test"
+    return {"name": name, "test": guard, "verdict": verdict, "assertion": assertion,
+            "exitCode": code, "output": output[-4000:]}
 
 
 def main():
@@ -135,21 +161,22 @@ def main():
     save()
     for package in (PROTOCOL, SESSION):
         guards = sorted({m[4] for m in MUTANTS if str(Path(m[1]).parent) == package})
-        code, output = test(package, "(" + "|".join(guards) + ")")
-        report["baseline"].append({"package": package, "tests": guards, "exitCode": code, "output": output})
+        code, events, output = test(package, "(" + "|".join(guards) + ")")
+        report["baseline"].append({"package": package, "tests": guards, "exitCode": code, "output": output[-4000:]})
         save()
-        if code != 0 or "no tests to run" in output:
+        passed = {e.get("Test") for e in events if e.get("Action") == "pass"}
+        if code != 0 or not passed.issuperset(guards):
             raise SystemExit("The baseline failed: " + output)
     with tempfile.TemporaryDirectory(prefix="menagerie-agent-session-guards-") as scratch:
         with ThreadPoolExecutor(max_workers=4) as pool:
             for result in pool.map(lambda m: mutate(scratch, m), MUTANTS):
                 report["mutants"].append(result)
                 save()
-    survived = [m for m in report["mutants"] if not m["killed"]]
-    for m in survived:
-        print(f"{m['name']} survived {m['test']} or did not compile:\n{m['output']}")
-    if survived:
-        raise SystemExit(f"{len(survived)} of {len(MUTANTS)} mutants survived")
+    unproved = [m for m in report["mutants"] if m["verdict"] != "killed"]
+    for m in unproved:
+        print(f"{m['name']}, {m['test']}: {m['verdict']}\n{m['output']}")
+    if unproved:
+        raise SystemExit(f"{len(unproved)} of {len(MUTANTS)} guards are unproved")
     report["outcome"] = "passed"
     save()
     print(f"AGENT_SESSION_GUARDS_PASSED: {len(MUTANTS)} compiling mutants rejected")
