@@ -66,7 +66,7 @@ type Options struct {
 	Timeout time.Duration
 }
 
-// Webhook delivers alerts. It satisfies jobs.Alerts: its methods only
+// Webhook delivers alerts. It satisfies controller.Alerts: its methods only
 // queue the alert, so they never block.
 type Webhook struct {
 	url     string

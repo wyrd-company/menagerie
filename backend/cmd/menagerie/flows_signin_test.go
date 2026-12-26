@@ -21,9 +21,8 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
-// TestSignedInManagersAnswerInterviewsOfAnySize serves newHandler, the
-// composition run serves, with a template service that keeps
-// asking. A manager's answer far above the job-request bound reaches the
+// TestSignedInManagersAnswerInterviewsOfAnySize serves the workspace API
+// as run composes it, with a template service that keeps asking. A manager's answer far above the job-request bound reaches the
 // template service whole; an anonymous or cross-site answer never does.
 func TestSignedInManagersAnswerInterviewsOfAnySize(t *testing.T) {
 	sockDir, err := os.MkdirTemp("", "ts")

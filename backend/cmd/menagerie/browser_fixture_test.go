@@ -6,7 +6,7 @@ package main
 // browser run (web/test/integrated). It is test-only: everything it starts
 // is disposable and every key is generated here; no credential is read.
 //
-//   - the workspace service composed by newHandler from a configuration file
+//   - the workspace service composed as run does from a configuration file
 //     loaded by config.Load, serving the built UI from web.FS
 //   - the real template service binary (MENAGERIE_TEMPLATE_SERVICE) on its
 //     Unix socket, and the generic sample template, tagged 1.0.0, on an
