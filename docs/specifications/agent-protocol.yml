@@ -1,0 +1,21 @@
+$schema: https://refinery.systems/ontology/specification
+relationships:
+  references:
+    - controller-and-agents
+    - workspace-moves
+    - workspace-api
+format: json-schema
+description: |-
+  The messages an agent and the controller exchange, defined by `agent-protocol.message.schema.json`. The `controller-and-agents` design says what they are for.
+
+  The agent opens an SSH connection to the controller, with its name as the user name and its key, and opens the subsystem `menagerie-agent`. Each message is one JSON object on one line of at most 64 MiB, in UTF-8, which leaves room for an interview whose answers hold whole documents. The controller refuses an answer that would not fit before it sends it, and an agent fails a job whose interview reply would not fit, so neither ends the session. An agent in the controller's process exchanges the same lines over a pipe. A message with an unknown member, an unknown type or an invalid value ends the session.
+
+  The agent's first message is `hello`. The controller reads its `type` and `protocol` first and checks the rest against the schema only when the version is its own. `hello` keeps those two members, and `goodbye` its form, in every version. The controller answers with `welcome`, or with `goodbye` and a reason, and closes the session. Until `welcome` neither side sends anything else. `goodbye` also ends a running session, with the reason `replaced` when the same agent connects again, `host-removed` when a manager removes the host, and `shutting-down` when the controller stops.
+
+  After it, either side sends `request`, and the other answers with one `reply` that has the same `id` and `method`, in any order. A `reply` has the method's `result` or an `error`, never both. An `error` has the kind and message the workspace API answers with. A request without a reply when the session ends has an unknown outcome, and its sender may send it again in the next session, a `start-job` only to the same `processId`. Every request that changes something can be repeated: it names a job, a move or a revision, and a repetition answers as the first did.
+
+  An SSH channel of type `menagerie-copy`, whose extra data is a `copyId`, carries the bytes of one copy. Each of the two agents opens one, and the controller joins them. Bytes on it are `rsync`'s own.
+
+  The schema's `examples` hold a valid message of each type, of each request, of each reply and of each operation with parameters.
+validation-criteria: >-
+  A test validates each example against the schema, and passes each example through the Go types in both directions, so that the schema and the types have the same members. Session tests send an unknown member, an unknown type and a line over the limit, and expect the session to end. A `hello` of another version with members this one lacks gets `goodbye` with `protocol-differs`. A test sends each request that changes something twice and expects one effect and equal replies.

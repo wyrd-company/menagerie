@@ -11,15 +11,12 @@ relationships:
     - choose-a-backup-repository-per-workspace
     - choose-a-credential-per-backup-repository
     - let-managers-delete-mounted-workspaces
+    - controller-and-agents
+    - workspace-moves
   mitigates:
     - menagerie-data-loss
 objective: >-
-  Let a small group of trusted managers create, list, start, stop, rebuild,
-  upgrade and delete the workspaces of one shared fleet from a web UI, with
-  the credentials each workspace needs on its first start, register the
-  templates workspaces come from, roll workspaces forward to new template
-  versions, and choose each workspace's Wyrwood policies, so that no one
-  manages workspaces by hand on the host.
+  Let a small group of trusted managers create, list, start, stop, rebuild, upgrade and delete the workspaces of one or more hosts from a web UI, with the credentials each workspace needs on its first start, register the templates workspaces come from, roll workspaces forward to new template versions, and choose each workspace's Wyrwood policies, so that no one manages workspaces by hand on the host.
 background:
   problems:
     - Creating a workspace means running a Toha interview and a devcontainer
@@ -146,13 +143,10 @@ design-challenges:
     registered still at the URL the job checked. The record is the job's
     final step (`Run.Final` in the jobs package): it settles the job's time
     limits first, so a move past its limit times out and records nothing.
-    The limits keep counting while the record runs: when a limit's timer
-    runs, which can be after the limit passed, it cancels the job's
-    context, and a record that the cancellation interrupts, for example
-    while it waits for the database connection, records nothing and the
-    move times out. A record that commits decides the outcome, even past a
-    limit whose timer has not run, so a recorded switch is never reported
-    as a timeout. Every other failure is `backup-move-failed`, the workspace keeps its repository, and the
+    No limit counts from
+    then on, while the agent asks the controller to record the switch, so the
+    record decides the outcome and a recorded switch is never reported as a
+    timeout (see `controller-and-agents`). Every other failure is `backup-move-failed`, the workspace keeps its repository, and the
     message says so. The move never writes to the earlier repository, whose
     branch keeps the workspace's earlier backups for recovery. The job
     holds the workspace's job slot, so no commit or backup of the workspace
@@ -180,30 +174,13 @@ design-challenges:
     running workspace.
 proposed-design:
   high-level-overview: >-
-    One container image runs two services under a process supervisor. The
-    workspace service is written in Go. It serves the web UI, authenticates
-    users through OIDC, discovers workspaces, drives Docker through
-    devcontainer-builder, and owns git. The template service is written in
-    Rust. It embeds Toha and serves template interviews, generation and
-    upgrades to the workspace service over an internal API. Template hooks
-    and `initializeCommand` run in throwaway containers that the workspace
-    service starts. The container mounts the host Docker socket. Git access
-    goes through Wyrwood: its SSH-agent socket, or GitHub App installation
-    tokens signed through its vault socket. The workspace root is mounted at
-    the same path on the host and in the container. A workspace whose
-    definition has a provisioning declaration also gets a Xolotl client key
-    and a Wyrwood binding with the policies Menagerie selects for it, through
-    Wyrwood's public Go package and Xolotl's HTTP API, and its container
-    exists before its first start. The workspace service keeps its own data
-    in a SQLite database in Menagerie's data volume: the registered templates
-    and their versions, each workspace's template, applied version and policy
-    selection, the policy settings, and every binding and Xolotl key it
-    provisioned.
+    Menagerie has two roles, a controller and an agent on each host, which `controller-and-agents` defines. This design describes the work on one host and the rules of the data. In it, the interface, the API, sign-in and the registered data are the controller's part of the workspace service, and everything that touches a folder, Docker, Git, Wyrwood or Xolotl is the agent's. One container image runs two services under a process supervisor. The workspace service is written in Go. It serves the web UI, authenticates users through OIDC, discovers workspaces, drives Docker through devcontainer-builder, and owns git. The template service is written in Rust. It embeds Toha and serves template interviews, generation and upgrades to the workspace service over an internal API. Template hooks and `initializeCommand` run in throwaway containers that the workspace service starts. The container mounts the host Docker socket. Git access goes through Wyrwood: its SSH-agent socket, or GitHub App installation tokens signed through its vault socket. The workspace root is mounted at the same path on the host and in the container. A workspace whose definition has a provisioning declaration also gets a Xolotl client key and a Wyrwood binding with the policies Menagerie selects for it, through Wyrwood's public Go package and Xolotl's HTTP API, and its container exists before its first start. The workspace service keeps its own data in SQLite databases in Menagerie's data volume, one for each role: the registered templates and their versions, each workspace's template, applied version and policy selection, the policy settings, and every binding and Xolotl key it provisioned.
   terms: >-
     A workspace is a folder under the workspace root, generated from a Toha
     template, together with the devcontainer it defines. Every folder directly
-    under the workspace root is a workspace, unless its name starts with a dot:
-    such a folder belongs to the host. Its git repository tracks only
+    under the workspace root is a workspace, with two exceptions: a folder whose
+    name starts with a dot belongs to the host, and a folder the agent has marked
+    as an old or incomplete copy is left from a move (see `workspace-moves`). Its git repository tracks only
     the files the template generated; repositories cloned inside the workspace
     are ignored by the template's `.gitignore`.
   screens: >-
@@ -241,49 +218,9 @@ proposed-design:
     grant and those the settings name outside it, marks policies required,
     and creates, edits and removes policy groups.
   workspace-discovery: >-
-    The list is built from the workspace folders under the workspace root.
-    Each folder is joined to the container whose `devcontainer.local_folder` label equals
-    the folder path. Containers without such a label, or whose label points
-    outside the workspace root, are never shown. Each folder is also joined
-    to its workspace in Menagerie's data. A folder that has none gets one
-    when it is first listed: joined to the registered template whose source
-    its applied record names, with the applied version template-versions
-    gives it, no container name, no key, and a selection of the required
-    policies. A workspace in the data whose folder is gone and that still
-    holds a container name or a Xolotl key is listed as `no-folder`, so a
-    delete can remove what it holds. A workspace whose folder is gone, that
-    holds neither and that no create is making is removed from the data; a
-    create's own workspace is kept (see create-flow).
+    Each host's part of the list is built from the workspace folders under its workspace root, which its agent reports. A folder the agent has marked as an old or incomplete copy (see `workspace-moves`) is not one of them. Each folder is joined to the container whose `devcontainer.local_folder` label equals the folder path. Containers without such a label, or whose label points outside the workspace root, are never shown. Each folder is also joined to its workspace in Menagerie's data. A folder that has none gets one when it is first listed: joined to the registered template whose source its applied record names, with the applied version template-versions gives it, no container name, no key, and a selection of the required policies. A workspace in the data whose folder is gone and that still holds a container name or a Xolotl key is listed as `no-folder`, so a delete can remove what it holds. A workspace whose folder is gone, that holds neither and that no create is making is removed from the data; a create's own workspace is kept (see create-flow).
   menagerie-data: >-
-    The workspace service keeps its own data in one SQLite database,
-    `/var/lib/menagerie/state/menagerie.db`, through a Go library that needs
-    no cgo. The `state` folder is private to the services' user, and only
-    the workspace service opens the database: the template service,
-    devcontainers and throwaway containers never reach it. Every change is
-    one transaction and foreign keys are enforced, so a constraint, not a
-    scan of files, keeps these rules: a template has one registration per
-    source, a template that a workspace uses cannot be removed, a backup
-    repository has one registration per URL, a backup repository that a
-    workspace backs up to cannot be removed, and a
-    container name or a Xolotl key belongs to one workspace at a time. The
-    schema's version is the database's `user_version`; a start upgrades an
-    older schema in one transaction before it serves, and refuses a newer
-    one. The data holds the registered templates (see template-registry and
-    template-versions); the registered backup repositories (see
-    backup-repositories); the workspaces, keyed by folder name, each with
-    whether a create is making it, its template, its backup repository, the
-    version and commit last
-    applied, its Xolotl key, its per-binding values, its policy selection
-    and that selection's revision, the revision last applied to its binding
-    and the reason the last apply failed, whether its selection is still to
-    be imported, and the folder a delete began to remove; the container
-    names Menagerie bound, each with its workspace, the agent it was bound
-    on, whether it is the workspace's current one and the ID Wyrwood gave
-    its binding; the Xolotl
-    keys it issued, each with its workspace; and the policy settings with
-    their revision (see workspace-policies). A delete removes the
-    workspace's data with its folder. See the decision
-    keep-menagerie-data-in-sqlite.
+    The workspace service keeps its own data in SQLite, through a Go library that needs no cgo: the controller's in `/var/lib/menagerie/state/menagerie.db` and each agent's in `/var/lib/menagerie/state/agent.db`. The `data-ownership` section of `controller-and-agents` says which holds what, and this section says what the two hold together. The `state` folder is private to the services' user, and only the workspace service opens a database: the template service, devcontainers and throwaway containers never reach it. Every change is one transaction and foreign keys are enforced, so a constraint, not a scan of files, keeps these rules: a template has one registration per source, a template that a workspace uses cannot be removed, a backup repository has one registration per URL, a backup repository that a workspace backs up to cannot be removed, and a container name of one host or a Xolotl key belongs to one workspace at a time. The schema's version is the database's `user_version`; a start upgrades an older schema in one transaction before it serves, and refuses a newer one. The data holds the registered templates (see template-registry and template-versions); the registered backup repositories (see backup-repositories); the workspaces, keyed by folder name, each with whether a create is making it, its template, its backup repository, the version and commit last applied, its Xolotl key, its per-binding values, its policy selection and that selection's revision, the revision last applied to its binding and the reason the last apply failed, whether its selection is still to be imported, and the folder a delete began to remove; the container names Menagerie bound, each with its workspace, the agent it was bound on, whether it is the workspace's current one and the ID Wyrwood gave its binding; the Xolotl keys it issued, each with its workspace; and the policy settings with their revision (see workspace-policies). A delete removes the workspace's data with its folder. See the decision keep-menagerie-data-in-sqlite.
   internal-api: >-
     The template service listens on a Unix socket shared only with the
     workspace service and speaks JSON over HTTP. It exposes: read a template
@@ -835,29 +772,7 @@ proposed-design:
     reaches a log, an event or an error. No key or token is stored in the
     container. Menagerie's Wyrwood policy grants these reads and signatures.
   operator-authority: >-
-    Approval sets a grant on the operator key: the agents it may act for, the
-    policy names it may bind and its actions. Menagerie's grant is `read` and
-    `bind`, which makes, changes and removes bindings, for the agent of its
-    own host, for an allowlist of policies, with no policy write. The
-    allowlist is what managers choose from (see workspace-policies). A
-    binding that holds a policy outside the
-    allowlist is outside the grant, so Menagerie cannot change or remove its
-    own binding or any binding an operator made for something else. Each
-    workspace reads only its own Xolotl key through one shared policy with a
-    per-binding value, so no workspace needs a policy of its own and
-    Menagerie writes no policy. Authority over keys stays on this host through
-    a Xolotl key policy that only this host's workspaces use: the shared
-    Wyrwood policy fixes that key policy in its path, so the value names only
-    the key, and the scoped Xolotl key lists only that key policy, which
-    configuration names as `provisioning.xolotl.key-policy`. That key
-    policy grants only `proxy` and `mcp`, because Xolotl refuses a `keys` key
-    any other. Preparing a host creates both. Bindings Menagerie creates use `report`
-    enforcement, so Wyrwood never recreates a container during a job. The
-    grant has no default expiry, so that provisioning does not stop in
-    silence. An operator revokes it in the Wyrwood web interface. The audit
-    subject of each action is the key's label. A call outside the grant fails
-    the job and names the action. Xolotl's scoped key has the `keys` scope
-    for that key policy and can do nothing else.
+    Approval sets a grant on the operator key: the agents it may act for, the policy names it may bind and its actions. Menagerie's grant is `read` and `bind`, which makes, changes and removes bindings, for the agent of its own host, for an allowlist of policies, with no policy write. The allowlist is what managers choose from (see workspace-policies). A binding that holds a policy outside the allowlist is outside the grant, so Menagerie cannot change or remove its own binding or any binding an operator made for something else. Each workspace reads only its own Xolotl key through one shared policy with a per-binding value, so no workspace needs a policy of its own and Menagerie writes no policy. Authority over keys stays with Menagerie's workspaces through a Xolotl key policy that only they use, the same on every host so that a workspace keeps its key when it moves: the shared Wyrwood policy fixes that key policy in its path, so the value names only the key, and the scoped Xolotl key lists only that key policy, which configuration names as `provisioning.xolotl.key-policy`. That key policy grants only `proxy` and `mcp`, because Xolotl refuses a `keys` key any other. Preparing a host creates its operator key's grant and its scoped Xolotl key. Bindings Menagerie creates use `report` enforcement, so Wyrwood never recreates a container during a job. The grant has no default expiry, so that provisioning does not stop in silence. An operator revokes it in the Wyrwood web interface. The audit subject of each action is the key's label. A call outside the grant fails the job and names the action. Xolotl's scoped key has the `keys` scope for that key policy and can do nothing else.
   provisioning-clients: >-
     Wyrwood is reached through its public Go package, Xolotl through plain
     HTTP. Menagerie spawns no CLI. `POST /admin/keys` writes the client key
@@ -1013,15 +928,7 @@ proposed-design:
     restart. Ignored files, such as cloned repositories, are not in the
     backup and are lost.
   operations-and-jobs: >-
-    Each create, upgrade, apply-branch, start, stop, rebuild, commit,
-    apply-policies or delete is a job. A workspace has at
-    most one job at a time. Jobs and their logs are held in memory and
-    streamed to the UI. A restart of Menagerie drops job history. Optional
-    time limits, a default, per operation and per phase, count running time
-    only, never time waiting for answers; a job past one is cancelled
-    through its context and fails as timed-out once its work returns. An
-    optional webhook hears of every failed job and, past a threshold, of a
-    long-running one.
+    Each create, upgrade, apply-branch, start, stop, rebuild, commit, apply-policies or delete is a job. A workspace has at most one job at a time. A job runs on its workspace's host. Jobs and their logs are held in memory by the host's agent and streamed to the UI through the controller. A restart of the agent drops them, and a restart of the controller does not. Optional time limits, a default, per operation and per phase, count running time only, never time waiting for answers; a job past one is cancelled through its context and fails as timed-out once its work returns. An optional webhook hears of every failed job and, past a threshold, of a long-running one.
   commit-operation: >-
     The commit operation is a job of two phases. Its `commit` phase stages
     every change of the workspace, as `git add --all` would: untracked,
@@ -1459,23 +1366,7 @@ proposed-design:
     the `menagerie_managers` group claim. Every authenticated user is a
     manager.
   configuration: >-
-    Configuration names the workspace root, the
-    OIDC issuer and client, the Wyrwood consumer directory, the registry
-    credential secrets, the default runner image, the commit schedule, the
-    template version schedule, the socket folder, the GitHub App and
-    provisioning. Templates, their versions, the backup repositories, the
-    policy settings and the selections are Menagerie's data, never
-    configuration. Optional
-    `template-versions` has `every`, a duration, absent `1h`. Optional
-    `provisioning` has `readiness-wait`,
-    a duration, absent `2m`; `wyrwood`, with `controller`, the controller's
-    SSH address, `host-key`, its pinned host key, `agent`, the name of this
-    host's Wyrwood agent, and `operator-key`, the name or public key that
-    selects the operator key on `ssh-agent.sock`; and `xolotl`, with `url`,
-    `key-secret`, the `kv-mount` and `path` of the secret whose `api_key`
-    field holds the scoped key, and `key-policy`, the key policy of this
-    host's workspaces' client keys. Its `wyrwood` part is required for any
-    declaration, and its `xolotl` part for issuing workspaces' keys.
+    Configuration belongs to a role, as `controller-and-agents` lists. It names the workspace root, the OIDC issuer and client, the Wyrwood consumer directory, the registry credential secrets, the default runner image, the commit schedule, the template version schedule, the socket folder, the GitHub App and provisioning. Templates, their versions, the backup repositories, the policy settings and the selections are Menagerie's data, never configuration. Optional `template-versions` has `every`, a duration, absent `1h`. Optional `provisioning` has `readiness-wait`, a duration, absent `2m`; `wyrwood`, with `controller`, the controller's SSH address, `host-key`, its pinned host key, `agent`, the name of this host's Wyrwood agent, and `operator-key`, the name or public key that selects the operator key on `ssh-agent.sock`; and `xolotl`, with `url`, `key-secret`, the `kv-mount` and `path` of the secret whose `api_key` field holds the scoped key, and `key-policy`, the key policy of this host's workspaces' client keys. Its `wyrwood` part is required for any declaration, and its `xolotl` part for issuing workspaces' keys.
   templates-key: >-
     The workspace service refuses a configuration with a `templates` key. The error names the key and tells the operator to remove it because templates are registered in the web interface.
   workspace-repository-key: >-
@@ -1485,103 +1376,9 @@ proposed-design:
     imports nothing, and every start that finds the key logs one warning
     that says backup repositories are registered in the interface.
   first-start-import: >-
-    Menagerie's data takes over what a host of an earlier release keeps
-    elsewhere, with no step by hand. Imports 1, 2, 4 and 6 each have a mark in the
-    data and run in that order before the workspace service serves, at the first start
-    whose schema has them, each in one transaction with its mark. Import 5 runs for each workspace as it says. A start that
-    finds no database runs every import, so a lost data volume
-    recovers what the workspaces, their definitions, their containers and
-    Wyrwood still hold (see menagerie-data-loss).
-    1. Workspaces: each workspace folder gets its workspace, as
-    workspace-discovery gives one to a folder listed for the first time.
-    2. Provisioned names and keys: each workspace holds the names and keys
-    its retirement record file names, the name and the key its declaration
-    names, a block that is not valid included, and, when its definition
-    cannot be read and `provisioning.wyrwood` is configured, the names of
-    its containers. A declared name that a container outside the workspace
-    holds is not taken. A name or key that two workspaces would hold goes to
-    the one whose declaration names it; when both declarations name it, it
-    goes to the workspace whose container holds the name, else to the first
-    in name order, and the start log names both. The other workspace's next
-    provisioning job then fails in `read-definition`, as a name another
-    workspace holds. Each imported name is recorded on
-    `provisioning.wyrwood.agent`. Without that section, a name is recorded
-    with no agent, and the first start that has the section records its
-    agent for each; until then a job that would bind or unbind it fails as
-    `provisioning-unavailable`, and the name stays in the data. The name
-    the declaration names, once it has passed these checks, is the
-    workspace's current name, so an apply changes a running workspace's
-    binding with no start or rebuild; a name only a retirement record or a
-    container names is not current, and `retire` takes it. The folder a
-    retirement record names as being removed carries over. The
-    retirement record files are removed once the transaction commits.
-    4. Applied versions: each workspace with a registered template takes
-    its applied version from its applied record by the rule of
-    template-versions; a record that gives none leaves it unknown, with the
-    record's commit when the record names the template's source and a full
-    object id, and the template's next version check completes it. A
-    workspace with no registered template takes its applied version when it
-    joins one.
-    5. Selections and keys: each workspace's Xolotl key identity is the key
-    its declaration's `xolotl` member names, taken in one transaction with
-    the import's mark, and each workspace whose declaration names a
-    container name has its selection to import. Before its first apply or
-    provisioning job or selection change, and at each start while any is
-    left, Menagerie reads the binding of
-    that name and takes its policies and values, with the required policies
-    added, as the selection; the binding then holds it or the next apply
-    makes it hold it. A binding that Wyrwood does not show, because none
-    exists or because the grant hides it, gives the policies and values of
-    the declaration's legacy members, and no declaration gives none. A
-    hidden binding that the grant later covers then has its policies
-    replaced by that selection at the next apply, as
-    let-menagerie-decide-each-binding decides; until then binding-convergence
-    fails the workspace's jobs as `binding-outside-grant`. The start log names each imported value that is
-    not the workspace's name, so an operator sees a workspace whose values
-    reach past its own key. While Wyrwood cannot answer, the import waits,
-    and a job that would bind or change that workspace's binding fails as
-    `provisioning-unavailable`, so no binding is ever changed from a
-    selection that was not imported.
-    6. Backup repository: the configuration's `workspace-repository`, when
-    it is set, is registered with no check, named by its URL's path without
-    a leading slash and a `.git` suffix, such as
-    `example-org/workspace-backups`, without its query and fragment, or
-    `Workspace backups` when that is not a valid name, unless a
-    registration has that URL already; every workspace with no backup
-    repository then backs up to it. The import runs after the applied versions import, and that start, and no later one, first gives each workspace
-    folder with no data its workspace as the workspace list does, joined to
-    its template, so it takes the repository too; unlike the list it removes
-    nothing, so a workspace whose folder is away keeps its data. The start
-    log names it and how many workspaces took it. Without the key the import
-    records its mark and registers nothing.
-    The policy settings start empty. A workspace that first-start-import
-    takes over keeps its access: its binding holds what it held, and its
-    key is the one it had.
+    Menagerie's data takes over what a host of an earlier release keeps elsewhere, with no step by hand, before the first start of an agent divides it between the two databases (see `controller-and-agents`). Imports 1, 2, 4 and 6 each have a mark in the data and run in that order before the workspace service serves, at the first start whose schema has them, each in one transaction with its mark. Import 5 runs for each workspace as it says. A start that finds no database runs every import, so a lost data volume recovers what the workspaces, their definitions, their containers and Wyrwood still hold (see menagerie-data-loss). 1. Workspaces: each workspace folder gets its workspace, as workspace-discovery gives one to a folder listed for the first time. 2. Provisioned names and keys: each workspace holds the names and keys its retirement record file names, the name and the key its declaration names, a block that is not valid included, and, when its definition cannot be read and `provisioning.wyrwood` is configured, the names of its containers. A declared name that a container outside the workspace holds is not taken. A name or key that two workspaces would hold goes to the one whose declaration names it; when both declarations name it, it goes to the workspace whose container holds the name, else to the first in name order, and the start log names both. The other workspace's next provisioning job then fails in `read-definition`, as a name another workspace holds. Each imported name is recorded on `provisioning.wyrwood.agent`. Without that section, a name is recorded with no agent, and the first start that has the section records its agent for each; until then a job that would bind or unbind it fails as `provisioning-unavailable`, and the name stays in the data. The name the declaration names, once it has passed these checks, is the workspace's current name, so an apply changes a running workspace's binding with no start or rebuild; a name only a retirement record or a container names is not current, and `retire` takes it. The folder a retirement record names as being removed carries over. The retirement record files are removed once the transaction commits. 4. Applied versions: each workspace with a registered template takes its applied version from its applied record by the rule of template-versions; a record that gives none leaves it unknown, with the record's commit when the record names the template's source and a full object id, and the template's next version check completes it. A workspace with no registered template takes its applied version when it joins one. 5. Selections and keys: each workspace's Xolotl key identity is the key its declaration's `xolotl` member names, taken in one transaction with the import's mark, and each workspace whose declaration names a container name has its selection to import. Before its first apply or provisioning job or selection change, and at each start while any is left, Menagerie reads the binding of that name and takes its policies and values, with the required policies added, as the selection; the binding then holds it or the next apply makes it hold it. A binding that Wyrwood does not show, because none exists or because the grant hides it, gives the policies and values of the declaration's legacy members, and no declaration gives none. A hidden binding that the grant later covers then has its policies replaced by that selection at the next apply, as let-menagerie-decide-each-binding decides; until then binding-convergence fails the workspace's jobs as `binding-outside-grant`. The start log names each imported value that is not the workspace's name, so an operator sees a workspace whose values reach past its own key. While Wyrwood cannot answer, the import waits, and a job that would bind or change that workspace's binding fails as `provisioning-unavailable`, so no binding is ever changed from a selection that was not imported. 6. Backup repository: the configuration's `workspace-repository`, when it is set, is registered with no check, named by its URL's path without a leading slash and a `.git` suffix, such as `example-org/workspace-backups`, without its query and fragment, or `Workspace backups` when that is not a valid name, unless a registration has that URL already; every workspace with no backup repository then backs up to it. The import runs after the applied versions import, and that start, and no later one, first gives each workspace folder with no data its workspace as the workspace list does, joined to its template, so it takes the repository too; unlike the list it removes nothing, so a workspace whose folder is away keeps its data. The start log names it and how many workspaces took it. Without the key the import records its mark and registers nothing. The policy settings start empty. A workspace that first-start-import takes over keeps its access: its binding holds what it held, and its key is the one it had.
   deployment: >-
-    The Menagerie container mounts the workspace root at the same path as on
-    the host, the host Docker socket and the Wyrwood consumer directory,
-    and, with workspace sockets, the socket folder at the same path as on
-    the host. Menagerie's data volume at `/var/lib/menagerie` holds its
-    database, so a backup of the host keeps that volume; the image's
-    start-up prepares the private `state` folder in it as it prepares the
-    others.
-    Throwaway containers need nothing more: the root's host path is their
-    bind source, and Menagerie's own image is their default image. Menagerie
-    is itself a bound container, with a Docker restart policy, and returns
-    after a host restart as container-operations says. Its deployment names
-    the consumer directory so that Docker never creates a missing source:
-    Docker would create it as root, the start would succeed, and the agent
-    rejects a directory owned by another user. So its first install makes the
-    directory by hand for the first create, and the agent keeps it from the
-    binding on. Its UI is
-    not exposed to the public internet. Menagerie is bound to a Wyrwood policy
-    that grants only what it uses: the SSH Transit key, signing with the
-    GitHub App's Transit key, or both, read access to the registry
-    credential secrets, and with provisioning the operator key and read access
-    to Xolotl's scoped key. Preparing a host for provisioning means approving
-    the operator key once and giving it its grant. Both services trust the certificates
-    `SSL_CERT_FILE` names when it is set, so a GitHub Enterprise Server
-    signed by a private authority is reachable.
+    A container with the agent's role is deployed on each host as this section says. A controller alone needs its configuration, its data volume and its two ports. The Menagerie container of a host mounts the workspace root at the same path as on the host, the host Docker socket and the Wyrwood consumer directory, and, with workspace sockets, the socket folder at the same path as on the host. Menagerie's data volume at `/var/lib/menagerie` holds its database, so a backup of the host keeps that volume; the image's start-up prepares the private `state` folder in it as it prepares the others. Throwaway containers need nothing more: the root's host path is their bind source, and Menagerie's own image is their default image. Menagerie is itself a bound container, with a Docker restart policy, and returns after a host restart as container-operations says. Its deployment names the consumer directory so that Docker never creates a missing source: Docker would create it as root, the start would succeed, and the agent rejects a directory owned by another user. So its first install makes the directory by hand for the first create, and the agent keeps it from the binding on. Its UI is not exposed to the public internet. Menagerie is bound to a Wyrwood policy that grants only what it uses: the SSH Transit key, signing with the GitHub App's Transit key, or both, read access to the registry credential secrets, and with provisioning the operator key and read access to Xolotl's scoped key. Preparing a host for provisioning means approving the operator key once and giving it its grant. Both services trust the certificates `SSL_CERT_FILE` names when it is set, so a GitHub Enterprise Server signed by a private authority is reachable.
   dependencies: >-
     Toha exposes template resolution, fetching and caching, the address
     grammar and the upgrade driver from its library, takes the hook runner

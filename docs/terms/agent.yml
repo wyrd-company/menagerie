@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/term
+title: Agent
+description: >-
+  The Menagerie service on one host. It does the work on that host's workspaces that its controller asks for, and keeps committing and backing them up while the controller is away.
+terms:
+  - controller
+  - workspace
+  - workspace-root

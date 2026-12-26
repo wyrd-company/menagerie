@@ -1,0 +1,27 @@
+$schema: https://refinery.systems/ontology/decision-record
+status: accepted
+relationships:
+  contextualizes:
+    - controller-and-agents
+    - agent-protocol
+description: >-
+  An agent and the controller exchange commands, job events and, in a move, a workspace's whole content. Each side has to know the other, since the controller commands root on the agent's host. How they connect decides what a host has to expose and what an operator has to set up.
+considered-options:
+  "1": >-
+    The agent dials the controller over SSH with a key it generated, pins the controller's host key, and a manager approves the agent's key in the interface. Messages use one channel and each copy a channel of its own.
+  "2": >-
+    The agent dials the controller's HTTPS address and holds a WebSocket, authenticated by a token a manager issues and an operator installs on the host.
+  "3": >-
+    The controller dials an HTTPS API on each agent, with a certificate on each side.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    Both sides prove a key, no secret is carried to a host by hand, and an agent listens on nothing. SSH's channels keep a copy's flow control apart from the messages. It is also how Wyrwood's agents enroll, so an operator meets one procedure for both. Option 2 needs a secret installed on each host and a framing of its own for copies. Option 3 opens a port that commands root on every host and needs a certificate authority.
+expected-outcomes:
+  positive:
+    - Adding a host is its deployment and one approval.
+    - A host needs only an outgoing connection.
+    - An agent's private key never leaves its host.
+  negative:
+    - The controller listens on a second port, which an HTTPS reverse proxy does not carry.
+    - A host whose data volume is lost is approved again.

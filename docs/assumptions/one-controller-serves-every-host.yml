@@ -1,0 +1,8 @@
+$schema: https://refinery.systems/ontology/assumption
+relationships: {}
+description: >-
+  One group of managers manages every host, one controller serves them, and a controller that is away for the length of a restart or an upgrade is acceptable. Agents keep their workspaces running, committed and backed up in the meantime.
+end-descendant-type: technical-design
+evidence:
+  - The framing of wyrd-company/menagerie#246 puts different managers or permissions per host out of scope.
+  - Wyrwood runs one controller for the same hosts on the same assumption.

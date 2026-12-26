@@ -1,7 +1,7 @@
 $schema: https://refinery.systems/ontology/term
 title: Workspace root
 description: >-
-  The folder Menagerie mounts at the same path as on the host. Every folder
-  directly under it is a workspace, unless its name starts with a dot.
+  The folder an agent mounts at the same path as on its host. A folder directly under it is a workspace, unless its name starts with a dot or it is a copy that a move left or has not finished.
 terms:
   - workspace
+  - workspace-move

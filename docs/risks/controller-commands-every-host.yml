@@ -1,0 +1,17 @@
+$schema: https://refinery.systems/ontology/risk
+relationships:
+  mitigated-by:
+    - controller-and-agents
+  related-to:
+    - menagerie-has-host-root
+    - split-menagerie-into-a-controller-and-agents
+slug: controller-commands-every-host
+title: Whoever controls the controller has root on every host
+description: >-
+  An agent has root on its host through Docker, and does what its controller asks. A manager, an attacker who gets past sign-in, and whoever controls the controller's own host can therefore run anything on every host. A devcontainer may be privileged, so a workspace on the controller's host can reach the controller too. Mitigation: a controller alone needs no Docker socket, no Wyrwood socket and no workspace, so it can run on a host that has none; it holds no credential; an agent accepts only the controller whose host key its configuration names; only members of the managers' group sign in, and neither the interface nor the agents' port is exposed to the public internet.
+categories:
+  - security
+likelihood: 2
+impact: 5
+response-strategy: accept
+status: open
