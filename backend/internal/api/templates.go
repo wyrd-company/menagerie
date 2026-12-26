@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -350,6 +351,11 @@ func (s *Server) registering(w http.ResponseWriter) bool {
 const KindUnknownTemplate = "unknown-template"
 
 func writeRegistryError(w http.ResponseWriter, err error) {
+	var remote *agentprotocol.Error
+	if errors.As(err, &remote) {
+		writeHostError(w, remote)
+		return
+	}
 	var (
 		check       *registry.CheckError
 		invalid     *registry.InvalidError

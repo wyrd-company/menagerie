@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
@@ -78,7 +79,14 @@ func (r *Registry) checkVersions(ctx context.Context, id string) (store.Template
 	if err != nil {
 		return store.Template{}, err
 	}
-	versions, err := r.Templates.ListVersions(ctx, tpl.Address, requested(tpl.Credential))
+	checks, err := r.checks(ctx, tpl.Credential, tpl.Workspaces, false)
+	if err != nil {
+		return store.Template{}, err
+	}
+	versions, err := checks.ListVersions(ctx, tpl.Address, requested(tpl.Credential))
+	if hostUnavailable(err) {
+		return store.Template{}, err
+	}
 	// The outcome is recorded even when the check's wait has ended.
 	record := context.WithoutCancel(ctx)
 	if err != nil {
@@ -94,13 +102,24 @@ func (r *Registry) checkVersions(ctx context.Context, id string) (store.Template
 // the wait included. It never quotes the template service's message.
 func CheckFailure(err error) string {
 	var refused *templates.Error
-	if errors.As(err, &refused) && refused.Status < http.StatusInternalServerError {
-		switch refused.Kind {
-		case store.CheckTemplateNotFound, store.CheckTemplateResolve, store.CheckInvalidAddress:
-			return refused.Kind
-		}
+	var remote *agentprotocol.Error
+	var kind string
+	switch {
+	case errors.As(err, &refused) && refused.Status < http.StatusInternalServerError:
+		kind = refused.Kind
+	case errors.As(err, &remote):
+		kind = remote.Kind
+	}
+	switch kind {
+	case store.CheckTemplateNotFound, store.CheckTemplateResolve, store.CheckInvalidAddress:
+		return kind
 	}
 	return store.CheckServiceUnavailable
+}
+
+func hostUnavailable(err error) bool {
+	var refusal *agentprotocol.Error
+	return errors.As(err, &refusal) && refusal.Kind == "host-unavailable"
 }
 
 // Schedule checks every registered template for new versions now, then at
@@ -134,6 +153,8 @@ func (r *Registry) checkAll(ctx context.Context, logf func(format string, args .
 		}
 		checked, err := r.CheckVersions(ctx, tpl.ID)
 		switch {
+		case hostUnavailable(err):
+			// The next scheduled check can use a host that connects meanwhile.
 		case err != nil:
 			if ctx.Err() == nil {
 				logf("menagerie: the version check of template %s failed: %v", tpl.ID, err)

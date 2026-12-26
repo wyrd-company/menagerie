@@ -313,7 +313,7 @@ Responses:
 
 **Check a template for new versions now.**
 
-Lists the versions of the template's repository, which replace its found versions. A failed check, an unreachable template service included, keeps them and is recorded in lastCheck; the answer is 200 either way.
+Lists the versions of the template's repository, which replace its found versions. A failed check, an unreachable template service included, keeps them and is recorded in lastCheck; the answer is 200 either way. If no connected host can run the check, the service answers 503 host-unavailable and keeps the last check record.
 
 Operation ID: `checkTemplateVersions`. Authentication: [`session`](#session).
 
@@ -330,6 +330,7 @@ Responses:
 | `200` | The template, with its check's record in lastCheck. | `application/json` | [`Template`](#template-schema) |
 | `404` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `503` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ## Backup repositories
 
@@ -368,6 +369,7 @@ Responses:
 | `409` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `422` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `503` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ### `DELETE /api/backup-repositories/{id}`
 
@@ -418,12 +420,13 @@ Responses:
 | `409` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `422` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `503` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ## Credentials
 
 ### `GET /api/credentials`
 
-**The credentials a backup repository can name.**
+**The credential choices the connected hosts offer.**
 
 Operation ID: `listCredentials`. Authentication: [`session`](#session).
 
@@ -431,7 +434,7 @@ Responses:
 
 | Status | Description | Content type | Schema |
 | --- | --- | --- | --- |
-| `200` | The configured GitHub Apps, in configuration order, and the SSH keys Wyrwood's agent offers, in the agent's order, without provisioning's operator key. | `application/json` | object |
+| `200` | The connected hosts' configured GitHub Apps and SSH key choices, without provisioning's operator keys. Each choice names the hosts that offer it. | `application/json` | object |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ## Jobs
@@ -615,7 +618,8 @@ Type: object.
 | `policies` | array of object |  |  | Yes |  |
 | `policies[].name` | string |  |  | Yes |  |
 | `policies[].valueNames` | array of string |  |  | Yes |  |
-| `policies[].inGrant` | boolean |  |  | Yes |  |
+| `policies[].inGrant` | boolean |  |  | Yes | At least one connected host's grant includes the policy. |
+| `policies[].notGrantedOn` | array of string |  |  | No | Connected hosts whose grant does not include the policy. |
 | `settings` | [`PolicySettings`](#policysettings-schema) |  |  | Yes |  |
 | `settings.required` | [`PolicyNames`](#policynames-schema) | Unique items |  | Yes |  |
 | `settings.groups` | array of object |  |  | Yes |  |
@@ -912,10 +916,10 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `error` | object |  |  | Yes |  |
-| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `internal-error` |  | Yes |  |
+| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `host-offline`, `host-unavailable`, `internal-error` |  | Yes |  |
 | `error.message` | string |  |  | Yes |  |
 | `error.activeJobId` | string |  |  | No | Present with workspace-busy. |
-| `error.check` | string | `address`, `fetch`, `version`, `read`, `definition`, `url`, `credential`, `write` |  | No | Present with template-check-failed and backup-repository-check-failed: the first registration check that failed. A template's are address, fetch, version, read and definition; a backup repository's are url, credential and write. |
+| `error.check` | string | `address`, `fetch`, `version`, `read`, `definition`, `url`, `credential`, `write` |  | No | Present with template-check-failed and backup-repository-check-failed: the first registration check that failed. A template's are address, credential, fetch, version, read and definition; a backup repository's are url, credential and write. |
 
 ### `Error` response
 

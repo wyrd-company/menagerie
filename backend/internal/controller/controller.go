@@ -21,6 +21,10 @@ var ErrOffline = errors.New("the host is not connected")
 
 // Options compose a Controller.
 type Options struct {
+	// WorkspaceHost locates a workspace for requests that need its own host.
+	WorkspaceHost func(context.Context, string) (string, error)
+	// Started is called after a host's session can carry requests.
+	Started func(context.Context, *agentsession.Session)
 	// Version is Menagerie's version, which the agents are told.
 	Version string
 	// Logf, when not nil, gets one line for each session that starts or ends.
@@ -29,7 +33,8 @@ type Options struct {
 
 // Controller is the controller's side of the sessions of all hosts.
 type Controller struct {
-	sessions *agentsession.Controller
+	workspaceHost func(context.Context, string) (string, error)
+	sessions      *agentsession.Controller
 	// requests has the function of each kind of request an agent makes.
 	requests agentsession.Requests
 }
@@ -37,12 +42,13 @@ type Controller struct {
 // New returns a Controller no agent is connected to. When ctx ends, every
 // session does and no other starts.
 func New(ctx context.Context, opts Options) *Controller {
-	c := &Controller{requests: agentsession.Requests{}}
+	c := &Controller{requests: agentsession.Requests{}, workspaceHost: opts.WorkspaceHost}
 	// Each kind of request gets its function here.
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
 		Version: opts.Version,
 		Handler: agentsession.Handler{
-			Answer: c.requests.Answer,
+			Answer:  c.requests.Answer,
+			Started: opts.Started,
 		},
 		Logf: opts.Logf,
 	})

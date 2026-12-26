@@ -35,6 +35,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/commits"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
@@ -151,7 +152,6 @@ func run(configPath string) error {
 	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
 		return err
 	}
-	versions := &registry.Registry{Data: data, Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials, Root: root}
 	hookErrors, stopHooks, err := serveHooks(ctx, cfg.TemplateService.HookRunnerSocket, parts.hooks, apps)
 	if err != nil {
 		return err
@@ -172,16 +172,26 @@ func run(configPath string) error {
 		return err
 	}
 	policyServer := api.New(api.Options{Root: root, Data: data, Jobs: manager, Policies: func() api.PolicySource { source, _ := clients.Bindings.(api.PolicySource); return source }(), PolicyApplication: policySteps})
-	handler, err := newHandler(cfg, root, data, credentials, runtime, clients, manager, parts.hooks, parts.images, versions)
+	policySource, _ := clients.Bindings.(api.PolicySource)
+	hosts, disconnect := connectAgent(ctx, agent.Options{
+		Host: func() agentprotocol.Host { return host(ctx, cfg, root, credentials) },
+		Logf: log.Printf,
+		HostRequests: agent.HostRequests{
+			Root: root, Status: runtime, PairingTokens: t3code.NewMinter(runtime.Docker()),
+			Policies: policySource, Credentials: credentials,
+			Templates: registry.AgentChecks{Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials},
+			Backups:   &backuprepos.Registry{Credentials: credentials},
+		},
+	})
+	defer disconnect()
+	versions := &registry.Registry{Data: data, Hosts: hosts, Root: root}
+	handler, err := newHandler(cfg, root, data, credentials, runtime, clients, manager, parts.hooks, parts.images, versions, hosts)
 	if err != nil {
 		return err
 	}
 	// After serveHooks: a check of a private https template reaches its
 	// token through the hook runner socket's credential route.
 	defer checkVersions(ctx, cfg, versions)()
-	// The workspace API gets the controller here once a request goes through it.
-	_, disconnect := connectAgent(ctx, agent.Options{Host: func() agentprotocol.Host { return host(cfg, root) }, Logf: log.Printf})
-	defer disconnect()
 
 	httpServer := &http.Server{
 		Addr:        cfg.Listen,
@@ -451,8 +461,8 @@ func hookRoutes(hooks *throwaway.HookRunner, apps githubapp.Apps) http.Handler {
 
 // newHandler is the workspace service's whole HTTP surface: the workspace
 // API behind manager sign-in.
-func newHandler(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry) (http.Handler, error) {
-	return signedIn(newServer(cfg, root, data, credentials, runtime, clients, manager, hooks, images, versions), cfg.OIDC)
+func newHandler(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry, hosts *controller.Controller) (http.Handler, error) {
+	return signedIn(newServer(cfg, root, data, credentials, runtime, clients, manager, hooks, images, versions, hosts), cfg.OIDC)
 }
 
 // signedIn serves server behind manager sign-in: the sign-in routes are
@@ -473,7 +483,7 @@ func signedIn(server *api.Server, c config.OIDC) (http.Handler, error) {
 // runner image; nil hooks refuse every hook. Every job that can create a
 // container runs through the provisioning steps, which keep what they provision
 // in data.
-func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry) *api.Server {
+func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry, hosts *controller.Controller) *api.Server {
 	service := templates.New(cfg.TemplateService.Socket)
 	backups := &backuprepos.Registry{Data: data, Credentials: credentials}
 	if versions == nil {
@@ -516,7 +526,15 @@ func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, cred
 		}
 		return func(ctx context.Context, run *jobs.Run) error { return steps.ApplyPolicies(ctx, folder, run) }, nil
 	}
+	backupCheck := backups
+	var minter api.PairingTokens
+	if hosts == nil {
+		minter = t3code.NewMinter(runtime.Docker())
+	} else {
+		backupCheck = &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository}
+	}
 	server := api.New(api.Options{
+		Hosts:             hosts,
 		PolicyApplication: steps,
 		Provisioned:       cfg.Provisioning != nil,
 		Policies:          policySource,
@@ -526,14 +544,12 @@ func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, cred
 		Jobs:              manager,
 		Operations:        operations,
 		Interviews:        flows,
-		// Runs in the workspace's own container, as the t3code-server
-		// Feature's service user.
-		PairingTokens: t3code.NewMinter(runtime.Docker()),
-		Registry:      versions,
-		Backups:       backups,
-		Credentials:   credentials,
-		AppliedRecord: registry.Join,
-		UI:            web.FS,
+		PairingTokens:     minter,
+		Registry:          versions,
+		Backups:           backupCheck,
+		Credentials:       credentials,
+		AppliedRecord:     registry.Join,
+		UI:                web.FS,
 	})
 	return server
 }

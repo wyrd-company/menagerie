@@ -71,7 +71,9 @@ type Credentials interface {
 // Registry is the registered backup repositories, each reached with its
 // own credential.
 type Registry struct {
-	Data *store.Store
+	// HostCheck runs a registration's check through a controller session.
+	HostCheck func(context.Context, store.BackupRepository) error
+	Data      *store.Store
 	// Credentials gives each repository's transfers the authentication of
 	// its credential.
 	Credentials Credentials
@@ -138,7 +140,7 @@ func (r *Registry) Register(ctx context.Context, name, url string, credential st
 	if err != nil {
 		return store.BackupRepository{}, err
 	}
-	if err := r.check(ctx, candidate); err != nil {
+	if err := r.checkRegistration(ctx, candidate); err != nil {
 		return store.BackupRepository{}, err
 	}
 	if check {
@@ -160,7 +162,7 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 	if repo.Credential, err = normalCredential(credential); err != nil {
 		return store.BackupRepository{}, err
 	}
-	if err := r.check(ctx, repo); err != nil {
+	if err := r.checkRegistration(ctx, repo); err != nil {
 		return store.BackupRepository{}, err
 	}
 	if check {
@@ -181,8 +183,15 @@ func normalCredential(c store.Credential) (store.Credential, error) {
 	return c, err
 }
 
-// check runs a registration's credential and write checks on repo.
-func (r *Registry) check(ctx context.Context, repo store.BackupRepository) error {
+func (r *Registry) checkRegistration(ctx context.Context, repo store.BackupRepository) error {
+	if r.HostCheck != nil {
+		return r.HostCheck(ctx, repo)
+	}
+	return r.Check(ctx, repo)
+}
+
+// Check runs a registration's credential and write checks on this host.
+func (r *Registry) Check(ctx context.Context, repo store.BackupRepository) error {
 	if err := r.Credentials.Fit(ctx, repo.URL, repo.Credential); err != nil {
 		var fit *gitcreds.FitError
 		if errors.As(err, &fit) {

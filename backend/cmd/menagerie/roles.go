@@ -15,8 +15,10 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
@@ -28,9 +30,19 @@ const localHost = "local"
 // last call has, before anything the calls use is closed.
 func connectAgent(ctx context.Context, opts agent.Options) (c *controller.Controller, disconnect func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	c = controller.New(ctx, controller.Options{Version: version(), Logf: log.Printf})
+	ready := make(chan struct{})
+	var first sync.Once
+	c = controller.New(ctx, controller.Options{
+		Version: version(), Logf: log.Printf,
+		WorkspaceHost: func(context.Context, string) (string, error) { return localHost, nil },
+		Started:       func(context.Context, *agentsession.Session) { first.Do(func() { close(ready) }) },
+	})
 	var running sync.WaitGroup
 	running.Go(func() { agent.New(opts).Run(ctx, c.Pipe(localHost)) })
+	select {
+	case <-ready:
+	case <-ctx.Done():
+	}
 	return c, func() {
 		cancel()
 		running.Wait()
@@ -39,8 +51,15 @@ func connectAgent(ctx context.Context, opts agent.Options) (c *controller.Contro
 }
 
 // host is what this process's host is.
-func host(cfg *config.Config, root *workspace.Root) agentprotocol.Host {
+func host(ctx context.Context, cfg *config.Config, root *workspace.Root, credentials *gitcreds.Source) agentprotocol.Host {
 	out := agentprotocol.Host{MenagerieVersion: version(), Architecture: runtime.GOARCH, WorkspaceRoot: root.Path()}
+	choices := gitcreds.Choices(ctx, credentials)
+	for _, a := range choices.GitHubApps {
+		out.Credentials = append(out.Credentials, agentprotocol.Credential{GitHubApp: a.Name})
+	}
+	for _, k := range choices.SSHKeys {
+		out.Credentials = append(out.Credentials, agentprotocol.Credential{SSHKey: k.PublicKey})
+	}
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(root.Path(), &stat); err != nil {
 		log.Printf("menagerie: reading the free space of the workspace root: %v", err)

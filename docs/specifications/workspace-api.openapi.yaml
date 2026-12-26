@@ -415,7 +415,8 @@ paths:
         Lists the versions of the template's repository, which replace its
         found versions. A failed check, an unreachable template service
         included, keeps them and is recorded in lastCheck; the answer is
-        200 either way.
+        200 either way. If no connected host can run the check, the
+        service answers 503 host-unavailable and keeps the last check record.
       responses:
         "200":
           description: The template, with its check's record in lastCheck.
@@ -426,6 +427,8 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
         "500":
+          $ref: "#/components/responses/Error"
+        "503":
           $ref: "#/components/responses/Error"
   /api/backup-repositories:
     get:
@@ -481,6 +484,8 @@ paths:
         "422":
           $ref: "#/components/responses/Error"
         "500":
+          $ref: "#/components/responses/Error"
+        "503":
           $ref: "#/components/responses/Error"
   /api/backup-repositories/{id}:
     parameters:
@@ -546,16 +551,18 @@ paths:
           $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /api/credentials:
     get:
       operationId: listCredentials
-      summary: The credentials a backup repository can name.
+      summary: The credential choices the connected hosts offer.
       responses:
         "200":
           description: >-
-            The configured GitHub Apps, in configuration order, and the SSH
-            keys Wyrwood's agent offers, in the agent's order, without
-            provisioning's operator key.
+            The connected hosts' configured GitHub Apps and SSH key choices,
+            without provisioning's operator keys. Each choice names the hosts
+            that offer it.
           content:
             application/json:
               schema:
@@ -575,6 +582,10 @@ paths:
                         server:
                           type: string
                           description: The App's GitHub server origin; it serves https URLs {server}/{owner}/{repository}.
+                        hosts:
+                          type: array
+                          items:
+                            type: string
                   sshKeys:
                     type: array
                     items:
@@ -591,8 +602,12 @@ paths:
                         publicKey:
                           type: string
                           description: The public key in authorized-keys form with no comment, the line a Git host takes as a deploy key.
+                        hosts:
+                          type: array
+                          items:
+                            type: string
                   sshAgent:
-                    description: Null when the agent listed its keys, else why it listed none.
+                    description: The first SSH agent error, in host name order, when no host offers keys, or null.
                     oneOf:
                       - type: "null"
                       - type: string
@@ -864,6 +879,12 @@ components:
                   type: string
               inGrant:
                 type: boolean
+                description: At least one connected host's grant includes the policy.
+              notGrantedOn:
+                type: array
+                description: Connected hosts whose grant does not include the policy.
+                items:
+                  type: string
         settings:
           $ref: "#/components/schemas/PolicySettings"
     Workspace:
@@ -1489,6 +1510,8 @@ components:
                 - not-found
                 - docker-unavailable
                 - workspace-root-unreadable
+                - host-offline
+                - host-unavailable
                 - internal-error
             message:
               type: string
@@ -1500,7 +1523,7 @@ components:
               description: >-
                 Present with template-check-failed and
                 backup-repository-check-failed: the first registration
-                check that failed. A template's are address, fetch,
+                check that failed. A template's are address, credential, fetch,
                 version, read and definition; a backup repository's are
                 url, credential and write.
               enum: [address, fetch, version, read, definition, url, credential, write]

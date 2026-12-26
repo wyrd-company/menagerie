@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
@@ -37,7 +38,8 @@ type StatusSource interface {
 
 // Options compose a Server.
 type Options struct {
-	Root *workspace.Root
+	Hosts *controller.Controller
+	Root  *workspace.Root
 	// Data is Menagerie's data, which the workspace list joins to the folders.
 	Data       *store.Store
 	Status     StatusSource

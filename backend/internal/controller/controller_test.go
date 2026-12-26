@@ -23,12 +23,11 @@ func TestAskReachesTheAgentAndSaysWhenThereIsNone(t *testing.T) {
 	go func() { defer close(ended); a.Run(ctx, c.Pipe("host-a")) }()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
 		_, err := Ask(ctx, c, "host-a", agentprotocol.Policies{})
-		var refused *agentprotocol.Error
-		if errors.As(err, &refused) {
+		if err == nil {
 			break
 		}
 		if !errors.Is(err, ErrOffline) || time.Now().After(deadline) {
-			t.Fatalf("with an agent that does not answer policies: %v", err)
+			t.Fatalf("with a connected agent: %v", err)
 		}
 	}
 	stop()

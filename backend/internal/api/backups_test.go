@@ -11,8 +11,10 @@ import (
 	git "github.com/go-git/go-git/v5"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
+	sshagent "golang.org/x/crypto/ssh/agent"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
@@ -36,11 +38,20 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 	if _, err := git.PlainInit(filepath.Join(host.Dir, "backups.git"), true); err != nil {
 		t.Fatal(err)
 	}
-	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, Credentials: &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}}}
+	c := hostController(t, f, nil, nil)
+	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: c.CheckBackupRepository}
 	url := host.URL("backups.git")
-	key := `{"sshKey":"` + backuptest.AuthorizedKey(host.UserKey) + `"}`
+	publicKey := backuptest.AuthorizedKey(host.UserKey)
+	key := `{"sshKey":"` + publicKey + `"}`
+	body := `{"name":"Example backups","url":"` + url + `","credential":` + key + `}`
+	resp, data := f.do(t, "POST", "/api/backup-repositories", body)
+	if resp.StatusCode != 503 || decode[checkBody](t, data).Error.Kind != "host-unavailable" {
+		t.Fatalf("registration before a host offers its credential: %d %s", resp.StatusCode, data)
+	}
+	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}}
+	connectHost(t, c, "local", agent.HostRequests{Backups: &backuprepos.Registry{Credentials: source}}, []agentprotocol.Credential{{SSHKey: publicKey}, {GitHubApp: "a"}}, nil, nil)
 
-	resp, data := f.do(t, "POST", "/api/backup-repositories", `{"name":"Example backups","url":"`+url+`","credential":`+key+`,"check":true}`)
+	resp, data = f.do(t, "POST", "/api/backup-repositories", `{"name":"Example backups","url":"`+url+`","credential":`+key+`,"check":true}`)
 	if checked := decode[backupBody](t, data); resp.StatusCode != http.StatusOK || checked.ID != "example-backups" {
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}
@@ -176,7 +187,7 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	if strings.TrimSpace(string(data)) != want {
 		t.Fatalf("%s\nwant %s", data, want)
 	}
-	source.Socket = host.ServeAgent(t, agent.NewKeyring())
+	source.Socket = host.ServeAgent(t, sshagent.NewKeyring())
 	if _, data = f.do(t, "GET", "/api/credentials", ""); !strings.Contains(string(data), `"sshKeys":[],"sshAgent":null`) {
 		t.Fatalf("an empty agent: %s", data)
 	}

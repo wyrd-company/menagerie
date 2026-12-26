@@ -8,11 +8,12 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
-	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/t3code"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // PairingTokens mints T3 Code pairing tokens. *t3code.Minter satisfies it.
@@ -25,46 +26,22 @@ type PairingTokens interface {
 // nothing here may keep the token. It takes no job slot, since it changes
 // neither the workspace nor its container.
 func (s *Server) mintPairingToken(w http.ResponseWriter, r *http.Request) {
-	folder, err := ExistingFolder(s.opts.Root, r.PathValue("name"))
+	name := r.PathValue("name")
+	if err := workspace.ValidName(name); err != nil {
+		writeError(w, http.StatusBadRequest, apiError{Kind: "invalid-workspace-name", Message: err.Error()})
+		return
+	}
+	var token agentprotocol.PairingTokenResult
+	var err error
+	if s.opts.Hosts != nil {
+		token, err = s.opts.Hosts.PairingToken(r.Context(), name)
+	} else {
+		local := agent.HostRequests{Root: s.opts.Root, Status: s.opts.Status, PairingTokens: s.opts.PairingTokens}
+		token, err = local.MintWorkspaceToken(r.Context(), name)
+	}
 	if err != nil {
-		var re *RequestError
-		if errors.As(err, &re) {
-			writeError(w, re.Status, apiError{Kind: re.Kind, Message: re.Message})
-			return
-		}
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	if s.opts.PairingTokens == nil {
-		writeError(w, http.StatusNotFound, apiError{Kind: "not-found", Message: "this service mints no pairing tokens"})
-		return
-	}
-	status, err := s.opts.Status.Status(r.Context(), folder)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, apiError{Kind: "docker-unavailable", Message: err.Error()})
-		return
-	}
-	if status.State != devcontainer.StateRunning {
-		writePairingError(w, t3code.ErrNotRunning)
-		return
-	}
-	token, err := s.opts.PairingTokens.Mint(r.Context(), status.ContainerID)
-	if err != nil {
-		writePairingError(w, err)
+		writeHostError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, token)
-}
-
-func writePairingError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, t3code.ErrNotRunning):
-		writeError(w, http.StatusConflict, apiError{Kind: "workspace-not-running", Message: err.Error()})
-	case errors.Is(err, t3code.ErrNotInstalled):
-		writeError(w, http.StatusConflict, apiError{Kind: "t3-code-not-installed", Message: err.Error()})
-	case errors.Is(err, t3code.ErrFailed):
-		writeError(w, http.StatusBadGateway, apiError{Kind: "pairing-token-failed", Message: err.Error()})
-	default:
-		writeError(w, http.StatusServiceUnavailable, apiError{Kind: "docker-unavailable", Message: err.Error()})
-	}
 }

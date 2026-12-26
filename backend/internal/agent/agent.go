@@ -16,6 +16,7 @@ import (
 
 // Options compose an Agent.
 type Options struct {
+	HostRequests HostRequests
 	// Host is asked for what the host is before each session.
 	Host func() agentprotocol.Host
 	// Logf, when not nil, gets one line for each change of the connection.
@@ -35,6 +36,12 @@ type Agent struct {
 func New(opts Options) *Agent {
 	a := &Agent{opts: opts, process: agentprotocol.NewID(), requests: agentsession.Requests{}}
 	// Each kind of request gets its function here.
+	agentsession.Answers(a.requests, a.pairingToken)
+	agentsession.Answers(a.requests, a.policies)
+	agentsession.Answers(a.requests, a.credentials)
+	agentsession.Answers(a.requests, a.readTemplateAddress)
+	agentsession.Answers(a.requests, a.checkTemplate)
+	agentsession.Answers(a.requests, a.checkBackupRepository)
 	return a
 }
 
