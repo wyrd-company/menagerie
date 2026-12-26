@@ -276,7 +276,7 @@ validation-criteria: >-
   `scripts/prove-template-registry-guards.py` breaks the guards of template registration and upgrade checks in turn and requires their tests to fail.
   The `templateservice` tagged `TestAHiddenPasswordReachesNoChannel` checks that registration refuses an address containing a password and that the password appears in no reply, data, log or Git request.
   `go test ./backend/cmd/menagerie/` checks that startup refuses the removed `templates` key and tells the operator to remove it because templates are registered in the web interface. It checks that `local-env` reaches the
-  devcontainer runtime, that `job-limits` and `alerts` reach the jobs
-  manager, that `github-app` gives backups on its server a write token
+  devcontainer runtime, that `job-limits` reach the agent's jobs and
+  `alerts` the controller, that `github-app` gives backups on its server a write token
   and the hook runner socket's credential route read tokens, and that
   every App of `github-apps` is composed in order.

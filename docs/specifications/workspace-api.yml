@@ -525,15 +525,15 @@ description: >-
   registered backup repository, and is 400 `invalid-request` when none or
   several are registered. `backupRepositoryId` on another operation is 400
   `invalid-request`. The create's workspace records its backup repository
-  from the job's start, so it cannot be removed while the create runs, and
-  every later backup, commit and Apply branch of the workspace uses it. Its job pins the template's current version and its
-  commit when it starts, and writes the workspace's data with that
+  before its host is asked, so it cannot be removed while the create runs, and
+  every later backup, commit and Apply branch of the workspace uses it. The request pins the template's current version and its
+  commit for its job, and writes the workspace's data with that
   template, so the template cannot be removed while the create runs; once
   generation has written the applied record, the pinned version and commit
   are the workspace's `appliedVersion` and `appliedCommit`. An
   upgrade names an existing workspace folder and applies the current
-  version of the workspace's registered template, which its job pins when
-  it starts; a `templateId` given is 400 `invalid-request`. It is refused,
+  version of the workspace's registered template, which the request pins for
+  its job; a `templateId` given is 400 `invalid-request`. It is refused,
   before any job exists, 409 `template-not-registered` when the workspace
   has no registered template, 409 `upgrade-not-needed` when its stored
   `appliedVersion` is that version or a newer one, so no upgrade applies an
@@ -602,11 +602,11 @@ description: >-
   not be read.
 
 
-  Create. When the job starts it writes the workspace's data, marked as
+  Create. The request writes the workspace's data, marked as
   being created, so the list keeps it while the interview waits and a second
   create of the name is refused; the mark ends when the job creates the
-  folder, and a create that ends before it created the folder removes the
-  data. After the interview completes the service creates the workspace
+  folder, and the data of a create that is refused, or ends before it
+  created the folder, is removed. After the interview completes the service creates the workspace
   folder, refusing one that appeared meanwhile, and initializes in it a Git
   repository whose unborn HEAD names the branch called after the
   workspace. The template service then generates into it. Only `written`
@@ -942,7 +942,8 @@ description: >-
   Event ids are the job's sequence numbers from 1. `state` carries
   `{state, phase, deadline, limit}`, `log` carries one output line
   `{text}`, a line ending at a newline, a carriage return or both
-  together, so each progress update is its own event, and `result`
+  together, so each progress update is its own event, a line longer than
+  1 MiB in parts, and `result`
   carries `{state, error}` and ends the stream. An operation can add event
   types with opaque JSON data, such as `interview`; the service compacts
   each payload to one line without changing its text, numbers included, and
@@ -961,7 +962,8 @@ description: >-
   A restart of Menagerie drops every job and its history: job ids from
   before the restart answer 404 `job-not-found`, and the browser refreshes
   the workspace list, which is rebuilt from the folders, Docker and
-  Menagerie's data. Applied answers, workspace folders and Menagerie's data
+  Menagerie's data. The agent of another host keeps its jobs while only the
+  controller restarts, which then has them as before. Applied answers, workspace folders and Menagerie's data
   are unaffected, apart from the data of a create that had not made its
   folder, which the start removes.
 
@@ -1057,7 +1059,14 @@ validation-criteria: >-
   drives time limits with a manual clock: job, operation and phase limits,
   the pause while waiting, the slot held until cancelled work returns,
   timers that run late against a phase change, a wait or the job's end,
-  and shutdown that is not a timeout; `go test ./backend/cmd/menagerie/` runs a
+  and shutdown that is not a timeout. `go test ./backend/internal/controller/
+  ./backend/internal/agent/` runs jobs on an agent over a connection the
+  tests cut, during a build and during an interview, with the controller
+  or the agent restarted, with each command, answer and cancellation lost on its
+  way and with its reply, and checks that each job ends with its whole
+  console, runs once, or fails as `agent-restarted`, and that an alert is
+  sent once. `scripts/prove-agent-job-guards.py` breaks each guard of these in turn and
+  requires a test to fail. `go test ./backend/cmd/menagerie/` runs a
   start whose `initializeCommand` hangs past a 100 ms phase limit through
   the composed server and receives its `job-failed` alert. `go test
   ./backend/internal/workflows/` runs create and upgrade through the API

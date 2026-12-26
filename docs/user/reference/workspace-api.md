@@ -442,7 +442,7 @@ Responses:
 
 ### `GET /api/jobs`
 
-**Every job of this process, newest first.**
+**Every job of this process and of the connected hosts, newest first.**
 
 Operation ID: `listJobs`. Authentication: [`session`](#session).
 
@@ -498,7 +498,7 @@ Responses:
 
 **Answer the current batch of an interview job.**
 
-Accepted only while the job is waiting-for-answers, one answer at a time. The body carries the whole session and has no size bound. The reply is also appended to the job as an interview event. A template service refusal keeps its status and kind and the job keeps waiting.
+Accepted only while the job is waiting-for-answers, one answer at a time. The body carries the whole session. Its only bound is the 64 MiB of a message to the workspace's host, past which it is refused as `answer-too-large` and the job keeps waiting. The reply is also appended to the job as an interview event. A template service refusal keeps its status and kind and the job keeps waiting.
 
 Operation ID: `answerJob`. Authentication: [`session`](#session).
 
@@ -522,6 +522,7 @@ Responses:
 | `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `404` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `409` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `413` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `422` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `503` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
@@ -548,6 +549,7 @@ Responses:
 | `404` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `409` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `503` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ### `GET /api/jobs/{id}/events`
 
@@ -827,7 +829,7 @@ Type: object.
 
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
-| `kind` | string | Examples: `timed-out`, `operation-failed`, `initialize-command-failed`, `registry-credentials-unavailable`, `runner-image-unavailable`, `host-prerequisites-missing`, `provisioning-invalid`, `provisioning-unavailable`, `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`, `binding-changed`, `binding-pending`, `binding-refused`, `internal-error`, `workspace-exists`, `template-refused`, `template-service-unavailable`, `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`, `backup-failed`, `backup-move-failed`, `backup-branch-conflict`, `commit-failed`, `branch-not-found`, `fetch-failed`, `not-applicable`, `apply-failed`, `delete-unfinished` |  | Yes |  |
+| `kind` | string | Examples: `timed-out`, `agent-restarted`, `operation-failed`, `initialize-command-failed`, `registry-credentials-unavailable`, `runner-image-unavailable`, `host-prerequisites-missing`, `provisioning-invalid`, `provisioning-unavailable`, `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`, `binding-changed`, `binding-pending`, `binding-refused`, `internal-error`, `workspace-exists`, `template-refused`, `template-service-unavailable`, `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`, `backup-failed`, `backup-move-failed`, `backup-branch-conflict`, `commit-failed`, `branch-not-found`, `fetch-failed`, `not-applicable`, `apply-failed`, `delete-unfinished` |  | Yes |  |
 | `message` | string |  |  | Yes |  |
 
 ### `StateEvent` schema
