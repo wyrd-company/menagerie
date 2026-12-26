@@ -330,7 +330,6 @@ func TestNothingIsSentUntilStartingReturned(t *testing.T) {
 		n, err := p.lines.Read(got)
 		if string(got[:n]) != want+"\n" || time.Since(began) != after {
 			t.Errorf("read %q (%v) after %v, not %q after %v", got[:n], err, time.Since(began), want, after)
-			return
 		}
 		// Read on until everything else of the case is over.
 		go p.read()
