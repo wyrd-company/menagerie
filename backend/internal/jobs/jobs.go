@@ -426,7 +426,7 @@ func (j *Job) finish(runErr error) {
 	j.stopTimerLocked()
 	j.deadline, j.limit = nil, nil
 	raw, err := marshalCompact(ResultData{State: state, Error: jobErr, Apply: j.apply})
-	if err != nil {
+	if err != nil || len(raw) > agentprotocol.MaxValue {
 		raw, _ = json.Marshal(ResultData{State: state, Error: jobErr})
 	}
 	if m.active[j.workspace] == j {

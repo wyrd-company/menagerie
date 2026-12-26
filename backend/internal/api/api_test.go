@@ -122,6 +122,8 @@ type fixture struct {
 	operations  agent.Operations
 	interviews  *fakeInterviews
 	stopLocal   func()
+	// network is what the agent of this host reaches the controller over.
+	network *controllertest.Network
 }
 
 func newFixture(t *testing.T, ui fsFS) *fixture {
@@ -173,7 +175,8 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 		})
 		return func(ctx context.Context, run *jobs.Run) error { return application.ApplyPolicies(ctx, folder, run) }, nil
 	}
-	hostController(t, f, nil, nil)
+	f.network = &controllertest.Network{Name: "local"}
+	f.network.Reach(hostController(t, f, nil, nil))
 	f.connectLocal(t)
 	return f
 }
@@ -185,7 +188,7 @@ func (f *fixture) connectLocal(t *testing.T) {
 	if f.stopLocal != nil {
 		f.stopLocal()
 	}
-	f.stopLocal = f.connect(t, "local", nil, nil)
+	f.stopLocal = f.connect(t, "local", f.network.Dial, nil)
 }
 
 // connect connects the agent of a host that has the fixture's jobs and answers with

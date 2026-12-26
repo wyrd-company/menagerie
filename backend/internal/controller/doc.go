@@ -55,6 +55,14 @@
 //     and gets the job's events again sends it no second time.
 //
 // A job's start, its end and its running time are those of its events' times,
-// by the agent's clock, never of their arrival. While the copy lacks events that
-// the agent has, or its host is away, the job's running time is not judged.
+// by the agent's clock, never of their arrival. The controller's clock measures
+// only how long a job has run since its last event. While the copy lacks events
+// that the agent has, or its host is away, the running time is not judged.
+//
+// # What belongs to the inventory
+//
+// Nothing here says whether a create made its folder but the mark that the agent
+// takes off the workspace's data. The workspace of a create that ended as
+// agent-restarted therefore keeps its name, until the start of Menagerie finds
+// no folder.
 package controller

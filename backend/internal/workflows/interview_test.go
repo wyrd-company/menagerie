@@ -3,6 +3,7 @@ package workflows
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -264,5 +265,66 @@ func TestAnAnswerCarriesASessionOfAnySize(t *testing.T) {
 	}
 	if w.tmpl.session("generate") != `{"grown":"`+big+big+`","n":1.50}` {
 		t.Fatal("generation did not receive the large completed session")
+	}
+}
+
+// TestACreateGoesOnAcrossCuts cuts the connection while the interview waits, while
+// the template service works on the answer and during the generation, and reads
+// the events as a browser does, in one stream.
+func TestACreateGoesOnAcrossCuts(t *testing.T) {
+	w := newWorld(t)
+	generating, generate := make(chan struct{}), w.tmpl.generate
+	w.tmpl.generate = func(s templates.Selector) (*templates.Applied, error) {
+		generating <- struct{}{}
+		<-generating
+		return generate(s)
+	}
+	answering, answer := make(chan struct{}), w.tmpl.answerInterview
+	w.tmpl.answerInterview = func(s templates.Selector, session, submission json.RawMessage) (*templates.Reply, error) {
+		answering <- struct{}{}
+		<-answering
+		return answer(s, session, submission)
+	}
+	job := w.startJob(t, "create", "alpha", "sample")
+	stream := make(chan string, 1)
+	go func() {
+		_, body := w.do(t, http.MethodGet, "/api/jobs/"+job.ID()+"/events", "")
+		stream <- body
+	}()
+	waitWaiting(t, job, 0)
+	w.network.Cut()
+	w.network.Reconnect(t, w.hosts)
+
+	answered := make(chan string, 1)
+	go func() {
+		status, body := w.answer(t, job, sessionAsking)
+		answered <- http.StatusText(status) + " " + body
+	}()
+	<-answering
+	w.network.Cut()
+	answering <- struct{}{}
+	<-generating
+	w.network.Reconnect(t, w.hosts)
+	if got := <-answered; !strings.HasPrefix(got, "OK ") || !strings.Contains(got, `"state":"completed"`) {
+		t.Errorf("answered %s", got)
+	}
+	w.network.Cut()
+	generating <- struct{}{}
+	w.manager.Wait()
+	w.network.Reconnect(t, w.hosts)
+	if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
+		t.Fatalf("%+v %+v", snap, snap.Error)
+	}
+	theirs, _ := w.manager.Get(job.ID())
+	events, _, _ := theirs.EventsAfter(0)
+	var want strings.Builder
+	for _, e := range events {
+		fmt.Fprintf(&want, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data)
+	}
+	if got := <-stream; got != want.String() {
+		t.Errorf("the browser read\n%s\nof\n%s", got, want.String())
+	}
+	if len(w.manager.All()) != 1 || w.remoteHistory(t, "alpha") == nil {
+		t.Errorf("%d jobs ran, and the workspace is backed up: %v", len(w.manager.All()), w.remoteHistory(t, "alpha") != nil)
 	}
 }

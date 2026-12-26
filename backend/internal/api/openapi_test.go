@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
@@ -81,8 +82,10 @@ func TestOpenAPIEnumsAgreeWithCode(t *testing.T) {
 	if a, b := joinSorted(schemas["JobLimit"].Properties["scope"].Enum), joinSorted([]string{jobs.ScopeJob, jobs.ScopePhase}); a != b {
 		t.Errorf("limit scopes documented %q code %q", a, b)
 	}
-	if !slices.Contains(schemas["JobError"].Properties["kind"].Examples, jobs.KindTimedOut) {
-		t.Errorf("error kind %s undocumented", jobs.KindTimedOut)
+	for _, kind := range []string{jobs.KindTimedOut, controller.KindAgentRestarted} {
+		if !slices.Contains(schemas["JobError"].Properties["kind"].Examples, kind) {
+			t.Errorf("error kind %s undocumented", kind)
+		}
 	}
 	containers := []string{devcontainer.StateRunning, devcontainer.StateStopped, devcontainer.StateNoContainer, StateNoFolder}
 	if a, b := joinSorted(schemas["Workspace"].Properties["state"].Enum), joinSorted(containers); a != b {

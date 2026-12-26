@@ -413,6 +413,7 @@ type world struct {
 	// copies, which the tests look at as a browser does.
 	manager *jobs.Manager
 	hosts   *controller.Controller
+	network *controllertest.Network
 	flows   *Workflows
 	data    *store.Store
 	http    *httptest.Server
@@ -458,7 +459,8 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 		Remotes:   fixedRemote{w.backups},
 		Runtime:   w.rt,
 	})
-	w.hosts = controllertest.Connect(t, ctx, w.data, agent.Options{Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
+	w.network = &controllertest.Network{}
+	w.hosts = controllertest.ConnectOver(t, ctx, w.network, w.data, agent.Options{Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
 	server := api.New(api.Options{Root: root, Data: w.data, Status: w.rt, Hosts: w.hosts})
 	w.http = httptest.NewServer(server)
 	t.Cleanup(w.http.Close)

@@ -115,10 +115,7 @@ func request[R agentprotocol.Result](ctx context.Context, c *Controller, job *Jo
 
 // take gives a job its next event, and does what follows from its result.
 func (c *Controller) take(job *Job, event jobs.Event) {
-	if !job.next(event.ID) {
-		return
-	}
-	if event.Type == jobs.EventResult {
+	if event.Type == jobs.EventResult && job.next(event.ID) {
 		err := c.release(job)
 		if c.ctx.Err() != nil {
 			// The next process of the controller asks for the event.

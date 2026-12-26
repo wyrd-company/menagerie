@@ -115,14 +115,16 @@ func (j *Job) view() (shown, ended bool) {
 func (j *Job) next(id int64) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return !j.ended && id == int64(len(j.events))+1
+	return j.nextLocked(id)
 }
+
+func (j *Job) nextLocked(id int64) bool { return !j.ended && id == int64(len(j.events))+1 }
 
 // add appends the event if it is the next, and says whether it was.
 func (j *Job) add(event jobs.Event) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.ended || event.ID != int64(len(j.events))+1 {
+	if !j.nextLocked(event.ID) {
 		return false
 	}
 	if len(j.events) == 0 {
@@ -287,13 +289,16 @@ func (c *Controller) alert(host, event string, snap jobs.Snapshot) {
 }
 
 // known is the copy of a job that the agent of s tells of, which it makes when
-// there is none. A job of another host, or of an earlier process, is not the
-// agent's to tell of.
+// there is none. An agent speaks for its own host alone: not of a job of another
+// or on another's workspace, nor of one of an earlier process.
 func (c *Controller) known(s *agentsession.Session, id, workspace, operation string) *Job {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	job := c.jobs[id]
 	if job == nil {
+		if c.opts.HostOf(workspace) != s.Host() {
+			return nil
+		}
 		job = c.newJob(id, workspace, operation, s.Host(), s.Hello().ProcessID)
 		c.jobs[id] = job
 	}

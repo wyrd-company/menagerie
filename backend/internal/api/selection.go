@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -191,12 +192,13 @@ func (s *Server) ApplyPending(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var failed []error
 	for name, selection := range selections {
 		if !selection.Imported || selection.AppliedRevision == nil || *selection.AppliedRevision != selection.Revision {
 			if _, err := s.applyPolicies(ctx, name); err != nil {
-				return err
+				failed = append(failed, fmt.Errorf("workspace %s: %w", name, err))
 			}
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }

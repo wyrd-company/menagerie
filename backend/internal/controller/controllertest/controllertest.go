@@ -27,6 +27,12 @@ const Host = "host-a"
 // opts, connected until the test ends. The agent's jobs run in ctx.
 func Connect(t testing.TB, ctx context.Context, data *store.Store, opts agent.Options) *controller.Controller {
 	t.Helper()
+	return ConnectOver(t, ctx, &Network{}, data, opts)
+}
+
+// ConnectOver is Connect over a network that the test can cut.
+func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *store.Store, opts agent.Options) *controller.Controller {
+	t.Helper()
 	connected, end := context.WithCancel(context.Background())
 	c := controller.New(connected, controller.Options{Version: "1.0.0", HostOf: func(string) string { return Host },
 		WorkspaceHost: func(context.Context, string) (string, error) { return Host, nil }, Data: data, Logf: t.Logf})
@@ -36,7 +42,8 @@ func Connect(t testing.TB, ctx context.Context, data *store.Store, opts agent.Op
 		}
 	}
 	var running sync.WaitGroup
-	running.Go(func() { agent.New(ctx, opts).Run(connected, c.Pipe(Host)) })
+	network.Reach(c)
+	running.Go(func() { agent.New(ctx, opts).Run(connected, network.Dial) })
 	t.Cleanup(func() {
 		end()
 		running.Wait()
