@@ -29,6 +29,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY backend ./backend
 COPY web/embed.go ./web/
+COPY docs/specifications/agent-protocol.go docs/specifications/agent-protocol.message.schema.json ./docs/specifications/
 COPY --from=web /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags='-s -w' -o /out/ ./backend/cmd/menagerie ./backend/cmd/menagerie-folders ./backend/cmd/workspace-commit
