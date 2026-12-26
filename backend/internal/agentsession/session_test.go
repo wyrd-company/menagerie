@@ -1,0 +1,643 @@
+package agentsession
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	specifications "github.com/wyrd-company/menagerie/docs/specifications"
+)
+
+func TestASessionStarts(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		if _, ok := c.Session(testHost); ok || len(c.Hosts()) != 0 {
+			t.Error("a host is connected before any dialed")
+		}
+		a := newAgent(t, over.dial(t, c.Controller, testHost), nil)
+		c.expect(t, "started")
+		a.expect(t, "started")
+		s, ok := c.Session(testHost)
+		if !ok || s != c.session(t) || s.Host() != testHost || !slices.Equal(c.Hosts(), []string{testHost}) {
+			t.Errorf("connected hosts %q", c.Hosts())
+		}
+		want := testHello()
+		if got := s.Hello(); got.ProcessID != want.ProcessID || got.Host.WorkspaceRoot != want.Host.WorkspaceRoot {
+			t.Errorf("hello %+v", got)
+		}
+		if a.session(t).Hello().ProcessID != want.ProcessID {
+			t.Error("the agent does not know its own hello")
+		}
+	})
+}
+
+// examples are the schema's examples of one type of message.
+func examples(t *testing.T, messageType string) []agentprotocol.Message {
+	t.Helper()
+	var schema struct {
+		Examples []json.RawMessage `json:"examples"`
+	}
+	if err := json.Unmarshal(specifications.AgentProtocol, &schema); err != nil {
+		t.Fatal(err)
+	}
+	var out []agentprotocol.Message
+	for _, example := range schema.Examples {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(example, &head); err != nil {
+			t.Fatal(err)
+		}
+		if head.Type != messageType {
+			continue
+		}
+		// As a line holds it, without the space the file has.
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, example); err != nil {
+			t.Fatal(err)
+		}
+		example = compact.Bytes()
+		m, err := agentprotocol.Decode(agentprotocol.Agent, example)
+		if err != nil {
+			if m, err = agentprotocol.Decode(agentprotocol.Controller, example); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// TestEveryRequestIsAnswered makes each request of the schema's examples from
+// the side that makes it, and answers it with the example of its reply.
+func TestEveryRequestIsAnswered(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		replies := map[string]agentprotocol.Result{}
+		for _, m := range examples(t, "reply") {
+			if r := m.(agentprotocol.Reply); r.Error == nil {
+				replies[r.Method] = r.Result
+			}
+		}
+		var asked agentprotocol.Params
+		answer := func(_ context.Context, _ *Session, params agentprotocol.Params) (agentprotocol.Result, error) {
+			asked = params
+			return replies[params.Method()], nil
+		}
+		c := newRig(t)
+		c.answer = answer
+		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) { a.answer = answer })
+		fromAgent := map[string]bool{"record-backup-repository": true, "take-over": true}
+		count := 0
+		for _, m := range examples(t, "request") {
+			params := m.(agentprotocol.Request).Params
+			s := c.session(t)
+			if fromAgent[params.Method()] {
+				s = a.session(t)
+			}
+			reply, err := s.call(t.Context(), params)
+			if err != nil {
+				t.Errorf("%s: %v", params.Method(), err)
+				continue
+			}
+			if !reflect.DeepEqual(asked, params) {
+				t.Errorf("%s arrived as %+v, not %+v", params.Method(), asked, params)
+			}
+			if !reflect.DeepEqual(reply.Result, replies[params.Method()]) {
+				t.Errorf("%s was answered %+v, not %+v", params.Method(), reply.Result, replies[params.Method()])
+			}
+			count++
+		}
+		if count < 12 {
+			t.Errorf("made %d requests", count)
+		}
+	})
+}
+
+func TestCallsAreTyped(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.answer = func(_ context.Context, _ *Session, params agentprotocol.Params) (agentprotocol.Result, error) {
+				switch p := params.(type) {
+				case agentprotocol.JobEvents:
+					return agentprotocol.JobEventsResult{LastEventID: p.After + 1}, nil
+				case agentprotocol.CancelJob:
+					return nil, fmt.Errorf("not now: %w", &agentprotocol.Error{Kind: "workspace-busy", Message: "it has a job", ActiveJobID: jobA})
+				case agentprotocol.Policies:
+					return nil, errors.New("the socket is gone")
+				case agentprotocol.PairingToken:
+					panic("a mistake")
+				case agentprotocol.Assign:
+					return agentprotocol.JobEventsResult{}, nil
+				}
+				return nil, nil
+			}
+		})
+		s := c.session(t)
+		result, err := Call(t.Context(), s, agentprotocol.JobEvents{JobID: jobA, After: 6})
+		if err != nil || result.LastEventID != 7 {
+			t.Errorf("%+v, %v", result, err)
+		}
+		_, err = Call(t.Context(), s, agentprotocol.CancelJob{JobID: jobA})
+		var refused *agentprotocol.Error
+		if !errors.As(err, &refused) || refused.Kind != "workspace-busy" || refused.ActiveJobID != jobA {
+			t.Errorf("a refusal: %#v", err)
+		}
+		_, err = Call(t.Context(), s, agentprotocol.Policies{})
+		if !errors.As(err, &refused) || refused.Kind != "internal-error" || refused.Message != "the socket is gone" {
+			t.Errorf("a failure: %#v", err)
+		}
+		_, err = Call(t.Context(), s, agentprotocol.PairingToken{Workspace: "sample"})
+		if !errors.As(err, &refused) || refused.Kind != "internal-error" {
+			t.Errorf("a panic: %#v", err)
+		}
+		_, err = Call(t.Context(), s, agentprotocol.Assign{Revision: 1})
+		if !errors.As(err, &refused) || refused.Kind != "internal-error" {
+			t.Errorf("an answer that is no answer to it: %#v", err)
+		}
+		// None of them ended the session.
+		c.expect(t, "started")
+	})
+}
+
+// TestRepliesComeInAnyOrder holds the first of two requests until the second
+// is answered.
+func TestRepliesComeInAnyOrder(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		second := make(chan struct{})
+		newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.answer = func(ctx context.Context, _ *Session, params agentprotocol.Params) (agentprotocol.Result, error) {
+				after := params.(agentprotocol.JobEvents).After
+				if after == 1 {
+					<-second
+				}
+				return agentprotocol.JobEventsResult{LastEventID: after}, nil
+			}
+		})
+		s := c.session(t)
+		first := make(chan int64)
+		go func() {
+			result, err := Call(t.Context(), s, agentprotocol.JobEvents{JobID: jobA, After: 1})
+			if err != nil {
+				t.Error(err)
+			}
+			first <- result.LastEventID
+		}()
+		synctest.Wait()
+		result, err := Call(t.Context(), s, agentprotocol.JobEvents{JobID: jobA, After: 2})
+		if err != nil || result.LastEventID != 2 {
+			t.Errorf("%+v, %v", result, err)
+		}
+		close(second)
+		if got := <-first; got != 1 {
+			t.Errorf("the first request was answered %d", got)
+		}
+	})
+}
+
+// TestReportsArriveInOrder sends reports while the controller is still
+// starting, and while it makes a request of the agent, which makes one too.
+func TestReportsArriveInOrder(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		c.started = func(ctx context.Context, s *Session) {
+			if _, err := Call(ctx, s, agentprotocol.Assign{Revision: 1}); err != nil {
+				t.Error(err)
+			}
+			c.note("assigned")
+		}
+		c.received = func(ctx context.Context, s *Session, _ agentprotocol.Report) {
+			if _, err := Call(ctx, s, agentprotocol.Assign{Revision: 2}); err != nil {
+				t.Error(err)
+			}
+		}
+		c.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+			return agentprotocol.TakeOverResult{}, nil
+		}
+		want := []string{"started", "assigned", "agentprotocol.Inventory"}
+		newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.answer = func(_ context.Context, _ *Session, params agentprotocol.Params) (agentprotocol.Result, error) {
+				return agentprotocol.AssignResult{Revision: params.(agentprotocol.Assign).Revision}, nil
+			}
+			a.started = func(ctx context.Context, s *Session) {
+				if err := s.Send(ctx, agentprotocol.Inventory{Host: testHello().Host}); err != nil {
+					t.Error(err)
+				}
+				for i := range int64(50) {
+					if err := s.Send(ctx, event(i+1)); err != nil {
+						t.Error(err)
+					}
+				}
+				offer := agentprotocol.TakeOver{OfferID: idB, PolicySettings: json.RawMessage(`{}`)}
+				if _, err := Call(ctx, s, offer); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		for i := range 50 {
+			want = append(want, fmt.Sprintf("event %d", i+1))
+		}
+		c.expect(t, want...)
+	})
+}
+
+// TestAWrongLineEndsTheSession sends each side what the protocol does not
+// have, after a session started.
+func TestAWrongLineEndsTheSession(t *testing.T) {
+	t.Parallel()
+	reply := func(id, method string) string {
+		return `{"type":"reply","id":"` + id + `","method":"` + method + `","result":{}}`
+	}
+	long := strings.Repeat("x", agentprotocol.MaxLine+1)
+	for name, c := range map[string]struct {
+		toController, toAgent string
+		is                    error
+	}{
+		"an unknown member":                {`{"type":"ping","loud":true}`, `{"type":"ping","loud":true}`, nil},
+		"an unknown type":                  {`{"type":"greeting"}`, `{"type":"greeting"}`, nil},
+		"an invalid value":                 {`{"type":"job-event","jobId":"7","event":{"id":1,"type":"log","data":{}}}`, `{"type":"request","id":"7","method":"policies","params":{}}`, nil},
+		"a line over the limit":            {long, long, agentprotocol.ErrTooLarge},
+		"no JSON":                          {`hello`, `welcome`, nil},
+		"a message only this side sends":   {welcomeText, `{"type":"job-event","jobId":"` + jobA + `","event":{"id":1,"type":"log","data":{}}}`, nil},
+		"a request only this side makes":   {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`, nil},
+		"a reply to no request":            {reply(jobA, "cancel-job"), reply(jobA, "record-backup-repository"), nil},
+		"the first message, once more":     {helloText, welcomeText, nil},
+		"a request of an unknown method":   {`{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, nil},
+		"a line that ends with no newline": {`{"type":"ping"`, `{"type":"ping"`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ended := func(t *testing.T, s *side) {
+				t.Helper()
+				cause := s.cause(t)
+				var invalid *agentprotocol.InvalidError
+				if !errors.As(cause, &invalid) && (c.is == nil || !errors.Is(cause, c.is)) {
+					t.Errorf("the session of %s ended with %v", s.name, cause)
+				}
+				s.expect(t, "started", "ended")
+			}
+			each(t, func(t *testing.T, over transport) {
+				rig := newRig(t)
+				p := dialPeer(t, over.dial(t, rig.Controller, testHost))
+				p.send(helloText)
+				p.expect(welcomeText)
+				rig.expect(t, "started")
+				p.send(c.toController)
+				p.expect("")
+				ended(t, &rig.side)
+				if _, ok := rig.Session(testHost); ok {
+					t.Error("the host is still connected")
+				}
+
+				played := make(chan struct{}, 1)
+				a := newAgent(t, over.script(t, func(p *peer) {
+					defer p.close()
+					if p.read() == "" {
+						return
+					}
+					p.send(welcomeText, c.toAgent)
+					p.expect("")
+					played <- struct{}{}
+				}), nil)
+				<-played
+				a.stop()
+				ended(t, &a.side)
+			})
+		})
+	}
+}
+
+// TestNothingComesBeforeTheWelcome sends each side something else first.
+func TestNothingComesBeforeTheWelcome(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		for _, first := range []string{`{"type":"ping"}`, `{"type":"hello"}`, `{"type":"hello","protocol":1}`, `{"type":"goodbye","reason":"replaced"}`} {
+			p := dialPeer(t, over.dial(t, c.Controller, testHost))
+			p.send(first)
+			p.expect("")
+		}
+		c.expect(t)
+		if len(c.differs) != 0 {
+			t.Errorf("versions %v were refused", c.differs)
+		}
+
+		a := newAgent(t, over.script(t, func(p *peer) {
+			defer p.close()
+			p.read()
+			p.send(`{"type":"ping"}`, welcomeText)
+			p.expect("")
+		}), nil)
+		time.Sleep(time.Minute)
+		a.expect(t)
+
+		// A side that has not had the welcome sends nothing but its hello.
+		said := make(chan string, 1)
+		newAgent(t, over.script(t, func(p *peer) {
+			defer p.close()
+			line, _ := agentprotocol.ReadLine(p.lines)
+			time.Sleep(40 * time.Second)
+			go func() {
+				if next, err := agentprotocol.ReadLine(p.lines); err == nil {
+					line = append(line, next...)
+				}
+			}()
+			synctest.Wait()
+			select {
+			case said <- string(line):
+			default:
+			}
+		}), nil)
+		if got := <-said; !strings.HasPrefix(got, `{"type":"hello"`) || strings.Contains(got, "ping") {
+			t.Errorf("the agent sent %q before the welcome", got)
+		}
+	})
+}
+
+// TestAnotherVersionIsRefused sends a hello of another version with members
+// this one lacks.
+func TestAnotherVersionIsRefused(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		p := dialPeer(t, over.dial(t, c.Controller, testHost))
+		p.send(`{"type":"hello","protocol":2,"cluster":{"members":[1]},"host":"of another form"}`)
+		p.expect(`{"type":"goodbye","reason":"protocol-differs"}`)
+		p.close()
+		c.expect(t)
+		if !slices.Equal(c.differs, []int{2}) {
+			t.Errorf("versions %v were refused", c.differs)
+		}
+
+		a := newAgent(t, over.script(t, func(p *peer) {
+			p.read()
+			p.send(`{"type":"goodbye","reason":"protocol-differs"}`)
+			p.expect("")
+		}), nil)
+		time.Sleep(10 * time.Second)
+		a.expect(t)
+		if got := a.logs(); len(got) != 1 || !strings.Contains(got[0], "protocol-differs") {
+			t.Errorf("the agent logged %q", got)
+		}
+		if got, want := a.waits(), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}; !slices.Equal(got, want) {
+			t.Errorf("the agent waited %v", got)
+		}
+	})
+}
+
+// TestTheEndOfASessionLeavesARequestUnknown ends a session while a request
+// waits, on both sides.
+func TestTheEndOfASessionLeavesARequestUnknown(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		waits := func(ctx context.Context, _ *Session, _ agentprotocol.Params) (agentprotocol.Result, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		c.answer = waits
+		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) { a.answer = waits })
+		errs := make(chan error, 2)
+		cs, as := c.session(t), a.session(t)
+		go func() {
+			_, err := Call(t.Context(), cs, agentprotocol.CancelJob{JobID: jobA})
+			errs <- err
+		}()
+		go func() {
+			_, err := Call(t.Context(), as, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"})
+			errs <- err
+		}()
+		synctest.Wait()
+		_ = a.connection().Close()
+		for range 2 {
+			if err := <-errs; !errors.Is(err, ErrEnded) {
+				t.Errorf("the request ended with %v", err)
+			}
+		}
+		if _, err := Call(t.Context(), cs, agentprotocol.CancelJob{JobID: jobA}); !errors.Is(err, ErrEnded) {
+			t.Errorf("a request after the end: %v", err)
+		}
+		if err := as.Send(t.Context(), event(1)); !errors.Is(err, ErrEnded) {
+			t.Errorf("a report after the end: %v", err)
+		}
+	})
+}
+
+// TestARequestCanBeGivenUp ends a request's own context. Its late reply does
+// not end the session.
+func TestARequestCanBeGivenUp(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+				time.Sleep(10 * time.Second)
+				return agentprotocol.CancelJobResult{}, nil
+			}
+		})
+		s := c.session(t)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := Call(ctx, s, agentprotocol.CancelJob{JobID: jobA}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the request ended with %v", err)
+		}
+		time.Sleep(20 * time.Second)
+		if _, err := Call(t.Context(), s, agentprotocol.CancelJob{JobID: jobA}); err != nil {
+			t.Errorf("the next request: %v", err)
+		}
+		c.expect(t, "started")
+	})
+}
+
+// TestAMessageThatDoesNotFitIsNotSent makes each kind of message one that is
+// larger than a line can be. Its sender learns it and the session goes on.
+func TestAMessageThatDoesNotFitIsNotSent(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		long := longText(agentprotocol.MaxLine)
+		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.answer = func(_ context.Context, _ *Session, params agentprotocol.Params) (agentprotocol.Result, error) {
+				return agentprotocol.AnswerJobResult{Reply: json.RawMessage(`{"batch":` + string(long) + `}`)}, nil
+			}
+		})
+		s := c.session(t)
+		answer := agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: long}
+		if _, err := Call(t.Context(), s, answer); !errors.Is(err, agentprotocol.ErrTooLarge) {
+			t.Errorf("a request: %v", err)
+		}
+		report := event(1)
+		report.Event.Data = long
+		if err := a.session(t).Send(t.Context(), report); !errors.Is(err, agentprotocol.ErrTooLarge) {
+			t.Errorf("a report: %v", err)
+		}
+		answer.Session = json.RawMessage(`{}`)
+		var refused *agentprotocol.Error
+		if _, err := Call(t.Context(), s, answer); !errors.As(err, &refused) || refused.Kind != "internal-error" {
+			t.Errorf("a reply: %v", err)
+		}
+		c.expect(t, "started")
+		a.expect(t, "started")
+	})
+}
+
+// TestASideThatWritesStillReads has the controller write a long message to an
+// agent that reads nothing, and the agent send pings and a report meanwhile. A
+// reader that waited for its writer would leave both sides waiting for ever.
+func TestASideThatWritesStillReads(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		p := dialPeer(t, over.dial(t, c.Controller, testHost))
+		p.send(helloText)
+		p.expect(welcomeText)
+		s := c.session(t)
+		go func() {
+			_, _ = Call(t.Context(), s, agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: longText(8 << 20)})
+		}()
+		synctest.Wait()
+		line, err := agentprotocol.Encode(agentprotocol.Agent, event(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.send(`{"type":"ping"}`, `{"type":"ping"}`, `{"type":"ping"}`, strings.TrimSpace(string(line)))
+		c.expect(t, "started", "event 1")
+	})
+}
+
+// TestAPingIsAnswered checks both that a side answers a ping and that it sends
+// its own every 15 seconds.
+func TestAPingIsAnswered(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		p := dialPeer(t, over.dial(t, c.Controller, testHost))
+		p.send(helloText)
+		p.expect(welcomeText)
+		began := time.Now()
+		p.send(`{"type":"ping"}`)
+		line, err := agentprotocol.ReadLine(p.lines)
+		if err != nil || string(line) != `{"type":"pong"}` || time.Since(began) != 0 {
+			t.Errorf("a ping is answered with %q (%v) after %v", line, err, time.Since(began))
+		}
+		for i := range 2 {
+			line, err = agentprotocol.ReadLine(p.lines)
+			if want := time.Duration(i+1) * 15 * time.Second; err != nil || string(line) != `{"type":"ping"}` || time.Since(began) != want {
+				t.Errorf("after %v the side sent %q (%v)", time.Since(began), line, err)
+			}
+		}
+	})
+}
+
+// TestARequestSentTwiceHasOneEffect sends each request that changes something
+// twice in one session, and once more in the next one after its answer was
+// lost. The receiver keeps what the protocol says it does: what the change is
+// for, and its first answer. The session has to bring each repetition to it
+// with the same name, and its answer back as the first one was.
+func TestARequestSentTwiceHasOneEffect(t *testing.T) {
+	t.Parallel()
+	assignment := agentprotocol.Assignment{Workspace: "sample", Role: agentprotocol.RoleActive}
+	for _, change := range []struct {
+		params agentprotocol.Params
+		result agentprotocol.Result
+	}{
+		{agentprotocol.StartJob{JobID: jobA, Operation: "start", Assignment: assignment, Parameters: agentprotocol.NoParameters{}}, agentprotocol.StartJobResult{JobID: jobA}},
+		{agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: json.RawMessage(`{}`), Submission: json.RawMessage(`{}`)}, agentprotocol.AnswerJobResult{Reply: json.RawMessage(`{"complete":true}`)}},
+		{agentprotocol.CancelJob{JobID: jobA}, agentprotocol.CancelJobResult{}},
+		{agentprotocol.Assign{Revision: 12, Assignments: []agentprotocol.Assignment{assignment}}, agentprotocol.AssignResult{Revision: 12}},
+		{agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", URL: "https://example.org/b.git"}, agentprotocol.RecordBackupRepositoryResult{}},
+		{agentprotocol.TakeOver{OfferID: idB, PolicySettings: json.RawMessage(`{}`)}, agentprotocol.TakeOverResult{Workspaces: []string{"sample"}}},
+	} {
+		t.Run(change.params.Method(), func(t *testing.T) {
+			each(t, func(t *testing.T, over transport) {
+				effects, arrivals := 0, 0
+				lose := false
+				var lost *tap
+				answers := map[string]agentprotocol.Result{}
+				answer := func(_ context.Context, _ *Session, params agentprotocol.Params) (agentprotocol.Result, error) {
+					arrivals++
+					key := changeKey(params)
+					if _, ok := answers[key]; !ok {
+						effects++
+						answers[key] = change.result
+					}
+					if lose {
+						_ = lost.Close()
+					}
+					return answers[key], nil
+				}
+				c := newRig(t)
+				c.answer = answer
+				a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) { a.answer = answer })
+				sender := func() *Session {
+					switch change.params.(type) {
+					case agentprotocol.RecordBackupRepository, agentprotocol.TakeOver:
+						return a.session(t)
+					}
+					return c.session(t)
+				}
+				first, err := sender().call(t.Context(), change.params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				again, err := sender().call(t.Context(), change.params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lost, lose = a.connection(), true
+				if _, err := sender().call(t.Context(), change.params); !errors.Is(err, ErrEnded) {
+					t.Errorf("the lost answer gave %v", err)
+				}
+				lose = false
+				time.Sleep(time.Second)
+				next, err := sender().call(t.Context(), change.params)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if effects != 1 || arrivals != 4 {
+					t.Errorf("%d effects of %d arrivals", effects, arrivals)
+				}
+				if !reflect.DeepEqual(first.Result, again.Result) || !reflect.DeepEqual(first.Result, next.Result) {
+					t.Errorf("answered %+v, %+v and %+v", first.Result, again.Result, next.Result)
+				}
+				if first.ID == again.ID || first.ID == next.ID {
+					t.Error("two requests have one ID")
+				}
+			})
+		})
+	}
+}
+
+// changeKey names what a request changes, as the protocol does.
+func changeKey(params agentprotocol.Params) string {
+	switch p := params.(type) {
+	case agentprotocol.StartJob:
+		return p.JobID
+	case agentprotocol.AnswerJob:
+		return p.AnswerID
+	case agentprotocol.CancelJob:
+		return p.JobID
+	case agentprotocol.Assign:
+		return fmt.Sprint(p.Revision)
+	case agentprotocol.RecordBackupRepository:
+		return p.JobID
+	case agentprotocol.TakeOver:
+		return p.OfferID
+	}
+	panic("no change: " + params.Method())
+}
