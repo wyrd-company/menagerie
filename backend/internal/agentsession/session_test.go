@@ -253,6 +253,7 @@ func TestAnswerRunsBesideEachOtherCall(t *testing.T) {
 			each(t, func(t *testing.T, over transport) {
 				c := newRig(t)
 				release := make(chan struct{})
+				defer close(release)
 				var holds, returned atomic.Bool
 				hold := func(call string) {
 					if call == held && holds.CompareAndSwap(false, true) {
@@ -276,15 +277,86 @@ func TestAnswerRunsBesideEachOtherCall(t *testing.T) {
 					p.send(requestText)
 				}
 				synctest.Wait()
+				if !holds.Load() {
+					t.Fatalf("%s is not held before the next request", held)
+				}
 				p.send(again(requestText))
 				p.expect(`{"type":"reply","id":"` + idB + `","method":"record-backup-repository","result":{}}`)
-				if !holds.Load() || returned.Load() {
-					t.Errorf("%s was called: %v, and returned before the reply: %v", held, holds.Load(), returned.Load())
+				if returned.Load() {
+					t.Errorf("%s returned before the reply", held)
 				}
-				close(release)
 			})
 		})
 	}
+}
+
+// TestReceivedRunsBesideAnswer holds Answer open and sends a report, which
+// Received has to take before the answer is given.
+func TestReceivedRunsBesideAnswer(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		release := make(chan struct{})
+		c.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+			c.note("answer")
+			<-release
+			return agentprotocol.RecordBackupRepositoryResult{}, nil
+		}
+		p := dialPeer(t, over.dial(t, c.Controller, testHost))
+		p.send(helloText)
+		p.expect(welcomeText)
+		p.send(requestText)
+		c.expect(t, "started", "answer")
+		p.send(reportText(1))
+		c.expect(t, "started", "answer", "event 1")
+		close(release)
+		p.expect(`{"type":"reply","id":"` + jobA + `","method":"record-backup-repository","result":{}}`)
+	})
+}
+
+// TestNothingIsSentUntilStartingReturned reads the bytes that each side sends,
+// pings included, while its Starting takes longer than two pings are apart.
+func TestNothingIsSentUntilStartingReturned(t *testing.T) {
+	t.Parallel()
+	const setup = 40 * time.Second // Less than a side may be silent.
+	starting := Handler{Starting: func(*Session) { time.Sleep(setup) }}
+	// first reads what arrives first, whatever it is.
+	first := func(t *testing.T, p *peer, after time.Duration, want string) {
+		t.Helper()
+		began, got := time.Now(), make([]byte, 1024)
+		n, err := p.lines.Read(got)
+		if string(got[:n]) != want+"\n" || time.Since(began) != after {
+			t.Errorf("read %q (%v) after %v, not %q after %v", got[:n], err, time.Since(began), want, after)
+		}
+		// Read on until everything else of the case is over.
+		go p.read()
+		time.Sleep(setup)
+	}
+	t.Run("the controller", func(t *testing.T) {
+		each(t, func(t *testing.T, over transport) {
+			c := newRig(t)
+			c.opts.Handler = starting
+			p := dialPeer(t, over.dial(t, c.Controller, testHost))
+			// It is as silent while it waits for the hello.
+			go func() { time.Sleep(setup); p.send(helloText) }()
+			first(t, p, 2*setup, welcomeText)
+		})
+	})
+	t.Run("the agent", func(t *testing.T) {
+		each(t, func(t *testing.T, over transport) {
+			ctx, stop := context.WithCancel(context.Background())
+			dial := over.script(t, func(p *peer) {
+				defer stop()
+				defer p.close()
+				p.read()
+				p.send(welcomeText)
+				// It says something only when it is asked, once Starting is over.
+				go func() { time.Sleep(setup + time.Second); p.send(`{"type":"ping"}`) }()
+				first(t, p, setup+time.Second, `{"type":"pong"}`)
+			})
+			Run(ctx, AgentOptions{Dial: dial, Hello: testHello, Handler: starting})
+		})
+	})
 }
 
 // TestAWrongLineEndsTheSession sends each side what the protocol does not

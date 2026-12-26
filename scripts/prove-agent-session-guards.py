@@ -206,6 +206,10 @@ PROMISES = [
     ('send-waits-for-the-start', RUNNING,
      '\tif err := s.carries(); err != nil {\n\t\treturn err\n',
      '\tif err := s.carries(); err != nil && !errors.Is(err, ErrNotStarted) {\n\t\treturn err\n', AGENT_CASES),
+    # The other side hears nothing until Starting returned, no ping either.
+    ('silent-until-the-setup', RUNNING,
+     '\tdefer close(s.finished)\n\tsetUp := s.goesOn(stepStarting',
+     '\tdefer close(s.finished)\n\tloops.Go(s.write)\n\tsetUp := s.goesOn(stepStarting', "TestNothingIsSentUntilStartingReturned"),
     # Started can make requests and send reports.
     ('started-can-ask', RUNNING,
      '\tloops.Go(s.read)\n\tloops.Go(s.write)\n\ts.goesOn(stepStarted, func() error {\n\t\tif s.handler.Started != nil {\n\t\t\ts.handler.Started(s.ctx, s)\n\t\t}\n\t\treturn nil\n\t})\n',
@@ -228,6 +232,12 @@ PROMISES = [
     ('answered-beside-received', RUNNING,
      '\t\ts.mu.Lock()\n\t\ts.reports = append(s.reports, m)\n\t\ts.mu.Unlock()\n\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n',
      '\t\tif s.handler.Received != nil {\n\t\t\ts.handler.Received(s.ctx, s, m)\n\t\t}\n', "TestAnswerRunsBesideEachOtherCall"),
+    ('received-beside-answer', RUNNING,
+     '\t\ts.goesOn(stepReceived, func() error {\n',
+     '\t\ts.answers.Wait()\n\t\ts.goesOn(stepReceived, func() error {\n', "TestReceivedRunsBesideAnswer"),
+    ('received-before-the-next-request', RUNNING,
+     '\t\ts.answer(m)\n\tcase agentprotocol.Report:\n\t\ts.mu.Lock()\n\t\ts.reports = append(s.reports, m)\n\t\ts.mu.Unlock()\n\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n',
+     '\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n\t\ts.answer(m)\n\tcase agentprotocol.Report:\n\t\ts.mu.Lock()\n\t\ts.reports = append(s.reports, m)\n\t\ts.mu.Unlock()\n', "TestAnswerRunsBesideEachOtherCall"),
     # Two sides can wait for each other's replies in Started.
     ('both-sides-can-ask', RUNNING,
      '\t\ts.goesOn(stepAnswer, func() error {\n',
