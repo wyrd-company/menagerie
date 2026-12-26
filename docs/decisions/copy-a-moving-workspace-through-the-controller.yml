@@ -1,0 +1,31 @@
+$schema: https://refinery.systems/ontology/decision-record
+status: accepted
+relationships:
+  contextualizes:
+    - workspace-moves
+  related-to:
+    - connect-agents-over-ssh
+    - copy-a-live-workspace-between-hosts
+description: >-
+  A move carries everything in a workspace's folder to another host. Its backup branch cannot: cloned repositories and agent state are ignored files. A folder can hold more than a million files and more than 100 GB, most of which must be copied while the workspace runs. Agents dial the controller and have no path to each other.
+considered-options:
+  "1": >-
+    `rsync` runs at both ends in throwaway containers, and the controller joins their streams, each a channel of the agent's existing connection.
+  "2": >-
+    `rsync` runs the same way, and the two agents connect to each other for the copy.
+  "3": >-
+    The source agent writes an archive to object storage or the backup repository, and the destination reads it.
+  "4": >-
+    Menagerie compares and copies files with a protocol of its own.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    `rsync` already copies only what changed and keeps owners, times, links and extended attributes, so a repeated pass while the workspace runs leaves little to copy once it stops. Joining the streams needs no port, key or trust between hosts. Option 2 halves the traffic at the controller and needs all three. Option 3 needs space for a second copy, a credential and an upload before any download. Option 4 repeats what `rsync` does.
+expected-outcomes:
+  positive:
+    - Any two connected hosts can take part in a move with nothing more to set up.
+    - The workspace stops only for what changed since the last pass.
+    - A move that failed continues from what it had copied.
+  negative:
+    - The whole copy crosses the controller's network connection twice, in and out.
+    - The image carries `rsync`, and both ends need the same version of it.
