@@ -87,7 +87,7 @@ MUTANTS = [
     ("a-lost-create-keeps-its-name", COMMANDS, "\tended, unknown := job.lose(time.Now())\n", "\t_ = c.release(job)\n\tended, unknown := job.lose(time.Now())\n", "TestTheNameOfACreateIsReleased"),
     ("applied-after-the-job", COMMANDS, "\tif job.add(event) && event.Type == jobs.EventResult {\n\t\tc.applyTo(job.workspace)\n\t}", "\tjob.add(event)", "TestAQueuedSelectionIsAppliedOnce"),
     ("applied-when-the-host-connects", SESSIONS, "\tc.applyOn(s.Host())\n", "", "TestAQueuedSelectionIsAppliedOnce"),
-    ("a-refused-selection-is-not-queued", COMMANDS, "if !busy && !errors.Is(err, ErrOffline) {", "if err == nil {", "TestAQueuedSelectionIsAppliedOnce"),
+    ("a-refused-selection-is-not-queued", COMMANDS, "if !busy && !errors.Is(err, ErrOffline) {\n", "if !busy && !errors.Is(err, ErrOffline) {\n\t\t\tif err != nil {\n\t\t\t\tc.queue(workspace)\n\t\t\t}\n", "TestAQueuedSelectionIsAppliedOnce"),
     ("an-alert-once-across-a-restart", COPY, "} else if !first {", "} else if !first && false {", "TestAnAlertIsSentOnceForAJob"),
     ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "c.opts.Data.KeepAlerts(ctx, s.Host(), nil)", "TestAnAlertIsSentOnceForAJob"),
     ("only-a-failure-is-alerted", COPY, "if j.state.State == jobs.Failed {", "if true {", "TestAnAlertIsSentOnceForAJob"),
@@ -97,7 +97,7 @@ MUTANTS = [
     ("judged-as-the-time-passes", COPY, "\tj.timer = time.AfterFunc(max(left, 0), j.tick)\n", "\t_ = left\n", "TestAJobThatRunsForLongIsAlertedOnce"),
     ("judged-at-each-event", COPY, "\tj.runLocked(event.At)\n", "\tif !j.since.IsZero() {\n\t\tj.total += event.At.Sub(j.since)\n\t}\n", "TestAJobThatRunsForLongIsAlertedOnce"),
     # The API.
-    ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreateFrom(req.Workspace, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
+    ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreateFrom(req.Workspace, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     ("a-name-is-taken-once", REQUESTS, "\tcase exists:\n", "\tcase false && exists:\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     ("a-large-answer-is-refused", ANSWERS, "case errors.Is(err, agentprotocol.ErrTooLarge):", "case false:", "TestTheAnswersOfAnInterview"),
 ]

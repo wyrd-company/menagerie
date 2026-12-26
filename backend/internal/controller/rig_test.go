@@ -358,7 +358,11 @@ func (h hearing) JobFailed(s jobs.Snapshot) {
 	}
 	h.r.mu.Lock()
 	defer h.r.mu.Unlock()
-	h.r.alerts = append(h.r.alerts, fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, s.Error.Kind))
+	kind := "without an error"
+	if s.Error != nil {
+		kind = s.Error.Kind
+	}
+	h.r.alerts = append(h.r.alerts, fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, kind))
 }
 
 func (h hearing) JobLongRunning(s jobs.Snapshot) {
