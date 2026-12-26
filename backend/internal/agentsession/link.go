@@ -61,7 +61,7 @@ func (l *link) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (l *link) read() ([]byte, error) {
+func (l *link) readLine() ([]byte, error) {
 	line, err := agentprotocol.ReadLine(l.lines)
 	return line, l.failure(err)
 }
@@ -89,15 +89,6 @@ func (l *link) close() {
 }
 
 func (l *link) shut() { l.once.Do(func() { _ = l.conn.Close() }) }
-
-// leave writes a goodbye and closes the connection once the other side has.
-func (l *link) leave(goodbye []byte) {
-	defer time.AfterFunc(goodbyeLimit, l.close).Stop()
-	defer l.close()
-	if l.write(goodbye) == nil {
-		l.drain()
-	}
-}
 
 // drain reads until the connection closes.
 func (l *link) drain() { _, _ = io.Copy(io.Discard, l.lines) }

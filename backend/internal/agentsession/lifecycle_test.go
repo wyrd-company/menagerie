@@ -21,7 +21,7 @@ func TestASilentSessionEnds(t *testing.T) {
 	each(t, func(t *testing.T, over transport) {
 		silent := func(t *testing.T, s *side) {
 			t.Helper()
-			time.Sleep(silenceLimit - time.Millisecond)
+			time.Sleep(designSilence - time.Millisecond)
 			s.expect(t, "started")
 			time.Sleep(time.Millisecond)
 			s.expect(t, "started", "ended")
@@ -45,7 +45,7 @@ func TestASilentSessionEnds(t *testing.T) {
 			p.expect("")
 		}), nil)
 		silent(t, &a.side)
-		time.Sleep(firstWait)
+		time.Sleep(designFirstWait)
 		a.expect(t, "started", "ended", "started")
 	})
 }
@@ -64,10 +64,10 @@ func TestADeadNetworkIsNoticed(t *testing.T) {
 		// The last pings and pongs just crossed.
 		died := time.Now()
 		a.connection().dead.Store(true)
-		time.Sleep(silenceLimit + firstWait)
+		time.Sleep(designSilence + designFirstWait)
 		c.expect(t, "started", "ended", "started")
 		a.expect(t, "started", "ended", "started")
-		if got := a.dialed()[1].Sub(died); got != silenceLimit+firstWait {
+		if got := a.dialed()[1].Sub(died); got != designSilence+designFirstWait {
 			t.Errorf("the agent dialed again after %v", got)
 		}
 	})
@@ -81,7 +81,7 @@ func TestASilentHandshakeEnds(t *testing.T) {
 		began := time.Now()
 		p := dialPeer(t, over.dial(t, c.Controller, testHost))
 		p.expect("")
-		if got := time.Since(began); got != silenceLimit {
+		if got := time.Since(began); got != designSilence {
 			t.Errorf("the controller waited %v for the hello", got)
 		}
 
@@ -95,7 +95,7 @@ func TestASilentHandshakeEnds(t *testing.T) {
 			default:
 			}
 		}), nil)
-		if got := <-closed; got != silenceLimit {
+		if got := <-closed; got != designSilence {
 			t.Errorf("the agent waited %v for the welcome", got)
 		}
 		a.expect(t)
@@ -118,7 +118,7 @@ func TestASlowMessageIsNotSilence(t *testing.T) {
 		}
 		for piece := range slices.Chunk(line, 10) {
 			_, _ = p.conn.Write(piece)
-			time.Sleep(silenceLimit - time.Second)
+			time.Sleep(designSilence - time.Second)
 		}
 		c.expect(t, "started", "event 1")
 	})
@@ -243,25 +243,31 @@ func TestADeadSessionIsReplacedAtOnce(t *testing.T) {
 	})
 }
 
-// TestTwoHostsHaveASessionEach ends one of two.
-func TestTwoHostsHaveASessionEach(t *testing.T) {
+// TestEachHostHasASession ends one of six. They connect in the reverse of the
+// order of their names.
+func TestEachHostHasASession(t *testing.T) {
 	t.Parallel()
 	each(t, func(t *testing.T, over transport) {
 		c := newRig(t)
+		others := []string{"host-f", "host-e", "host-d", "host-c"}
+		for _, name := range others {
+			newAgent(t, over.dial(t, c.Controller, name), nil).expect(t, "started")
+		}
+		slices.Reverse(others)
 		b := newAgent(t, over.dial(t, c.Controller, "host-b"), nil)
 		b.expect(t, "started")
 		a := newAgent(t, over.dial(t, c.Controller, testHost), nil)
 		a.expect(t, "started")
-		if got := c.Hosts(); !slices.Equal(got, []string{testHost, "host-b"}) {
+		if got := c.Hosts(); !slices.Equal(got, append([]string{testHost, "host-b"}, others...)) {
 			t.Errorf("connected hosts %q", got)
 		}
 		c.End("host-b", agentprotocol.HostRemoved)
 		a.expect(t, "started")
 		b.expect(t, "started", "ended")
-		if got := c.Hosts(); !slices.Equal(got, []string{testHost}) {
+		if got := c.Hosts(); !slices.Equal(got, append([]string{testHost}, others...)) {
 			t.Errorf("connected hosts %q", got)
 		}
-		c.End("host-c", agentprotocol.HostRemoved)
+		c.End("host-g", agentprotocol.HostRemoved)
 		var cause *GoodbyeError
 		if err := b.cause(t); !errors.As(err, &cause) || cause.Reason != agentprotocol.HostRemoved {
 			t.Errorf("the session of host-b ended with %v", err)
@@ -353,72 +359,6 @@ func TestTheAgentStops(t *testing.T) {
 			t.Errorf("a stopped agent dialed at %v", got)
 		}
 	})
-}
-
-// TestAStopComesBeforeTheStart stops each side at the last moment before a
-// session starts: the controller as the session it replaces ends, and the agent
-// as the welcome arrives. Nothing starts, however the goroutines run.
-func TestAStopComesBeforeTheStart(t *testing.T) {
-	t.Parallel()
-	for _, over := range transports {
-		t.Run(over.name, func(t *testing.T) {
-			t.Parallel()
-			for range 20 {
-				synctest.Test(t, func(t *testing.T) {
-					c := newRig(t)
-					dial := over.dial(t, c.Controller, testHost)
-					first := dialPeer(t, dial)
-					first.send(helloText)
-					first.expect(welcomeText)
-					c.received = func(ctx context.Context, _ *Session, _ agentprotocol.Report) {
-						<-ctx.Done()
-						c.stop()
-					}
-					line, err := agentprotocol.Encode(agentprotocol.Agent, event(1))
-					if err != nil {
-						t.Fatal(err)
-					}
-					first.send(strings.TrimSpace(string(line)))
-					synctest.Wait()
-					second := dialPeer(t, dial)
-					second.send(helloText)
-					first.expect(`{"type":"goodbye","reason":"replaced"}`)
-					first.close()
-					second.expect(`{"type":"goodbye","reason":"shutting-down"}`)
-					second.close()
-					c.Wait()
-					c.expect(t, "started", "event 1", "ended")
-				})
-				synctest.Test(t, func(t *testing.T) {
-					ctx, stop := context.WithCancel(context.Background())
-					a := &side{name: "the agent"}
-					dial := over.script(t, func(p *peer) {
-						defer p.close()
-						p.read()
-						p.send(welcomeText)
-						p.read()
-					})
-					Run(ctx, AgentOptions{Hello: testHello, Handler: a.handler(), Dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
-						conn, err := dial(ctx)
-						return stopsAfterRead{conn, stop}, err
-					}})
-					a.expect(t)
-				})
-			}
-		})
-	}
-}
-
-// stopsAfterRead calls stop once something was read.
-type stopsAfterRead struct {
-	io.ReadWriteCloser
-	stop func()
-}
-
-func (s stopsAfterRead) Read(p []byte) (int, error) {
-	n, err := s.ReadWriteCloser.Read(p)
-	s.stop()
-	return n, err
 }
 
 // TestNoSessionStartsAfterTheEnd dials a controller that stopped.

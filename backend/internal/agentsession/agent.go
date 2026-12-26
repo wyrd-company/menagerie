@@ -67,35 +67,33 @@ func Run(ctx context.Context, opts AgentOptions) {
 // connect dials once and runs the session to its end. welcomed says that the
 // controller accepted it.
 func connect(ctx context.Context, opts AgentOptions) (welcomed bool, err error) {
-	conn, err := opts.Dial(ctx)
-	if err != nil {
+	var conn io.ReadWriteCloser
+	if !take(ctx, func() { conn, err = opts.Dial(ctx) }) || err != nil {
 		return false, err
 	}
-	l := newLink(conn)
-	defer l.close()
-	hello := opts.Hello()
-	welcome, err := greet(ctx, l, hello)
+	s := newSession(ctx, context.Canceled, agentprotocol.Agent, "", conn, opts.Handler, opts.Logf)
+	welcome, err := s.greet(opts.Hello)
 	if err != nil {
-		return false, err
+		s.end(err)
 	}
-	opts.Logf("menagerie: connected to the controller, Menagerie %s", welcome.ControllerVersion)
-	s := newSession(ctx, context.Canceled, agentprotocol.Agent, "", hello, l, opts.Handler, opts.Logf)
-	s.run(nil)
-	return true, context.Cause(s.ctx)
+	s.run(nil, "connected to the controller, Menagerie "+welcome.ControllerVersion)
+	return err == nil, s.cause()
 }
 
 // greet sends the hello and waits for the welcome.
-func greet(ctx context.Context, l *link, hello agentprotocol.Hello) (agentprotocol.Welcome, error) {
-	defer context.AfterFunc(ctx, l.close)()
+func (s *Session) greet(hello func() agentprotocol.Hello) (agentprotocol.Welcome, error) {
 	var none agentprotocol.Welcome
-	line, err := agentprotocol.Encode(agentprotocol.Agent, hello)
+	if !s.take(func() { s.hello = hello() }) {
+		return none, s.cause()
+	}
+	line, err := agentprotocol.Encode(agentprotocol.Agent, s.hello)
 	if err != nil {
 		return none, err
 	}
-	if err := l.write(line); err != nil {
+	if err := s.link.write(line); err != nil {
 		return none, err
 	}
-	if line, err = l.read(); err != nil {
+	if line, err = s.link.readLine(); err != nil {
 		return none, err
 	}
 	message, err := agentprotocol.Decode(agentprotocol.Controller, line)

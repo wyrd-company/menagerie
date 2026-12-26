@@ -23,6 +23,13 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 )
 
+// The design's own times, so that a test fails when the code's differ.
+const (
+	designSilence   = 45 * time.Second
+	designPing      = 15 * time.Second
+	designFirstWait = time.Second
+)
+
 const (
 	testHost = "host-a"
 	jobA     = "0000000000000000000000000000000a"
@@ -421,7 +428,7 @@ func newRig(t *testing.T) *rig {
 	r := &rig{side: side{name: "the controller"}, stop: stop}
 	r.Controller = NewController(ctx, ControllerOptions{
 		Version: "1.0.0", HostKey: newKey(t), Approved: approve, Handler: r.handler(), Logf: r.log,
-		ProtocolDiffers: func(_ string, version int) { r.differs = append(r.differs, version) },
+		ProtocolDiffers: func(_ context.Context, _ Peer, version int) { r.differs = append(r.differs, version) },
 	})
 	t.Cleanup(func() { stop(); r.Wait() })
 	return r

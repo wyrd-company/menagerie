@@ -168,7 +168,7 @@ func (c *Controller) Serve(listener net.Listener) error {
 				c.opts.Logf("menagerie: refused a connection to the agents' port from %s: %v", tcp.RemoteAddr(), err)
 				return
 			}
-			c.serve(peer.Name, conn, func() (bool, error) { return c.opts.Approved(c.ctx, peer) })
+			c.serve(peer, conn, c.opts.Approved)
 		}()
 	}
 }
@@ -208,8 +208,8 @@ func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig) (Peer, io.Re
 	if host, _, err := net.SplitHostPort(peer.Address); err == nil {
 		peer.Address = host
 	}
-	approved, err := c.opts.Approved(c.ctx, peer)
-	if err != nil {
+	var approved bool
+	if !take(c.ctx, func() { approved, err = c.opts.Approved(c.ctx, peer) }) || err != nil {
 		return peer, nil, err
 	}
 	for channel := range channels {
