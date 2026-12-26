@@ -768,7 +768,7 @@ var repeatedChanges = []repeatedChange{
 func TestEveryRequestIsRepeatedOrNamed(t *testing.T) {
 	t.Parallel()
 	known := map[string]string{
-		"job-events": "reads", "policies": "reads", "check-template": "reads", "check-backup-repository": "reads", "plan-move": "reads",
+		"job-events": "reads", "policies": "reads", "credentials": "reads", "read-template-address": "reads", "check-template": "reads", "check-backup-repository": "reads", "plan-move": "reads",
 		"pairing-token": "the exception, in TestAPairingTokenIsNotRepeated",
 	}
 	for _, change := range repeatedChanges {

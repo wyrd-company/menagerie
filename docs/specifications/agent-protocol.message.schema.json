@@ -49,6 +49,12 @@
       "$ref": "#/$defs/request-policies"
     },
     {
+      "$ref": "#/$defs/request-credentials"
+    },
+    {
+      "$ref": "#/$defs/request-read-template-address"
+    },
+    {
       "$ref": "#/$defs/request-check-template"
     },
     {
@@ -86,6 +92,12 @@
     },
     {
       "$ref": "#/$defs/reply-policies"
+    },
+    {
+      "$ref": "#/$defs/reply-credentials"
+    },
+    {
+      "$ref": "#/$defs/reply-read-template-address"
     },
     {
       "$ref": "#/$defs/reply-check-template"
@@ -155,11 +167,16 @@
       "properties": {
         "kind": {
           "type": "string",
-          "description": "An error kind of the workspace API.",
+          "description": "The most specific kind of the failure. The controller maps it to the workspace API’s error or check record for the request.",
           "pattern": "^[a-z0-9-]+$"
         },
         "message": {
           "type": "string"
+        },
+        "check": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The registration check that failed, when the workspace API names it."
         },
         "activeJobId": {
           "$ref": "#/$defs/id"
@@ -1344,6 +1361,68 @@
       ],
       "description": "Controller to agent. Reads the host's Wyrwood grant and the policies inside it."
     },
+    "request-credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "credentials"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Reads the credential choices the host offers now."
+    },
+    "request-read-template-address": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "read-template-address"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Parses an address without reaching the network or using a credential."
+    },
     "request-check-template": {
       "type": "object",
       "additionalProperties": false,
@@ -1393,12 +1472,17 @@
                   "type": "null"
                 }
               ]
+            },
+            "registration": {
+              "type": "boolean",
+              "description": "True when the manager chose the credential: null means none, and the agent refuses a URL that needs one. False when the credential is stored: null means the URL chooses, as on an earlier release. Applies to both a listing and a check of one ref."
             }
           },
           "required": [
             "address",
             "credential",
             "ref",
+            "registration",
             "since"
           ]
         }
@@ -1853,6 +1937,8 @@
             "assign",
             "pairing-token",
             "policies",
+            "credentials",
+            "read-template-address",
             "check-template",
             "check-backup-repository",
             "plan-move",
@@ -2158,6 +2244,146 @@
         "result",
         "type"
       ]
+    },
+    "reply-credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "credentials"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "githubApps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "server": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "server"
+                ]
+              }
+            },
+            "sshKeys": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "type": "string"
+                  },
+                  "publicKey": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fingerprint",
+                  "name",
+                  "publicKey"
+                ]
+              }
+            },
+            "sshAgent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Null when the SSH agent listed its keys, else why it listed none."
+            }
+          },
+          "required": [
+            "githubApps",
+            "sshAgent",
+            "sshKeys"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ],
+      "description": "The configured Apps and public SSH keys, excluding the provisioning operator key."
+    },
+    "reply-read-template-address": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "read-template-address"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The ref the address names, or null."
+            },
+            "base": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "base",
+            "ref",
+            "source",
+            "url"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ],
+      "description": "The source, optional ref, base address and Git URL parsed by the template service."
     },
     "reply-check-template": {
       "type": "object",
@@ -2668,6 +2894,20 @@
     {
       "type": "request",
       "id": "0000000000000000000000000000000b",
+      "method": "credentials",
+      "params": {}
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "read-template-address",
+      "params": {
+        "address": "gh:example-org/template@1.4.0"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
       "method": "check-template",
       "params": {
         "address": "gh:example-org/template",
@@ -2675,7 +2915,20 @@
           "githubApp": "example-org"
         },
         "ref": null,
-        "since": null
+        "since": null,
+        "registration": true
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-template",
+      "params": {
+        "address": "gh:example-org/template",
+        "credential": null,
+        "ref": null,
+        "since": null,
+        "registration": false
       }
     },
     {
@@ -3271,6 +3524,38 @@
     {
       "type": "reply",
       "id": "0000000000000000000000000000000b",
+      "method": "credentials",
+      "result": {
+        "githubApps": [
+          {
+            "name": "example-org",
+            "server": "https://git.example.invalid"
+          }
+        ],
+        "sshKeys": [
+          {
+            "name": "sample-key",
+            "fingerprint": "SHA256:example",
+            "publicKey": "ssh-ed25519 example"
+          }
+        ],
+        "sshAgent": null
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "read-template-address",
+      "result": {
+        "source": "github.com/example-org/template",
+        "ref": "1.4.0",
+        "base": "gh:example-org/template",
+        "url": "https://github.com/example-org/template"
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
       "method": "check-template",
       "result": {
         "source": "github.com/example-org/template",
@@ -3289,6 +3574,16 @@
       "id": "0000000000000000000000000000000b",
       "method": "check-backup-repository",
       "result": {}
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-backup-repository",
+      "error": {
+        "kind": "backup-repository-check-failed",
+        "message": "Menagerie could not write to the repository",
+        "check": "write"
+      }
     },
     {
       "type": "reply",

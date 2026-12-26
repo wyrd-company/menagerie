@@ -117,6 +117,8 @@ func (JobEvent) report()        {}
 type Error struct {
 	Kind    string `json:"kind"`
 	Message string `json:"message"`
+	// Check names the failed registration check.
+	Check string `json:"check,omitzero"`
 	// ActiveJobID is the workspace's job in a workspace-busy refusal.
 	ActiveJobID string `json:"activeJobId,omitzero"`
 }
@@ -455,12 +457,50 @@ type Policy struct {
 	ValueNames []string `json:"valueNames"`
 }
 
+// Credentials reads the host's current GitHub App and SSH key choices.
+type Credentials struct{}
+
+// CredentialsResult is the host's public credential choices and SSH agent status.
+type CredentialsResult struct {
+	GitHubApps []GitHubAppChoice `json:"githubApps"`
+	SSHKeys    []SSHKeyChoice    `json:"sshKeys"`
+	SSHAgent   *string           `json:"sshAgent"`
+}
+
+// GitHubAppChoice names an App and the server it authenticates to.
+type GitHubAppChoice struct {
+	Name   string `json:"name"`
+	Server string `json:"server"`
+}
+
+// SSHKeyChoice names a key and its public identity.
+type SSHKeyChoice struct {
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+	PublicKey   string `json:"publicKey"`
+}
+
+// ReadTemplateAddress parses an address without contacting its Git host.
+type ReadTemplateAddress struct {
+	Address string `json:"address"`
+}
+
+// ReadTemplateAddressResult is the template service's interpretation of an address.
+type ReadTemplateAddressResult struct {
+	Source string  `json:"source"`
+	Ref    *string `json:"ref"`
+	Base   string  `json:"base"`
+	URL    string  `json:"url"`
+}
+
 // CheckTemplate lists a template's versions, or checks one when Ref is given.
 type CheckTemplate struct {
 	Address    string      `json:"address"`
 	Credential *Credential `json:"credential"`
 	Ref        *string     `json:"ref"`
 	Since      *string     `json:"since"`
+	// Registration means a null credential is the manager's choice of none.
+	Registration bool `json:"registration"`
 }
 
 // CheckTemplateResult is what a template's repository holds.
@@ -600,6 +640,8 @@ func (CancelJob) Method() string              { return "cancel-job" }
 func (Assign) Method() string                 { return "assign" }
 func (PairingToken) Method() string           { return "pairing-token" }
 func (Policies) Method() string               { return "policies" }
+func (Credentials) Method() string            { return "credentials" }
+func (ReadTemplateAddress) Method() string    { return "read-template-address" }
 func (CheckTemplate) Method() string          { return "check-template" }
 func (CheckBackupRepository) Method() string  { return "check-backup-repository" }
 func (PlanMove) Method() string               { return "plan-move" }
@@ -613,6 +655,8 @@ func (CancelJob) answeredBy(CancelJobResult)                           {}
 func (Assign) answeredBy(AssignResult)                                 {}
 func (PairingToken) answeredBy(PairingTokenResult)                     {}
 func (Policies) answeredBy(PoliciesResult)                             {}
+func (Credentials) answeredBy(CredentialsResult)                       {}
+func (ReadTemplateAddress) answeredBy(ReadTemplateAddressResult)       {}
 func (CheckTemplate) answeredBy(CheckTemplateResult)                   {}
 func (CheckBackupRepository) answeredBy(CheckBackupRepositoryResult)   {}
 func (PlanMove) answeredBy(PlanMoveResult)                             {}
@@ -626,6 +670,8 @@ func (CancelJobResult) result()              {}
 func (AssignResult) result()                 {}
 func (PairingTokenResult) result()           {}
 func (PoliciesResult) result()               {}
+func (CredentialsResult) result()            {}
+func (ReadTemplateAddressResult) result()    {}
 func (CheckTemplateResult) result()          {}
 func (CheckBackupRepositoryResult) result()  {}
 func (PlanMoveResult) result()               {}

@@ -105,6 +105,8 @@ var methods = map[string]method{
 	"assign":                   answered[Assign](Controller),
 	"pairing-token":            answered[PairingToken](Controller),
 	"policies":                 answered[Policies](Controller),
+	"credentials":              answered[Credentials](Controller),
+	"read-template-address":    answered[ReadTemplateAddress](Controller),
 	"check-template":           answered[CheckTemplate](Controller),
 	"check-backup-repository":  answered[CheckBackupRepository](Controller),
 	"plan-move":                answered[PlanMove](Controller),
