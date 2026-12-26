@@ -1,0 +1,61 @@
+$schema: https://refinery.systems/ontology/spike
+title: Copying a workspace that is running to another host
+relationships:
+  shapes:
+    - workspace-moves
+objective:
+  - >-
+    Can `rsync` copy a workspace folder between two containers that share nothing but a relayed byte stream in each direction?
+  - >-
+    Is a folder that was copied while a database in it was written, then again after the writer stopped, identical and usable?
+  - >-
+    What decides how long the workspace is stopped, and how fast is each way out of the container?
+background:
+  current-design: >-
+    A workspace is on one host, and its backup branch holds only what Git tracks.
+  problems:
+    - Cloned repositories and agent state are ignored files, so a clone of the backup branch lacks them.
+    - Copying a large folder while its workspace is stopped keeps it stopped for the whole copy.
+environment:
+  location: One `amd64` workspace host under normal load, with a nested Docker Engine.
+  tools:
+    - "`rsync` 3.5.0 from Debian trixie at both ends"
+    - SQLite in write-ahead logging mode
+    - Python for the relay and the bridge
+findings:
+  relayed-rsync:
+    rating: GREEN
+    notes: >-
+      The destination ran `rsync -aHAXS --numeric-ids --delete` with a bridge as its remote shell, and the source ran the server command the bridge had been given. A relay joined the two containers' streams. The pass ended with success at both ends, and a repeated pass of an unchanged folder transferred no file.
+  bridge-must-handle-non-blocking-pipes:
+    rating: YELLOW
+    notes: >-
+      `rsync` sets its pipes to non-blocking. A bridge made of two `cat` processes failed with "Resource temporarily unavailable" and ended the copy. A bridge that waits for the pipe to be ready worked. A relay must also stop the other end when one end fails, which otherwise waits without limit.
+  live-then-stopped:
+    verdict: identical and usable
+    measurements:
+      entries: 10507
+      live-pass: 1278 MB in 42.2 s, the last part of a pass that had been interrupted
+      stopped-pass: 87 MB in 4.8 s, 4 files
+      database-rows-at-each-end: 192153
+    notes: >-
+      A process inserted rows into a SQLite database throughout the live pass. After it stopped, the second pass copied four files. Names, types, modes, numeric owners, link counts, times and sizes were then the same for every entry, a folder deleted after the first pass was gone, a hard link was still one, and a file only root can read had arrived. `pragma integrity_check` answered `ok` for both databases, with the same number of rows.
+  scan-time:
+    verdict: small against a build
+    measurements:
+      entries: 1526284
+      bytes: 139536847581
+      duration: 10 s, with the folder's metadata already cached
+    notes: >-
+      A pass has to list every file at each end, even when nothing changed. This is what a stopped pass costs at the least.
+  stream-out-of-a-container:
+    verdict: a socket in a mounted folder
+    measurements:
+      docker-attach: 62 MB/s
+      unix-socket: 662 MB/s
+    notes: >-
+      Three hundred megabytes were sent from a container to the host each way. Docker's own stream would limit a copy to less than a 1 Gbit/s network carries.
+conclusion: >-
+  `rsync` through a relay does what a move needs. The stream leaves the throwaway container through a Unix socket in a mounted folder, and the bridge is a program that handles non-blocking pipes. Two hosts, an `arm64` end, an SSH connection between them and a folder of more than a million files were not tried.
+next-steps:
+  - Measure a move of a large workspace between an `amd64` and an `arm64` host over the network.
