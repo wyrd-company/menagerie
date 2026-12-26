@@ -488,10 +488,15 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 	r, f, _ := world(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	registered(t, r, "")
+	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	var logged atomic.Value
 	logged.Store("")
 	ticks := make(chan time.Time)
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	go func() {
 		defer close(done)
 		r.Schedule(ctx, ticks, func(format string, args ...any) {
@@ -505,7 +510,6 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 		}
 		return tpl.Newest()
 	}
-	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	// The check at start finds it.
 	waitFor(t, "the check at start to find 1.3.0", func() bool { return newest() == "1.3.0" })
 	f.released("1.4.0", "1.4.0", "c140000000000000000000000000000000000000")
@@ -514,8 +518,6 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 	f.refusing("versions "+kit, &templates.Error{Status: 422, Kind: "template-not-found", Message: "https://git.example.invalid/secret"})
 	ticks <- testNow
 	waitFor(t, "the failed check to be logged", func() bool { return logged.Load().(string) != "" })
-	cancel()
-	<-done
 	text := logged.Load().(string)
 	if !strings.Contains(text, "sample-kit") || !strings.Contains(text, "template-not-found") || strings.Contains(text, "example.invalid") {
 		t.Fatalf("%s", text)
