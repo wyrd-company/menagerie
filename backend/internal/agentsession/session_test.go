@@ -272,6 +272,8 @@ func TestAnswerRunsBesideEachOtherCall(t *testing.T) {
 				p.expect(welcomeText)
 				switch held {
 				case "Received":
+					// Let the session reach its report wait before testing the wakeup.
+					synctest.Wait()
 					p.send(reportText(1))
 				case "Answer":
 					p.send(requestText)
@@ -305,6 +307,7 @@ func TestReceivedRunsBesideAnswer(t *testing.T) {
 		p := dialPeer(t, over.dial(t, c.Controller, testHost))
 		p.send(helloText)
 		p.expect(welcomeText)
+		c.expect(t, "started")
 		p.send(requestText)
 		c.expect(t, "started", "answer")
 		p.send(reportText(1))
@@ -347,11 +350,26 @@ func TestNothingIsSentUntilStartingReturned(t *testing.T) {
 			ctx, stop := context.WithCancel(context.Background())
 			dial := over.script(t, func(p *peer) {
 				defer stop()
-				defer p.close()
 				p.read()
 				p.send(welcomeText)
 				// It says something only when it is asked, once Starting is over.
-				go func() { time.Sleep(setup + time.Second); p.send(`{"type":"ping"}`) }()
+				timer := time.NewTimer(setup + time.Second)
+				cancelPing := make(chan struct{})
+				pingDone := make(chan struct{})
+				go func() {
+					defer close(pingDone)
+					select {
+					case <-timer.C:
+						p.send(`{"type":"ping"}`)
+					case <-cancelPing:
+					}
+				}()
+				defer func() {
+					close(cancelPing)
+					timer.Stop()
+					p.close()
+					<-pingDone
+				}()
 				first(t, p, setup+time.Second, `{"type":"pong"}`)
 			})
 			Run(ctx, AgentOptions{Dial: dial, Hello: testHello, Handler: starting})
