@@ -39,7 +39,7 @@ AGENT_CASES = "TestTheEndAtEachStepOfTheAgent"
 
 # What the package documentation of agentsession promises, in its order. Each
 # promise is broken in the code that keeps it, and a case made from its table of
-# steps has to see it.
+# steps has to see it, or the test named for the promise.
 PROMISES = [
     # A stop is an end as soon as it is made.
     ('one-truth-of-the-end', LIFE,
@@ -194,10 +194,25 @@ PROMISES = [
     ('carries-nothing-before-the-start', RUNNING,
      '\t\treturn ErrNotStarted\n',
      '\t\treturn nil\n', AGENT_CASES),
+    ('session-shows-nothing-before-the-setup', CONTROLLER,
+     '\tif s == nil || !s.isOpen() {',
+     '\tif s == nil || s.open && !s.isOpen() {', CONTROLLER_CASES),
+    ('hosts-shows-nothing-before-the-setup', CONTROLLER,
+     '\t\tif s.isOpen() {\n',
+     '\t\tif !s.open || s.isOpen() {\n', CONTROLLER_CASES),
+    ('call-waits-for-the-start', RUNNING,
+     '\tif err := s.carries(); err != nil {\n\t\treturn agentprotocol.Reply{}, err\n',
+     '\tif err := s.carries(); err != nil && !errors.Is(err, ErrNotStarted) {\n\t\treturn agentprotocol.Reply{}, err\n', AGENT_CASES),
+    ('send-waits-for-the-start', RUNNING,
+     '\tif err := s.carries(); err != nil {\n\t\treturn err\n',
+     '\tif err := s.carries(); err != nil && !errors.Is(err, ErrNotStarted) {\n\t\treturn err\n', AGENT_CASES),
     # Started can make requests and send reports.
     ('started-can-ask', RUNNING,
      '\tloops.Go(s.read)\n\tloops.Go(s.write)\n\ts.goesOn(stepStarted, func() error {\n\t\tif s.handler.Started != nil {\n\t\t\ts.handler.Started(s.ctx, s)\n\t\t}\n\t\treturn nil\n\t})\n',
      '\ts.goesOn(stepStarted, func() error {\n\t\tif s.handler.Started != nil {\n\t\t\ts.handler.Started(s.ctx, s)\n\t\t}\n\t\treturn nil\n\t})\n\tloops.Go(s.read)\n\tloops.Go(s.write)\n', AGENT_CASES),
+    ('started-can-report', RUNNING,
+     '\treturn s.put(ctx, line)\n}\n\n// Call makes',
+     '\t_ = line\n\treturn nil\n}\n\n// Call makes', AGENT_CASES),
     # Answer is called at most once for each request, also while Started runs.
     ('answered-once', RUNNING,
      '\t\ts.answer(m)\n',
@@ -209,6 +224,18 @@ PROMISES = [
     ('answered-beside-itself', RUNNING,
      '\t\ts.answer(m)\n',
      '\t\ts.answer(m)\n\t\ts.answers.Wait()\n', CONTROLLER_CASES),
+    # And beside Received.
+    ('answered-beside-received', RUNNING,
+     '\t\ts.mu.Lock()\n\t\ts.reports = append(s.reports, m)\n\t\ts.mu.Unlock()\n\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n',
+     '\t\tif s.handler.Received != nil {\n\t\t\ts.handler.Received(s.ctx, s, m)\n\t\t}\n', "TestAnswerRunsBesideEachOtherCall"),
+    # Two sides can wait for each other's replies in Started.
+    ('both-sides-can-ask', RUNNING,
+     '\t\ts.goesOn(stepAnswer, func() error {\n',
+     '\t\tfor n := 1; n > 0 && s.ctx.Err() == nil; time.Sleep(time.Second) {\n\t\t\ts.mu.Lock()\n\t\t\tn = len(s.waiting)\n\t\t\ts.mu.Unlock()\n\t\t}\n\t\ts.goesOn(stepAnswer, func() error {\n', "TestBothSidesCanAskInStarted"),
+    # A request that arrives with the end is dropped.
+    ('dropped-with-the-end', RUNNING,
+     '\t\ts.goesOn(stepAnswer, func() error {\n',
+     '\t\ts.watch(s.life, stepAnswer, false)\n\t\ts.watch(s.life, stepAnswer, true)\n\t\tfunc(_ step, do func() error) { _ = do() }(stepAnswer, func() error {\n', CONTROLLER_CASES),
     # Received is called with one report at a time, in their order, after Started returned.
     ('one-report-at-a-time', RUNNING,
      '\t\t\t\ts.handler.Received(s.ctx, s, report)\n',

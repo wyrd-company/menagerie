@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -240,6 +241,50 @@ func TestRepliesComeInAnyOrder(t *testing.T) {
 			t.Errorf("the first request was answered %d", got)
 		}
 	})
+}
+
+// TestAnswerRunsBesideEachOtherCall holds each call open that Answer can run
+// beside, Answer itself included, sends another request, and needs its reply
+// before the call returns.
+func TestAnswerRunsBesideEachOtherCall(t *testing.T) {
+	t.Parallel()
+	for _, held := range []string{"Started", "Received", "Answer"} {
+		t.Run(held, func(t *testing.T) {
+			each(t, func(t *testing.T, over transport) {
+				c := newRig(t)
+				release := make(chan struct{})
+				var holds, returned atomic.Bool
+				hold := func(call string) {
+					if call == held && holds.CompareAndSwap(false, true) {
+						<-release
+						returned.Store(true)
+					}
+				}
+				c.started = func(context.Context, *Session) { hold("Started") }
+				c.received = func(context.Context, *Session, agentprotocol.Report) { hold("Received") }
+				c.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+					hold("Answer")
+					return agentprotocol.RecordBackupRepositoryResult{}, nil
+				}
+				p := dialPeer(t, over.dial(t, c.Controller, testHost))
+				p.send(helloText)
+				p.expect(welcomeText)
+				switch held {
+				case "Received":
+					p.send(reportText(1))
+				case "Answer":
+					p.send(requestText)
+				}
+				synctest.Wait()
+				p.send(again(requestText))
+				p.expect(`{"type":"reply","id":"` + idB + `","method":"record-backup-repository","result":{}}`)
+				if !holds.Load() || returned.Load() {
+					t.Errorf("%s was called: %v, and returned before the reply: %v", held, holds.Load(), returned.Load())
+				}
+				close(release)
+			})
+		})
+	}
 }
 
 // TestAWrongLineEndsTheSession sends each side what the protocol does not
