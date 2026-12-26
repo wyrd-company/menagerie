@@ -1,0 +1,56 @@
+// ---
+// relationships:
+//   implements: [controller-and-agents, agent-protocol]
+// ---
+
+// Package agent is the agent's side of a session with the controller: it says
+// what its host is and answers the controller's requests on it.
+package agent
+
+import (
+	"context"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+)
+
+// Options compose an Agent.
+type Options struct {
+	// Host is asked for what the host is before each session.
+	Host func() agentprotocol.Host
+	// Logf, when not nil, gets one line for each change of the connection.
+	Logf func(format string, args ...any)
+}
+
+// Agent runs what the controller asks for on this host.
+type Agent struct {
+	opts Options
+	// process names this process of the agent to the controller.
+	process string
+	// requests has the function of each kind of request the controller makes.
+	requests agentsession.Requests
+}
+
+// New returns an agent that is not connected.
+func New(opts Options) *Agent {
+	a := &Agent{opts: opts, process: agentprotocol.NewID(), requests: agentsession.Requests{}}
+	// Each kind of request gets its function here.
+	return a
+}
+
+// Run keeps the agent's session with the controller that dial reaches until ctx
+// ends, and returns when the last call of it has.
+func (a *Agent) Run(ctx context.Context, dial agentsession.Dial) {
+	agentsession.Run(ctx, agentsession.AgentOptions{
+		Dial:  dial,
+		Hello: a.hello,
+		Handler: agentsession.Handler{
+			Answer: a.requests.Answer,
+		},
+		Logf: a.opts.Logf,
+	})
+}
+
+func (a *Agent) hello() agentprotocol.Hello {
+	return agentprotocol.Hello{Host: a.opts.Host(), ProcessID: a.process}
+}

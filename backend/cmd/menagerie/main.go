@@ -26,6 +26,8 @@ import (
 
 	dockerclient "github.com/docker/docker/client"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
@@ -177,6 +179,9 @@ func run(configPath string) error {
 	// After serveHooks: a check of a private https template reaches its
 	// token through the hook runner socket's credential route.
 	defer checkVersions(ctx, cfg, versions)()
+	// The workspace API gets the controller here once a request goes through it.
+	_, disconnect := connectAgent(ctx, agent.Options{Host: func() agentprotocol.Host { return host(cfg, root) }, Logf: log.Printf})
+	defer disconnect()
 
 	httpServer := &http.Server{
 		Addr:        cfg.Listen,
