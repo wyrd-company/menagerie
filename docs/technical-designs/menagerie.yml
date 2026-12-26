@@ -143,13 +143,10 @@ design-challenges:
     registered still at the URL the job checked. The record is the job's
     final step (`Run.Final` in the jobs package): it settles the job's time
     limits first, so a move past its limit times out and records nothing.
-    The limits keep counting while the record runs: when a limit's timer
-    runs, which can be after the limit passed, it cancels the job's
-    context, and a record that the cancellation interrupts, for example
-    while it waits for the database connection, records nothing and the
-    move times out. A record that commits decides the outcome, even past a
-    limit whose timer has not run, so a recorded switch is never reported
-    as a timeout. Every other failure is `backup-move-failed`, the workspace keeps its repository, and the
+    No limit counts from
+    then on, while the agent asks the controller to record the switch, so the
+    record decides the outcome and a recorded switch is never reported as a
+    timeout (see `controller-and-agents`). Every other failure is `backup-move-failed`, the workspace keeps its repository, and the
     message says so. The move never writes to the earlier repository, whose
     branch keeps the workspace's earlier backups for recovery. The job
     holds the workspace's job slot, so no commit or backup of the workspace
@@ -182,7 +179,7 @@ proposed-design:
     A workspace is a folder under the workspace root, generated from a Toha
     template, together with the devcontainer it defines. Every folder directly
     under the workspace root is a workspace, unless its name starts with a dot:
-    such a folder belongs to the host. Its git repository tracks only
+    such a folder belongs to the host, or a move left it as a copy. Its git repository tracks only
     the files the template generated; repositories cloned inside the workspace
     are ignored by the template's `.gitignore`.
   screens: >-
@@ -220,7 +217,7 @@ proposed-design:
     grant and those the settings name outside it, marks policies required,
     and creates, edits and removes policy groups.
   workspace-discovery: >-
-    Each host's part of the list is built from the workspace folders under its workspace root, which its agent reports. Each folder is joined to the container whose `devcontainer.local_folder` label equals the folder path. Containers without such a label, or whose label points outside the workspace root, are never shown. Each folder is also joined to its workspace in Menagerie's data. A folder that has none gets one when it is first listed: joined to the registered template whose source its applied record names, with the applied version template-versions gives it, no container name, no key, and a selection of the required policies. A workspace in the data whose folder is gone and that still holds a container name or a Xolotl key is listed as `no-folder`, so a delete can remove what it holds. A workspace whose folder is gone, that holds neither and that no create is making is removed from the data; a create's own workspace is kept (see create-flow).
+    Each host's part of the list is built from the workspace folders under its workspace root, which its agent reports. A folder the agent has marked as an old or incomplete copy (see `workspace-moves`) is not one of them. Each folder is joined to the container whose `devcontainer.local_folder` label equals the folder path. Containers without such a label, or whose label points outside the workspace root, are never shown. Each folder is also joined to its workspace in Menagerie's data. A folder that has none gets one when it is first listed: joined to the registered template whose source its applied record names, with the applied version template-versions gives it, no container name, no key, and a selection of the required policies. A workspace in the data whose folder is gone and that still holds a container name or a Xolotl key is listed as `no-folder`, so a delete can remove what it holds. A workspace whose folder is gone, that holds neither and that no create is making is removed from the data; a create's own workspace is kept (see create-flow).
   menagerie-data: >-
     The workspace service keeps its own data in SQLite, through a Go library that needs no cgo: the controller's in `/var/lib/menagerie/state/menagerie.db` and each agent's in `/var/lib/menagerie/state/agent.db`. The `data-ownership` section of `controller-and-agents` says which holds what, and this section says what the two hold together. The `state` folder is private to the services' user, and only the workspace service opens a database: the template service, devcontainers and throwaway containers never reach it. Every change is one transaction and foreign keys are enforced, so a constraint, not a scan of files, keeps these rules: a template has one registration per source, a template that a workspace uses cannot be removed, a backup repository has one registration per URL, a backup repository that a workspace backs up to cannot be removed, and a container name of one host or a Xolotl key belongs to one workspace at a time. The schema's version is the database's `user_version`; a start upgrades an older schema in one transaction before it serves, and refuses a newer one. The data holds the registered templates (see template-registry and template-versions); the registered backup repositories (see backup-repositories); the workspaces, keyed by folder name, each with whether a create is making it, its template, its backup repository, the version and commit last applied, its Xolotl key, its per-binding values, its policy selection and that selection's revision, the revision last applied to its binding and the reason the last apply failed, whether its selection is still to be imported, and the folder a delete began to remove; the container names Menagerie bound, each with its workspace, the agent it was bound on, whether it is the workspace's current one and the ID Wyrwood gave its binding; the Xolotl keys it issued, each with its workspace; and the policy settings with their revision (see workspace-policies). A delete removes the workspace's data with its folder. See the decision keep-menagerie-data-in-sqlite.
   internal-api: >-

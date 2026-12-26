@@ -361,9 +361,48 @@
               "type": "null"
             }
           ]
+        },
+        "applied": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "version": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "commit": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "commit",
+                "version"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The template version last applied. `version` is null while it is unknown."
         }
       },
       "required": [
+        "applied",
         "backupRepository",
         "policies",
         "role",
@@ -844,10 +883,42 @@
                       "branch": {
                         "type": "string",
                         "minLength": 1
+                      },
+                      "template": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "versions": {
+                                "type": "array",
+                                "items": {
+                                  "$ref": "#/$defs/pinnedVersion"
+                                }
+                              },
+                              "currentVersion": {
+                                "type": "string"
+                              },
+                              "currentMoved": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "currentMoved",
+                              "currentVersion",
+                              "versions"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "What a change of the applied record is checked against, or null for a workspace with no registered template."
                       }
                     },
                     "required": [
-                      "branch"
+                      "branch",
+                      "template"
                     ]
                   }
                 }
@@ -949,7 +1020,7 @@
                             "type": "null"
                           }
                         ],
-                        "description": "The move's start, for a `content` pass."
+                        "description": "For a `content` pass, the time from which a changed file is read, or null to read every file."
                       }
                     },
                     "required": [
@@ -1667,7 +1738,7 @@
         "params",
         "type"
       ],
-      "description": "Agent to controller. Offers what an install of an earlier release registered. The error `takeover-waiting` says what a manager or an operator has to settle first."
+      "description": "Agent to controller. Offers what an install of an earlier release registered. The reply comes once the offer is settled, which can wait for a manager or an operator. The same `offerId` gets the same reply."
     },
     "pinnedVersion": {
       "type": "object",
@@ -2504,7 +2575,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {}
       }
@@ -2567,7 +2642,11 @@
             "values": {
               "xolotl_key_name": "sample"
             },
-            "xolotlKey": "workspaces/sample"
+            "xolotlKey": "workspaces/sample",
+            "applied": {
+              "version": "1.4.0",
+              "commit": "9999999999999999999999999999999999999999"
+            }
           }
         ]
       }
@@ -2640,7 +2719,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "needs": {
           "bytes": 139536847581,
@@ -2739,7 +2822,11 @@
               "values": {
                 "xolotl_key_name": "sample"
               },
-              "xolotlKey": "workspaces/sample"
+              "xolotlKey": "workspaces/sample",
+              "applied": {
+                "version": "1.4.0",
+                "commit": "9999999999999999999999999999999999999999"
+              }
             },
             "templateSource": "github.com/example-org/template",
             "backupRepositoryId": "backups"
@@ -2778,7 +2865,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {
           "template": {
@@ -2819,7 +2910,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {
           "template": {
@@ -2861,7 +2956,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {
           "message": "docs: note"
@@ -2898,10 +2997,25 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {
-          "branch": "review"
+          "branch": "review",
+          "template": {
+            "versions": [
+              {
+                "version": "1.4.0",
+                "tag": "1.4.0",
+                "commit": "9999999999999999999999999999999999999999"
+              }
+            ],
+            "currentVersion": "1.4.0",
+            "currentMoved": false
+          }
         }
       }
     },
@@ -2935,7 +3049,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {
           "destination": {
@@ -2977,7 +3095,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {
           "side": "source",
@@ -3019,7 +3141,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {},
         "moveId": "0000000000000000000000000000000b"
@@ -3055,7 +3181,11 @@
           "values": {
             "xolotl_key_name": "sample"
           },
-          "xolotlKey": "workspaces/sample"
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
         },
         "parameters": {
           "volumes": [
