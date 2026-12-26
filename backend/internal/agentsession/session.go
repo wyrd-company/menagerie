@@ -54,6 +54,7 @@ type Handler struct {
 
 // Session is one session, seen from one of its sides.
 type Session struct {
+	*life
 	side    agentprotocol.Side
 	host    string
 	link    *link
@@ -61,15 +62,6 @@ type Session struct {
 	logf    func(format string, args ...any)
 	// hello is set before Starting.
 	hello agentprotocol.Hello
-
-	// ctx is the session's life, and the one thing that says whether it has
-	// ended: take and everything else ask it. It comes from the context the side
-	// runs in, parent, so a stop is seen here as soon as it was made. stopped is
-	// what a stop is told as.
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	parent  context.Context
-	stopped error
 
 	// lines go to the writer, one at a time, in the order they are taken.
 	lines chan []byte
@@ -102,42 +94,24 @@ type pending struct {
 
 // newSession returns the session of a connection. Its caller makes the steps
 // before Starting and then calls run, whatever came of them.
-func newSession(parent context.Context, stopped error, side agentprotocol.Side, host string, conn io.ReadWriteCloser, handler Handler, logf func(string, ...any)) *Session {
+func newSession(l *life, side agentprotocol.Side, host string, conn io.ReadWriteCloser, handler Handler, logf func(string, ...any)) *Session {
 	s := &Session{
-		side: side, host: host, link: newLink(conn), handler: handler, logf: logf, parent: parent, stopped: stopped,
+		life: l, side: side, host: host, link: newLink(conn), handler: handler, logf: logf,
 		lines: make(chan []byte), pong: make(chan struct{}, 1), arrived: make(chan struct{}, 1),
 		finished: make(chan struct{}), waiting: map[string]pending{},
 	}
-	s.ctx, s.cancel = context.WithCancelCause(parent)
 	context.AfterFunc(s.ctx, s.hangUp)
 	return s
 }
 
-// take makes a step, unless the life it belongs to has ended, and says whether
-// it did. It is the one place that decides a step of a session or of a side, so
-// that the table in the package documentation holds for each. An end that comes
-// after the decision finds the step under way.
-func take(life context.Context, step func()) bool {
-	if life.Err() != nil {
-		return false
+// goesOn takes a step whose error ends the session, and says whether the session
+// goes on.
+func (s *Session) goesOn(at step, do func() error) bool {
+	err := s.take(at, do)
+	if err != nil {
+		s.end(err)
 	}
-	step()
-	return true
-}
-
-// take makes a step of the session.
-func (s *Session) take(step func()) bool { return take(s.ctx, step) }
-
-// end ends the session. Only the first cause counts.
-func (s *Session) end(cause error) { s.cancel(cause) }
-
-// cause is what ended the session.
-func (s *Session) cause() error {
-	cause := context.Cause(s.ctx)
-	if cause != nil && cause == context.Cause(s.parent) {
-		return s.stopped
-	}
-	return cause
+	return err == nil
 }
 
 // hangUp closes the connection of a session that ended. With a goodbye to tell,
@@ -261,48 +235,49 @@ func (s *Session) run(welcome []byte, connected string) {
 	var loops sync.WaitGroup
 	defer loops.Wait()
 	defer close(s.finished)
-	setUp := s.take(func() {
+	setUp := s.goesOn(stepStarting, func() error {
 		if s.handler.Starting != nil {
 			s.handler.Starting(s)
 		}
+		return nil
 	})
-	s.take(func() {
-		// The agent has none to write.
-		if welcome == nil {
-			return
-		}
-		if err := s.link.write(welcome); err != nil {
-			s.end(err)
-		}
-	})
-	s.take(func() {
+	if s.side == agentprotocol.Controller {
+		s.goesOn(stepWelcome, func() error { return s.link.write(welcome) })
+	}
+	s.goesOn(stepOpen, func() error {
 		s.mu.Lock()
 		s.open = true
 		s.mu.Unlock()
 		s.logf("menagerie: %s", connected)
+		return nil
 	})
 	// Of a session that has ended they only tell the goodbye.
 	loops.Go(s.read)
 	loops.Go(s.write)
-	s.take(func() {
+	s.goesOn(stepStarted, func() error {
 		if s.handler.Started != nil {
 			s.handler.Started(s.ctx, s)
 		}
+		return nil
 	})
 	for report := s.next(); report != nil; report = s.next() {
-		s.take(func() {
+		s.goesOn(stepReceived, func() error {
 			if s.handler.Received != nil {
 				s.handler.Received(s.ctx, s, report)
 			}
+			return nil
 		})
 	}
 	s.mu.Lock()
 	s.done = true
 	s.mu.Unlock()
 	s.answers.Wait()
-	// Ended is no step of its own: it is the other half of Starting.
-	if setUp && s.handler.Ended != nil {
-		s.handler.Ended(s, s.cause())
+	if setUp {
+		s.last(func() {
+			if s.handler.Ended != nil {
+				s.handler.Ended(s, s.cause())
+			}
+		})
 	}
 }
 
@@ -395,7 +370,7 @@ func (s *Session) answer(request agentprotocol.Request) {
 		return
 	}
 	s.answers.Go(func() {
-		s.take(func() {
+		s.goesOn(stepAnswer, func() error {
 			reply := agentprotocol.Reply{ID: request.ID, Method: request.Params.Method()}
 			result, err := s.ask(request.Params)
 			if err != nil {
@@ -410,6 +385,7 @@ func (s *Session) answer(request agentprotocol.Request) {
 				line, _ = agentprotocol.Encode(s.side, reply)
 			}
 			_ = s.put(s.ctx, line)
+			return nil
 		})
 	})
 }

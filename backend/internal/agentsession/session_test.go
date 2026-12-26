@@ -617,7 +617,7 @@ func TestAReplyBeforeTheEndCounts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for range 500 {
 			_, conn := net.Pipe()
-			s := newSession(t.Context(), nil, agentprotocol.Controller, testHost, conn, Handler{}, nil)
+			s := newSession(newLife(t.Context(), nil, nil), agentprotocol.Controller, testHost, conn, Handler{}, nil)
 			s.open = true
 			go func() {
 				synctest.Wait() // The request waits for the writer.

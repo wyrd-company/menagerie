@@ -42,6 +42,8 @@ type ControllerOptions struct {
 	// Logf, when not nil, gets one line for each session that starts, ends or
 	// is refused.
 	Logf func(format string, args ...any)
+
+	watch watch
 }
 
 // Controller is the controller's side of the sessions of all hosts.
@@ -50,8 +52,9 @@ type Controller struct {
 	opts ControllerOptions
 
 	mu sync.Mutex
-	// connections are the sessions of all connections, from before their hello.
-	connections map[*Session]struct{}
+	// connections has the host of each connection, from the moment the agent said
+	// who it is.
+	connections map[*life]string
 	// current has each host's session: the one approved last.
 	current map[string]*Session
 	serving sync.WaitGroup
@@ -63,7 +66,7 @@ func NewController(ctx context.Context, opts ControllerOptions) *Controller {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
-	return &Controller{ctx: ctx, opts: opts, connections: map[*Session]struct{}{}, current: map[string]*Session{}}
+	return &Controller{ctx: ctx, opts: opts, connections: map[*life]string{}, current: map[string]*Session{}}
 }
 
 // Session returns the running session of a host.
@@ -94,14 +97,35 @@ func (c *Controller) Hosts() []string {
 // End ends a host's session and every connection of it that could become one,
 // with a goodbye that gives the reason. Take an approval back first and call End
 // then: a connection that End does not find asks Approved afterwards. It does
-// not wait for the Handler's calls to return.
+// not wait for the calls under way to return.
 func (c *Controller) End(host string, reason agentprotocol.Reason) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for s := range c.connections {
-		if s.host == host {
-			s.end(&GoodbyeError{reason})
+	for l, of := range c.connections {
+		if of == host {
+			l.end(&GoodbyeError{reason})
 		}
+	}
+}
+
+// arrive begins the life of a connection of a host, which End finds from here
+// on. leave ends it.
+func (c *Controller) arrive(host string) *life {
+	l := newLife(c.ctx, &GoodbyeError{agentprotocol.ShuttingDown}, c.opts.watch)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.connections[l] = host
+	return l
+}
+
+func (c *Controller) leave(l *life) {
+	l.end(ErrEnded)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	host := c.connections[l]
+	delete(c.connections, l)
+	if s := c.current[host]; s != nil && s.life == l {
+		delete(c.current, host)
 	}
 }
 
@@ -134,26 +158,17 @@ func (c *Controller) Pipe(host string) Dial {
 		agent, controller := net.Pipe()
 		go func() {
 			defer c.serving.Done()
-			c.serve(Peer{Name: host}, controller, func(context.Context, Peer) (bool, error) { return true, nil })
+			l := c.arrive(host)
+			defer c.leave(l)
+			c.serve(l, Peer{Name: host}, controller, func(context.Context, Peer) (bool, error) { return true, nil })
 		}()
 		return agent, nil
 	}
 }
 
 // serve runs the session of one connection to its end.
-func (c *Controller) serve(peer Peer, conn io.ReadWriteCloser, approved func(context.Context, Peer) (bool, error)) {
-	s := newSession(c.ctx, &GoodbyeError{agentprotocol.ShuttingDown}, agentprotocol.Controller, peer.Name, conn, c.opts.Handler, c.opts.Logf)
-	c.mu.Lock()
-	c.connections[s] = struct{}{}
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		delete(c.connections, s)
-		if c.current[s.host] == s {
-			delete(c.current, s.host)
-		}
-	}()
+func (c *Controller) serve(l *life, peer Peer, conn io.ReadWriteCloser, approved func(context.Context, Peer) (bool, error)) {
+	s := newSession(l, agentprotocol.Controller, peer.Name, conn, c.opts.Handler, c.opts.Logf)
 	if err := c.admit(s, peer, approved); err != nil {
 		s.end(err)
 	}
@@ -168,49 +183,52 @@ func (c *Controller) serve(peer Peer, conn io.ReadWriteCloser, approved func(con
 // admit takes the steps from the hello to the session's place as its host's.
 // Its error ends the session, unless something else has.
 func (c *Controller) admit(s *Session, peer Peer, approved func(context.Context, Peer) (bool, error)) error {
-	line, err := s.awaitHello()
-	if err != nil {
+	var version int
+	if err := s.take(stepHello, func() (err error) { version, err = s.awaitHello(); return err }); err != nil {
 		return err
-	}
-	version, err := agentprotocol.HelloVersion(line)
-	if err != nil {
-		return err
-	}
-	// The version is read before the rest, which another one can have changed.
-	if version == agentprotocol.Version {
-		message, err := agentprotocol.Decode(agentprotocol.Agent, line)
-		if err != nil {
-			return err
-		}
-		s.hello = message.(agentprotocol.Hello)
 	}
 	// The approval can have been taken back since the key was accepted. Either
-	// this sees it, or End finds the session.
-	var ok bool
-	s.take(func() { ok, err = approved(s.ctx, peer) })
-	if err != nil {
+	// this sees it, or End finds the connection.
+	if err := s.take(stepApproval, func() error {
+		ok, err := approved(s.ctx, peer)
+		if err == nil && !ok {
+			err = ErrNotApproved
+		}
+		return err
+	}); err != nil {
 		return err
 	}
-	if !ok {
-		return ErrNotApproved
-	}
 	if version != agentprotocol.Version {
-		s.take(func() {
+		return s.take(stepVersion, func() error {
 			if c.opts.ProtocolDiffers != nil {
 				c.opts.ProtocolDiffers(s.ctx, peer, version)
 			}
+			return fmt.Errorf("its agent speaks version %d of the protocol and this controller %d: %w", version, agentprotocol.Version, &GoodbyeError{agentprotocol.ProtocolDiffers})
 		})
-		return fmt.Errorf("its agent speaks version %d of the protocol and this controller %d: %w", version, agentprotocol.Version, &GoodbyeError{agentprotocol.ProtocolDiffers})
 	}
-	s.take(func() { c.replace(s) })
-	return nil
+	return s.take(stepReplacement, func() error { c.replace(s); return nil })
 }
 
-// awaitHello reads an agent's first line. Before that there is nobody to say
-// goodbye to, so an end closes the connection.
-func (s *Session) awaitHello() ([]byte, error) {
+// awaitHello reads an agent's first line and returns its version of the
+// protocol. It reads the version before the rest, which another one can have
+// changed. Before that line there is nobody to say goodbye to, so an end closes
+// the connection.
+func (s *Session) awaitHello() (version int, err error) {
 	defer context.AfterFunc(s.ctx, s.link.close)()
-	return s.link.readLine()
+	line, err := s.link.readLine()
+	if err != nil {
+		return 0, err
+	}
+	version, err = agentprotocol.HelloVersion(line)
+	if err != nil || version != agentprotocol.Version {
+		return version, err
+	}
+	message, err := agentprotocol.Decode(agentprotocol.Agent, line)
+	if err != nil {
+		return 0, err
+	}
+	s.hello = message.(agentprotocol.Hello)
+	return version, nil
 }
 
 // replace makes s its host's session, ends the one before and waits until its

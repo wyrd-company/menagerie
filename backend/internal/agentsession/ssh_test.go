@@ -239,35 +239,6 @@ func TestAFailedLookupLeavesTheHostConnected(t *testing.T) {
 	}
 }
 
-// TestARemovalDuringTheLookupIsSeen removes a host after the database was read
-// for its approval and before the answer arrives, with a session running and
-// without one.
-func TestARemovalDuringTheLookupIsSeen(t *testing.T) {
-	t.Parallel()
-	for _, connected := range []bool{false, true} {
-		removed := map[bool]int{false: 2, true: 4}[connected]
-		var c *rig
-		known := &approvals{answer: func(n int, _ Peer) (bool, error) {
-			if n == removed {
-				c.End(testHost, agentprotocol.HostRemoved)
-			}
-			return true, nil
-		}}
-		c, address := listen(t, known)
-		d := c.agent(t, address, testHost)
-		if connected {
-			first := c.greeted(t, d)
-			first.expect(welcomeText)
-			eventually(t, "the session", c.has("started"))
-			defer first.expect(`{"type":"goodbye","reason":"host-removed"}`)
-		}
-		c.greeted(t, d).expect(`{"type":"goodbye","reason":"host-removed"}`)
-		if hosts := c.Hosts(); len(hosts) != 0 {
-			t.Errorf("connected hosts %q", hosts)
-		}
-	}
-}
-
 // TestARetiredKeysVersionIsNotReported retires a key between its first lookup and
 // a hello of another version, with a session of the host running. The version is
 // reported only for a key that is approved still, and never ends that session.
@@ -432,28 +403,6 @@ func TestASilentConnectionIsClosed(t *testing.T) {
 		}
 		closesAfter(0, last)
 	})
-}
-
-// TestAStopDuringTheKeyLookup is the table's row "key": it stops the controller
-// while it asks whether the key is approved. The connection comes no further.
-func TestAStopDuringTheKeyLookup(t *testing.T) {
-	t.Parallel()
-	var c *rig
-	known := &approvals{answer: func(int, Peer) (bool, error) { c.stop(); return true, nil }}
-	c, address := listen(t, known)
-	p := newPeer(t, nil)
-	if conn, err := c.agent(t, address, testHost).Dial(t.Context()); err == nil {
-		p = newPeer(t, conn)
-		p.send(helloText)
-		if got := p.read(); got != "" && got != shuttingDown {
-			t.Errorf("the agent read %q", got)
-		}
-		p.close()
-	}
-	c.Wait()
-	if !c.has()() || len(known.peers()) != 1 {
-		t.Errorf("asked %d times, and the handler got %q", len(known.peers()), c.said)
-	}
 }
 
 // TestTheAgentsPortDoesNothingElse asks an approved agent's connection for

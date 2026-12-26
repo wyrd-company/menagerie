@@ -19,30 +19,29 @@
 //
 //   - A stop: the context of the Controller or of Run ended.
 //   - A removal: Controller.End was called for the host.
-//   - A replacement: a later connection of the host was approved. It ends only a
-//     session that is its host's already. Of two connections that are not yet,
-//     the one approved last stays.
+//   - A replacement: another connection of the host came to that step. It ends the
+//     one that came to it before, so the last to come there stays.
 //   - A goodbye, on the agent's side. A stop, a removal and a replacement on the
 //     controller's side reach the agent as one.
-//   - A connection that closed, broke the protocol or was silent for 45 seconds.
-//     A side notices it, and a goodbye, while it waits for the hello or its
-//     answer, and from the moment the session is open.
+//   - A lost connection: it closed, broke the protocol or was silent for 45
+//     seconds. A side notices this, and a goodbye, while it waits for the hello or
+//     its answer, and from the moment the session is open.
 //
 // # The steps of a session
 //
-// A session takes these steps in this order. Each begins only if the end has not
-// come, which is decided once, as the step begins. The end can come right after
-// that, so a step can be under way when it comes. Then no later step begins, and
-// the table says what still happens.
+// A connection and its session take these steps in this order. Each begins only
+// if the end has not come, which is decided once, as the step begins. The end can
+// come right after that, so a step can be under way when it comes. Then no later
+// step begins, and the table says what still happens.
 //
 //	Step         Side        What it does                 When the end comes during it
+//	dial         agent       Dial                         Dial returns. The connection closes.
 //	key          controller  Approved, after SSH proved   Approved returns. The connection closes.
-//	                         the key. No session yet, so
-//	                         a removal shows at approval.
-//	hello        controller  waits for the agent's hello  The connection closes. An agent whose
-//	                                                      hello just arrived can get the goodbye.
+//	                         the key. A pipe has none.
 //	hello        agent       Hello, then waits for the    Hello returns. The connection closes.
 //	                         controller's answer
+//	hello        controller  waits for the agent's hello  The connection closes. An agent whose
+//	                                                      hello just arrived can get the goodbye.
 //	approval     controller  Approved, again              Approved returns, and its answer does not
 //	                                                      count.
 //	version      controller  ProtocolDiffers, for another ProtocolDiffers returns. It is the last
@@ -53,14 +52,15 @@
 //	Starting     both        sets this session up         Starting returns, then Ended is called.
 //	welcome      controller  tells the agent              The agent can get it, and the goodbye
 //	                                                      after it. Then Ended is called.
-//	open         both        shows the session and
-//	                         begins to read
+//	open         both        begins to carry requests     The session is not shown and carries
+//	                         and to read                  nothing. Then Ended is called.
 //	Started      both        makes the first requests     Started returns, then Ended is called.
 //	                         and reports
-//	running      both        Received and Answer          Those under way return, then Ended is
-//	                                                      called.
-//	Ended        both        takes down what Starting     Ended returns.
-//	                         set up
+//	Received     controller  takes one report             Received returns, then Ended is called.
+//	Answer       both        answers one request, beside  Answer returns, then Ended is called.
+//	                         Started and Received
+//	Ended        both        takes down what Starting     Ended returns. It is the one step that an
+//	                         set up                       end does not keep from beginning.
 //
 // So Ended is called exactly once when Starting was, as the last call of the
 // session, whatever ended it and when. When Starting was not called, neither is

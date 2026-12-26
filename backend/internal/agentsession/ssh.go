@@ -163,12 +163,11 @@ func (c *Controller) Serve(listener net.Listener) error {
 		go func() {
 			defer c.serving.Done()
 			defer func() { _ = tcp.Close() }()
-			peer, conn, err := c.accept(tcp, config)
-			if err != nil {
+			if err := c.accept(tcp, config, func(l *life, peer Peer, conn io.ReadWriteCloser) {
+				c.serve(l, peer, conn, c.opts.Approved)
+			}); err != nil {
 				c.opts.Logf("menagerie: refused a connection to the agents' port from %s: %v", tcp.RemoteAddr(), err)
-				return
 			}
-			c.serve(peer, conn, c.opts.Approved)
 		}()
 	}
 }
@@ -195,35 +194,58 @@ func serverConfig(hostKey ssh.Signer) *ssh.ServerConfig {
 	return config
 }
 
-// accept lets an agent in and returns the bytes of its session. An agent whose
-// key is not approved gets no channel.
-func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig) (Peer, io.ReadWriteCloser, error) {
-	defer closeUnless(c.ctx, tcp)()
+// accept lets an agent in and gives serve the bytes of its session. It returns
+// why an agent did not come so far.
+func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig, serve func(*life, Peer, io.ReadWriteCloser)) error {
+	stop := closeUnless(c.ctx, tcp)
 	conn, channels, requests, err := ssh.NewServerConn(tcp, config)
+	stop()
 	if err != nil {
-		return Peer{}, nil, err
+		return err
 	}
 	go ssh.DiscardRequests(requests)
 	peer := Peer{Name: conn.User(), Fingerprint: conn.Permissions.Extensions[fingerprint], Address: tcp.RemoteAddr().String()}
 	if host, _, err := net.SplitHostPort(peer.Address); err == nil {
 		peer.Address = host
 	}
-	var approved bool
-	if !take(c.ctx, func() { approved, err = c.opts.Approved(c.ctx, peer) }) || err != nil {
-		return peer, nil, err
+	l := c.arrive(peer.Name)
+	defer c.leave(l)
+	lines, err := c.admitKey(l, tcp, peer, channels)
+	if err != nil {
+		return err
+	}
+	serve(l, peer, sshLines{lines, conn})
+	return nil
+}
+
+// admitKey asks whether an agent's key is approved, and waits for the channel of
+// its session. An agent whose key is not approved gets none.
+func (c *Controller) admitKey(l *life, tcp net.Conn, peer Peer, channels <-chan ssh.NewChannel) (ssh.Channel, error) {
+	defer closeUnless(l.ctx, tcp)()
+	err := l.take(stepKey, func() error {
+		ok, err := c.opts.Approved(l.ctx, peer)
+		if err == nil && !ok {
+			err = fmt.Errorf("%w: host %s with the key %s", ErrNotApproved, peer.Name, peer.Fingerprint)
+		}
+		return err
+	})
+	if errors.Is(err, ErrNotApproved) {
+		// The agent learns it as the answer to its channel.
+		if channel, ok := <-channels; ok {
+			_ = channel.Reject(ssh.Prohibited, "a manager has to approve this host's key")
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	for channel := range channels {
-		if !approved {
-			_ = channel.Reject(ssh.Prohibited, "a manager has to approve this host's key")
-			break
-		}
 		if channel.ChannelType() != sessionChannel {
 			_ = channel.Reject(ssh.UnknownChannelType, "")
 			continue
 		}
 		lines, requests, err := channel.Accept()
 		if err != nil {
-			return peer, nil, err
+			return nil, err
 		}
 		if !hasSubsystem(requests) {
 			_ = lines.Close()
@@ -231,12 +253,9 @@ func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig) (Peer, io.Re
 		}
 		go ssh.DiscardRequests(requests)
 		go refuseChannels(channels)
-		return peer, sshLines{lines, conn}, nil
+		return lines, nil
 	}
-	if !approved {
-		return peer, nil, fmt.Errorf("host %s with the key %s is not approved", peer.Name, peer.Fingerprint)
-	}
-	return peer, nil, errors.New("it opened no session")
+	return nil, errors.New("it opened no session")
 }
 
 // hasSubsystem waits for the request for the protocol's subsystem and refuses

@@ -214,12 +214,12 @@ var transports = []transport{
 						return
 					}
 					go func() {
-						_, conn, err := c.accept(tcp, serverConfig(c.opts.HostKey))
-						if err != nil {
-							t.Errorf("accept: %v", err)
-							return
+						if err := c.accept(tcp, serverConfig(c.opts.HostKey), func(_ *life, _ Peer, conn io.ReadWriteCloser) {
+							play(newPeer(t, conn))
+						}); err != nil {
+							// An agent can be stopped while it dials.
+							t.Logf("accept: %v", err)
 						}
-						play(newPeer(t, conn))
 					}()
 				}
 			}()

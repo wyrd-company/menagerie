@@ -33,6 +33,8 @@ type AgentOptions struct {
 	// Logf, when not nil, gets one line for each session that starts, and one
 	// for what keeps the agent from the controller each time that changes.
 	Logf func(format string, args ...any)
+
+	watch watch
 }
 
 // Run keeps an agent's session with the controller until ctx ends. When a
@@ -67,25 +69,23 @@ func Run(ctx context.Context, opts AgentOptions) {
 // connect dials once and runs the session to its end. welcomed says that the
 // controller accepted it.
 func connect(ctx context.Context, opts AgentOptions) (welcomed bool, err error) {
+	l := newLife(ctx, context.Canceled, opts.watch)
 	var conn io.ReadWriteCloser
-	if !take(ctx, func() { conn, err = opts.Dial(ctx) }) || err != nil {
+	if err := l.take(stepDial, func() (err error) { conn, err = opts.Dial(l.ctx); return err }); err != nil {
+		l.end(err)
 		return false, err
 	}
-	s := newSession(ctx, context.Canceled, agentprotocol.Agent, "", conn, opts.Handler, opts.Logf)
-	welcome, err := s.greet(opts.Hello)
-	if err != nil {
-		s.end(err)
-	}
+	s := newSession(l, agentprotocol.Agent, "", conn, opts.Handler, opts.Logf)
+	var welcome agentprotocol.Welcome
+	welcomed = s.goesOn(stepHello, func() (err error) { welcome, err = s.greet(opts.Hello); return err })
 	s.run(nil, "connected to the controller, Menagerie "+welcome.ControllerVersion)
-	return err == nil, s.cause()
+	return welcomed, s.cause()
 }
 
 // greet sends the hello and waits for the welcome.
 func (s *Session) greet(hello func() agentprotocol.Hello) (agentprotocol.Welcome, error) {
 	var none agentprotocol.Welcome
-	if !s.take(func() { s.hello = hello() }) {
-		return none, s.cause()
-	}
+	s.hello = hello()
 	line, err := agentprotocol.Encode(agentprotocol.Agent, s.hello)
 	if err != nil {
 		return none, err
