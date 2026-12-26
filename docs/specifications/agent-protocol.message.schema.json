@@ -1,0 +1,1761 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Menagerie agent protocol message",
+  "description": "One line of the session between an agent and the controller, protocol version 1.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/message-hello"
+    },
+    {
+      "$ref": "#/$defs/message-welcome"
+    },
+    {
+      "$ref": "#/$defs/message-goodbye"
+    },
+    {
+      "$ref": "#/$defs/message-inventory"
+    },
+    {
+      "$ref": "#/$defs/message-workspace-report"
+    },
+    {
+      "$ref": "#/$defs/message-job-event"
+    },
+    {
+      "$ref": "#/$defs/message-reply"
+    },
+    {
+      "$ref": "#/$defs/message-ping"
+    },
+    {
+      "$ref": "#/$defs/message-pong"
+    },
+    {
+      "$ref": "#/$defs/request-start-job"
+    },
+    {
+      "$ref": "#/$defs/request-job-events"
+    },
+    {
+      "$ref": "#/$defs/request-answer-job"
+    },
+    {
+      "$ref": "#/$defs/request-cancel-job"
+    },
+    {
+      "$ref": "#/$defs/request-assign"
+    },
+    {
+      "$ref": "#/$defs/request-pairing-token"
+    },
+    {
+      "$ref": "#/$defs/request-policies"
+    },
+    {
+      "$ref": "#/$defs/request-check-template"
+    },
+    {
+      "$ref": "#/$defs/request-check-backup-repository"
+    },
+    {
+      "$ref": "#/$defs/request-plan-move"
+    },
+    {
+      "$ref": "#/$defs/request-record-backup-repository"
+    },
+    {
+      "$ref": "#/$defs/request-take-over"
+    }
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "description": "A host's or a workspace's name.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "id": {
+      "type": "string",
+      "description": "An identifier its sender chose.",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "credential": {
+      "description": "A GitHub App by its name, or an SSH key by its public key.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "githubApp": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "githubApp"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sshKey": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "sshKey"
+          ]
+        }
+      ]
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "An error kind of the workspace API.",
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "message": {
+          "type": "string"
+        },
+        "activeJobId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ]
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "menagerieVersion": {
+          "type": "string"
+        },
+        "architecture": {
+          "type": "string",
+          "enum": [
+            "amd64",
+            "arm64"
+          ]
+        },
+        "workspaceRoot": {
+          "type": "string",
+          "pattern": "^/."
+        },
+        "freeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Free space of the workspace root's filesystem."
+        },
+        "xolotlKeyPolicy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "credentials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/credential"
+          }
+        }
+      },
+      "required": [
+        "architecture",
+        "credentials",
+        "freeBytes",
+        "menagerieVersion",
+        "workspaceRoot",
+        "xolotlKeyPolicy"
+      ]
+    },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "$ref": "#/$defs/id"
+        },
+        "workspace": {
+          "$ref": "#/$defs/name"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "lastEventId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ended": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ended",
+        "jobId",
+        "lastEventId",
+        "operation",
+        "workspace"
+      ]
+    },
+    "assignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/name"
+        },
+        "role": {
+          "type": "string",
+          "description": "`held` is the source of a move that has switched, until `release` ends; `old-copy` is what stays there.",
+          "enum": [
+            "active",
+            "held",
+            "old-copy"
+          ]
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "runnerImage": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "credential": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/credential"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "address",
+                "credential",
+                "runnerImage"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "backupRepository": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "credential": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/credential"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "credential",
+                "url"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "selectionRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "xolotlKey": {
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "`policy/name`."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "backupRepository",
+        "policies",
+        "role",
+        "selectionRevision",
+        "template",
+        "values",
+        "workspace",
+        "xolotlKey"
+      ]
+    },
+    "workspaceReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/name"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "stopped",
+            "no-container",
+            "no-folder"
+          ]
+        },
+        "containerId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "appliedRecord": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "commit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "commit",
+                "ref",
+                "source"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "boundNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "xolotlKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "appliedRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "applyFailure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "removing": {
+          "type": "boolean",
+          "description": "A delete began to remove the folder."
+        },
+        "heldFor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "appliedRecord",
+        "appliedRevision",
+        "applyFailure",
+        "boundNames",
+        "containerId",
+        "heldFor",
+        "removing",
+        "state",
+        "workspace",
+        "xolotlKey"
+      ]
+    },
+    "jobEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "type": "string"
+        },
+        "data": {}
+      },
+      "required": [
+        "data",
+        "id",
+        "type"
+      ]
+    },
+    "message-hello": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "hello"
+        },
+        "protocol": {
+          "const": 1
+        },
+        "host": {
+          "$ref": "#/$defs/host"
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/job"
+          }
+        },
+        "assignmentRevision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "assignmentRevision",
+        "host",
+        "jobs",
+        "protocol",
+        "type"
+      ]
+    },
+    "message-welcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "welcome"
+        },
+        "controllerVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "controllerVersion",
+        "type"
+      ]
+    },
+    "message-goodbye": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "goodbye"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "protocol-differs",
+            "replaced",
+            "host-removed",
+            "shutting-down"
+          ]
+        }
+      },
+      "required": [
+        "reason",
+        "type"
+      ]
+    },
+    "message-inventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "inventory"
+        },
+        "host": {
+          "$ref": "#/$defs/host"
+        },
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workspaceReport"
+          }
+        }
+      },
+      "required": [
+        "host",
+        "type",
+        "workspaces"
+      ],
+      "description": "The whole host. A workspace it leaves out is not on the host."
+    },
+    "message-workspace-report": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "workspace-report"
+        },
+        "report": {
+          "$ref": "#/$defs/workspaceReport"
+        }
+      },
+      "required": [
+        "report",
+        "type"
+      ]
+    },
+    "message-job-event": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "job-event"
+        },
+        "jobId": {
+          "$ref": "#/$defs/id"
+        },
+        "event": {
+          "$ref": "#/$defs/jobEvent"
+        }
+      },
+      "required": [
+        "event",
+        "jobId",
+        "type"
+      ]
+    },
+    "message-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "result": {},
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "result"
+          ]
+        },
+        {
+          "required": [
+            "error"
+          ]
+        }
+      ]
+    },
+    "message-ping": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "ping"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "message-pong": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "pong"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "request-start-job": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "start-job"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "$ref": "#/$defs/id"
+            },
+            "operation": {
+              "type": "string",
+              "enum": [
+                "create",
+                "start",
+                "stop",
+                "rebuild",
+                "upgrade",
+                "commit",
+                "apply-branch",
+                "apply-policies",
+                "move-backup",
+                "delete",
+                "remove-old-copy",
+                "move-copy",
+                "move-build",
+                "move-stop",
+                "move-start",
+                "move-release",
+                "move-undo"
+              ]
+            },
+            "assignment": {
+              "$ref": "#/$defs/assignment"
+            },
+            "moveId": {
+              "$ref": "#/$defs/id"
+            },
+            "parameters": {
+              "type": "object",
+              "description": "What the operation takes, with the members the workspace API gives it."
+            }
+          },
+          "required": [
+            "assignment",
+            "jobId",
+            "operation",
+            "parameters"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Starts a job. The error `workspace-busy` has `activeJobId`."
+    },
+    "request-job-events": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "job-events"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "$ref": "#/$defs/id"
+            },
+            "after": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "after",
+            "jobId"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Asks for a job's events after a number, which come as `job-event`."
+    },
+    "request-answer-job": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "answer-job"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "$ref": "#/$defs/id"
+            },
+            "answerId": {
+              "$ref": "#/$defs/id"
+            },
+            "session": {},
+            "submission": {}
+          },
+          "required": [
+            "answerId",
+            "jobId",
+            "session",
+            "submission"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Answers the question a job waits on."
+    },
+    "request-cancel-job": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "cancel-job"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "jobId"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent."
+    },
+    "request-assign": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "assign"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "assignments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/assignment"
+              }
+            }
+          },
+          "required": [
+            "assignments",
+            "revision"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Replaces every assignment. A revision not above the stored one changes nothing."
+    },
+    "request-pairing-token": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "pairing-token"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "workspace": {
+              "$ref": "#/$defs/name"
+            }
+          },
+          "required": [
+            "workspace"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Mints a T3 Code pairing token."
+    },
+    "request-policies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "policies"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Reads the host's Wyrwood grant and the policies inside it."
+    },
+    "request-check-template": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "check-template"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "credential": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/credential"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "address",
+            "credential",
+            "ref",
+            "since"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Lists a template's versions, or checks one when `ref` is given."
+    },
+    "request-check-backup-repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "check-backup-repository"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "credential": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/credential"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "credential",
+            "url"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Runs the checks of a backup repository's registration."
+    },
+    "request-plan-move": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "plan-move"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "moveId": {
+              "$ref": "#/$defs/id"
+            },
+            "side": {
+              "type": "string",
+              "enum": [
+                "source",
+                "destination"
+              ]
+            },
+            "assignment": {
+              "$ref": "#/$defs/assignment"
+            },
+            "needs": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "containerNames": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "bindSources": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "networks": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "bindSources",
+                    "bytes",
+                    "containerNames",
+                    "networks"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "assignment",
+            "moveId",
+            "needs",
+            "side"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. The source answers what the workspace needs, and the destination what it lacks."
+    },
+    "request-record-backup-repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "record-backup-repository"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jobId": {
+              "$ref": "#/$defs/id"
+            },
+            "workspace": {
+              "$ref": "#/$defs/name"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "jobId",
+            "url",
+            "workspace"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Agent to controller. The final step of `move-backup`."
+    },
+    "request-take-over": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "take-over"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "templates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "address": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "runnerImage": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "credential": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/credential"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "currentVersion": {
+                    "type": "string"
+                  },
+                  "currentTag": {
+                    "type": "string"
+                  },
+                  "currentCommit": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "address",
+                  "credential",
+                  "currentCommit",
+                  "currentTag",
+                  "currentVersion",
+                  "name",
+                  "runnerImage",
+                  "source"
+                ]
+              }
+            },
+            "backupRepositories": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "credential": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/credential"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "credential",
+                  "id",
+                  "name",
+                  "url"
+                ]
+              }
+            },
+            "policySettings": {
+              "type": "object",
+              "description": "The settings document of the workspace API."
+            },
+            "workspaces": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "assignment": {
+                    "$ref": "#/$defs/assignment"
+                  },
+                  "templateSource": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "backupRepositoryId": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "assignment",
+                  "backupRepositoryId",
+                  "templateSource"
+                ]
+              }
+            }
+          },
+          "required": [
+            "backupRepositories",
+            "policySettings",
+            "templates",
+            "workspaces"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Agent to controller. Offers what an install of an earlier release registered."
+    }
+  },
+  "examples": [
+    {
+      "type": "hello",
+      "protocol": 1,
+      "host": {
+        "menagerieVersion": "1.0.0",
+        "architecture": "arm64",
+        "workspaceRoot": "/srv/menagerie/workspaces",
+        "freeBytes": 900000000000,
+        "xolotlKeyPolicy": "workspaces",
+        "credentials": [
+          {
+            "githubApp": "example-org"
+          }
+        ]
+      },
+      "jobs": [
+        {
+          "jobId": "0000000000000000000000000000000a",
+          "workspace": "sample",
+          "operation": "upgrade",
+          "lastEventId": 6,
+          "ended": false
+        }
+      ],
+      "assignmentRevision": 11
+    },
+    {
+      "type": "welcome",
+      "controllerVersion": "1.0.0"
+    },
+    {
+      "type": "goodbye",
+      "reason": "protocol-differs"
+    },
+    {
+      "type": "inventory",
+      "host": {
+        "menagerieVersion": "1.0.0",
+        "architecture": "arm64",
+        "workspaceRoot": "/srv/menagerie/workspaces",
+        "freeBytes": 900000000000,
+        "xolotlKeyPolicy": "workspaces",
+        "credentials": [
+          {
+            "githubApp": "example-org"
+          }
+        ]
+      },
+      "workspaces": [
+        {
+          "workspace": "sample",
+          "state": "running",
+          "containerId": "4f1d",
+          "appliedRecord": {
+            "source": "github.com/example-org/template",
+            "ref": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          },
+          "boundNames": [
+            "sample"
+          ],
+          "xolotlKey": "workspaces/sample",
+          "appliedRevision": 3,
+          "applyFailure": null,
+          "removing": false,
+          "heldFor": null
+        }
+      ]
+    },
+    {
+      "type": "workspace-report",
+      "report": {
+        "workspace": "sample",
+        "state": "running",
+        "containerId": "4f1d",
+        "appliedRecord": {
+          "source": "github.com/example-org/template",
+          "ref": "1.4.0",
+          "commit": "9999999999999999999999999999999999999999"
+        },
+        "boundNames": [
+          "sample"
+        ],
+        "xolotlKey": "workspaces/sample",
+        "appliedRevision": 3,
+        "applyFailure": null,
+        "removing": false,
+        "heldFor": null
+      }
+    },
+    {
+      "type": "job-event",
+      "jobId": "0000000000000000000000000000000a",
+      "event": {
+        "id": 7,
+        "type": "log",
+        "data": {
+          "text": "building"
+        }
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "result": {
+        "jobId": "0000000000000000000000000000000a"
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "error": {
+        "kind": "workspace-busy",
+        "message": "workspace sample already has a job",
+        "activeJobId": "0000000000000000000000000000000c"
+      }
+    },
+    {
+      "type": "ping"
+    },
+    {
+      "type": "pong"
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "operation": "start",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "parameters": {}
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "job-events",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "after": 6
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "answer-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "answerId": "0000000000000000000000000000000b",
+        "session": {},
+        "submission": {}
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "cancel-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "assign",
+      "params": {
+        "revision": 12,
+        "assignments": [
+          {
+            "workspace": "sample",
+            "role": "active",
+            "template": {
+              "address": "gh:example-org/template",
+              "runnerImage": null,
+              "credential": {
+                "githubApp": "example-org"
+              }
+            },
+            "backupRepository": {
+              "url": "https://github.com/example-org/workspace-backups.git",
+              "credential": {
+                "githubApp": "example-org"
+              }
+            },
+            "policies": [
+              "workspace"
+            ],
+            "selectionRevision": 3,
+            "values": {
+              "xolotl_key_name": "sample"
+            },
+            "xolotlKey": "workspaces/sample"
+          }
+        ]
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "pairing-token",
+      "params": {
+        "workspace": "sample"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "policies",
+      "params": {}
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-template",
+      "params": {
+        "address": "gh:example-org/template",
+        "credential": {
+          "githubApp": "example-org"
+        },
+        "ref": null,
+        "since": null
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-backup-repository",
+      "params": {
+        "url": "https://github.com/example-org/workspace-backups.git",
+        "credential": {
+          "githubApp": "example-org"
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "plan-move",
+      "params": {
+        "moveId": "0000000000000000000000000000000c",
+        "side": "destination",
+        "assignment": {
+          "workspace": "sample",
+          "role": "active",
+          "template": {
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample"
+        },
+        "needs": {
+          "bytes": 139536847581,
+          "containerNames": [
+            "sample"
+          ],
+          "bindSources": [
+            "/srv/shared"
+          ],
+          "networks": [
+            "workspaces"
+          ]
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "record-backup-repository",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
+        "workspace": "sample",
+        "url": "https://github.com/example-org/other-backups.git"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "take-over",
+      "params": {
+        "templates": [
+          {
+            "source": "github.com/example-org/template",
+            "address": "gh:example-org/template",
+            "name": "Workspace",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            },
+            "currentVersion": "1.4.0",
+            "currentTag": "1.4.0",
+            "currentCommit": "9999999999999999999999999999999999999999"
+          }
+        ],
+        "backupRepositories": [
+          {
+            "id": "backups",
+            "name": "Backups",
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          }
+        ],
+        "policySettings": {
+          "required": [
+            "workspace"
+          ],
+          "groups": [],
+          "revision": 1
+        },
+        "workspaces": [
+          {
+            "assignment": {
+              "workspace": "sample",
+              "role": "active",
+              "template": {
+                "address": "gh:example-org/template",
+                "runnerImage": null,
+                "credential": {
+                  "githubApp": "example-org"
+                }
+              },
+              "backupRepository": {
+                "url": "https://github.com/example-org/workspace-backups.git",
+                "credential": {
+                  "githubApp": "example-org"
+                }
+              },
+              "policies": [
+                "workspace"
+              ],
+              "selectionRevision": 3,
+              "values": {
+                "xolotl_key_name": "sample"
+              },
+              "xolotlKey": "workspaces/sample"
+            },
+            "templateSource": "github.com/example-org/template",
+            "backupRepositoryId": "backups"
+          }
+        ]
+      }
+    }
+  ]
+}

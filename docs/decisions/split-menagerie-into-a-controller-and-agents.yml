@@ -1,0 +1,32 @@
+$schema: https://refinery.systems/ontology/decision-record
+status: accepted
+relationships:
+  contextualizes:
+    - controller-and-agents
+    - menagerie
+  related-to:
+    - controller-commands-every-host
+description: >-
+  Templates, their current versions, policy settings and backup repositories are data a manager registers in the interface. With one install per host, each of them is registered, rolled forward and changed once per host, no view shows every workspace, and nothing knows of two hosts at once, which a move between hosts needs (wyrd-company/menagerie#246).
+considered-options:
+  "1": >-
+    One controller serves the interface and holds the shared data and each workspace's host. An agent on each host does the work there. One image has both roles, and a single host runs both in one container.
+  "2": >-
+    Keep one install per host and copy the shared data between them from files a configuration tool deploys.
+  "3": >-
+    Keep one install per host and add a dashboard that calls each install's API.
+  "4": >-
+    One Menagerie with no agent, which reaches each host's Docker Engine and files over the network.
+decision-outcome:
+  chosen-option: 1
+  justification: >-
+    One owner for the shared data and for each workspace's host is what makes a registration count once, a name unique and a move possible. Option 2 turns data managers change in the interface back into configuration and gives no view and no moves. Option 3 gives a view, but leaves several owners of the same settings to reconcile. Option 4 has one owner, but a workspace's files, its socket and its scheduled backups need a process on its host, and they would stop with the network.
+expected-outcomes:
+  positive:
+    - A template version, a policy setting or a backup repository is changed once for every host.
+    - One list shows every workspace, and a workspace can move between hosts.
+    - A single host keeps its one container and its configuration.
+  negative:
+    - Whoever controls the controller can command every host (see controller-commands-every-host).
+    - Managers can start nothing on any host while the controller is away.
+    - The controller and the agents have to speak the same protocol version, so an upgrade covers every host.

@@ -1,0 +1,7 @@
+$schema: https://refinery.systems/ontology/term
+title: Controller
+description: >-
+  The Menagerie service that managers sign in to. One controller serves every host: it holds the settings all hosts share and decides which host each workspace is on.
+terms:
+  - agent
+  - workspace

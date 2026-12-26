@@ -1,0 +1,138 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  assumes:
+    - one-controller-serves-every-host
+  mitigates:
+    - controller-commands-every-host
+  related-to:
+    - menagerie
+    - workspace-moves
+objective: >-
+  Let the managers of several hosts work on every workspace from one interface and change each shared setting once, while each host keeps its workspaces running, committed and backed up on its own.
+background:
+  problems:
+    - A template registration, a new template version, a policy setting and a backup repository are each repeated on every host.
+    - No view shows the workspaces of every host.
+    - Two hosts can hold different workspaces of one name, which then share a backup branch and can share a Xolotl key.
+    - A workspace cannot leave the host it was created on.
+design-challenges:
+  root-by-command: >-
+    A command to an agent is root on its host, so each side has to know the other before anything is sent.
+  long-jobs-over-a-connection: >-
+    A job runs for minutes to hours, streams its console and can stop to ask a question. The connection, the controller and the agent can each stop while it runs, and a command sent twice must not run twice.
+  work-without-the-controller: >-
+    Scheduled commits, commits a devcontainer asks for and backups continue while the controller is away, so an agent has to know each workspace's backup repository by itself.
+  two-stores: >-
+    What a manager decided and what a host holds are in two databases that share no transaction.
+  hosts-differ: >-
+    Hosts have different architectures, credentials and Wyrwood grants, so a registered template, repository or policy may not be usable on every one.
+  existing-installs: >-
+    An install of an earlier release holds both kinds of data for its host. It becomes an agent with its workspaces running, and its registrations join those the controller has.
+proposed-design:
+  high-level-overview: |-
+    Menagerie has two roles in one image. The controller serves the interface and the API, signs managers in, and owns the templates, the backup repositories, the policy settings and, for each workspace, its host and settings. An agent runs on each host and does everything the `menagerie` design describes on that host's folders, Docker Engine, Wyrwood sockets and Xolotl keys. The agent dials the controller over SSH, and the two speak the `agent-protocol` specification. The controller sends commands, and the agent answers with events and reports of what its host holds. One container can have both roles, as a single host does.
+
+    ```mermaid
+    flowchart LR
+      browser[Manager's browser] -->|HTTPS| controller[Controller]
+      agentA[Agent, host A] -->|SSH| controller
+      agentB[Agent, host B] -->|SSH| controller
+      agentA --- dockerA[Docker, workspaces, Wyrwood sockets]
+      agentB --- dockerB[Docker, workspaces, Wyrwood sockets]
+    ```
+  roles: |-
+    The configuration decides the roles, with no setting of its own for them: `oidc` makes a process the controller, and `workspace-root` makes it an agent. A configuration of an earlier release has both, so a single host upgrades with no change. A configuration with neither is refused, and so is a key that belongs only to a role the process does not have, by name. The template service runs only beside an agent.
+
+    | Role | Keys |
+    | --- | --- |
+    | Controller | `oidc`, `listen`, `agents`, `template-versions`, `alerts` |
+    | Agent | `controller`, `workspace-root`, `wyrwood-directory`, `template-service`, `runner-image`, `registry-credentials`, `local-env`, `job-limits`, `workspace-socket`, `auto-commit`, `github-apps`, `github-app`, `provisioning`, `workspace-repository` |
+
+    `agents.listen` is the address of the SSH listener for agents, and without it a controller serves only the agent in its own process. `controller` has `address`, an `ssh://` URL, `host-key`, the SHA-256 fingerprint of the controller's host key, and optional `name`, the agent's name, which is otherwise the name Docker Engine gives its host. `controller` is required in an agent without `oidc` and refused beside it.
+  agent-in-the-controller-process: >-
+    A process with both roles runs the agent through the same session code, over a pipe in memory instead of SSH. That agent needs no key and no approval. It has its own database and reaches the controller's data only through messages, so one path serves both arrangements.
+  enrollment: >-
+    An agent without a key generates an Ed25519 key in its data volume at its first start, and writes the key's fingerprint to its log. It dials with its name as the user name and refuses a controller whose host key is not the configured one. The controller creates its own host key in its data volume and shows its fingerprint on the hosts screen. A key the controller does not know is listed there as pending, with its name, fingerprint and address, and the connection is closed. A manager compares the fingerprint with the agent's log and approves or rejects it. Approval binds the key to the name. A key that presents the name of another approved host is pending as that host's replacement, and approving it retires the earlier key. A host has one session at a time, and a new one replaces the one before.
+  session: >-
+    The first message is the agent's `hello`, with its protocol version, what its host is and which jobs it knows. The controller refuses a protocol version other than its own; the host is then shown as needing an update, and its agent goes on with the work it does alone. Otherwise the controller sends the host's assignments, and the agent sends its inventory. Either side ends a session that has been silent for 45 seconds, with a ping each 15 seconds. An agent dials again after a wait that doubles from one second to one minute.
+  data-ownership: |-
+    Each fact has one owner, and the other side holds a copy it can lose. The controller owns what managers decide, in `menagerie.db`. The agent owns what its host holds, in `agent.db`.
+
+    | Controller | Agent |
+    | --- | --- |
+    | Hosts: name, key, approval, last report | Its key and the pinned controller |
+    | Templates, their versions and checks | The applied record in each folder |
+    | Backup repositories and their credential's name | Credentials, through Wyrwood |
+    | Policy settings | The Wyrwood grant, read when asked |
+    | Each workspace: host, template, backup repository, policy selection, values, Xolotl key name | Each workspace: container, bound names and binding IDs, issued key, unfinished removal, hold |
+    | Moves and their steps | Jobs and their consoles, in memory |
+
+    A workspace's name is the key of its row on the controller, so two hosts cannot both have it. The applied version is the controller's reading of the applied record an agent reports, under the rule of the workspace API.
+  assignments: >-
+    An assignment is what an agent needs to know about one workspace on its host: its name, template address and runner image, backup repository's URL and credential name, policy selection with its revision, values and Xolotl key name. The controller sends an agent the assignments of all its workspaces at the start of a session and after a change, as one numbered document that replaces the one before. The agent stores it. Scheduled commits, the workspace socket and backups work from the stored document, so they need no controller. A command to start a job carries its workspace's assignment too, so a job never works from an older one.
+  inventory: >-
+    An agent reports each workspace folder and each workspace it still holds something for: the container's state, the applied record's source, ref and commit, the names and key held, the selection revision applied to the binding and the last failure. It sends the whole inventory at the start of a session, and a workspace's entry again when a job on it ends or its container changes. A folder with no assignment is a discovery. The controller gives it a row on that host, as `workspace-discovery` in the `menagerie` design says, unless another host has the name. The hosts screen then shows the folder as `name-taken`, and Menagerie does nothing with it.
+  commands-and-jobs: |-
+    A job runs on an agent, in the job engine the `menagerie` design describes, and the agent keeps the rule that a workspace has one job at a time, since schedules and sockets start jobs there too. The controller checks a manager's request against its own data, gives the job its ID and sends `start-job`. The agent answers that it started, that the workspace is busy and with which job, or that it refused and why, and these become the API's answers. A second `start-job` with an ID the agent knows answers as the first did, so a command whose answer was lost is sent again.
+
+    Each event of a job has the number the job engine gives it. The agent sends events as they happen, and the controller keeps a copy and streams it to browsers. After a reconnect the agent names its jobs and the last event of each, and the controller asks for those it lacks. A job therefore goes on while the connection or the controller is away, and a controller that restarted gets the jobs' consoles back from the agents. A job that the controller had seen running and that its agent no longer names ended with the agent's process, and is shown as failed with `agent-restarted`.
+
+    ```mermaid
+    sequenceDiagram
+      participant B as Browser
+      participant C as Controller
+      participant A as Agent
+      B->>C: Upgrade workspace W
+      C->>A: start-job 7f3, upgrade W to 1.4.0
+      A-->>C: started
+      A-->>C: events 1 to 6, the interview's question
+      C-->>B: the question
+      Note over C,A: the connection drops and returns
+      A-->>C: hello, job 7f3 at event 6
+      B->>C: the answer
+      C->>A: answer-job 7f3
+      A-->>C: events 7 to 90, then the result
+      C-->>B: succeeded
+    ```
+
+    An interview's questions are events, and an answer is a request the agent replies to. The interview's signed session stays with the template service that made it. Cancelling is a request too.
+  steps-that-record: >-
+    A job whose last step changes the controller's data asks the controller to record it: a new backup repository at the end of `move-backup`. The request names the job, so repeating it records once. When the connection is away the job waits for it, within its time limits, and a job that ends without an answer reports the failure its operation defines. The assignment the controller sends next is what holds.
+  requests-to-a-host: |-
+    Some API requests need a host and are no job: a T3 Code pairing token, the Wyrwood grant and its policies, the credentials a host offers, and the checks of a template or a backup repository. The controller forwards each and returns the answer. A pairing token passes through the controller's memory and is never stored or logged.
+
+    Checks that need a credential run on a connected host that offers it, the first in name order. A template or repository of an earlier release that names no credential is checked on a host that has a workspace using it, else on the first connected host. The controller's schedule starts the version checks. When no connected host can run a check, a registration is refused as `host-unavailable`, and a scheduled check waits for its next time.
+  differences-between-hosts: |-
+    An agent reports the names of its GitHub Apps and the public SSH keys it offers. A template or backup repository can be used on a host that offers its credential, and the interface names the hosts that do not. A GitHub App therefore has the same name in every host's configuration. A create, and a move, is refused before any job when its host lacks the credential of its template or repository.
+
+    Each host's operator key has its own grant. The policies screen reads the grant of each connected host. A policy can be required, or join a group, when the grant of at least one of them covers it, and the screen names the hosts whose grant does not. A workspace's selection is checked against the grant of its own host.
+
+    Every host's `provisioning.xolotl.key-policy` is the same, so that a workspace keeps its key when it moves. The controller refuses a move between hosts that differ in it.
+  hosts-that-are-away: |-
+    The list shows the workspaces of a host that is not connected as its last report had them, with the time of that report. Every operation on them is refused as `host-offline`. Other hosts are unaffected.
+
+    A manager removes a host from the hosts screen. A host with no workspaces is removed at once. For any other, the screen lists its workspaces and says that they are forgotten, not deleted: their names become free, and their bindings and keys stay until an operator removes them in Wyrwood and Xolotl. The manager types the host's name to confirm. The agent's key is then unknown to the controller. An agent that is refused goes on committing and backing up what it was assigned, so the screen says to stop it before its workspaces' names are used again.
+  taking-over-an-install: |-
+    An install of an earlier release becomes an agent when its configuration gives up the controller's keys and gains `controller`. Its first start makes `agent.db` from its database: what the host holds, and assignments from what was registered there. It works from these at once, so its containers, commits and backups go on before and after its approval. Once approved it offers the rest, and the controller takes it in one transaction:
+
+    1. A workspace gets its row on that host. When another host has one of the names, nothing is taken, and the hosts screen names each such workspace. An operator returns the install to its earlier configuration, deletes the workspace or its namesake, and connects it again.
+
+    2. A template joins the registration of the same source, and is added when there is none. The newer of the two current versions stays, and the registration that was there keeps its credential and runner image.
+
+    3. A backup repository joins the registration of the same URL, and is added when there is none, with a new ID when its own is taken.
+
+    4. Policy settings are taken whole when the controller's were never changed. Otherwise the controller's stay, and its required policies join the taken workspaces' selections, as they do for any discovered workspace.
+
+    The controller answers with what it took and what it kept instead, and the hosts screen shows it. The agent then renames its earlier database to `menagerie.db.taken-over`, which keeps a way back. No step starts, stops or rebuilds a container. A process with both roles splits its database the same way at its first start, with its agent's workspaces already in place.
+  api: >-
+    Routes keep naming a workspace by its name alone, and a job by its ID. A workspace has `host`, with the host's name and whether it is connected. A create takes `host`, which may be left out while one host is approved. `GET /api/hosts` lists approved and pending hosts, `POST /api/hosts/{name}/approvals` approves a pending key by its fingerprint, and `DELETE /api/hosts/{name}` rejects a pending host or removes an approved one. Policies, credentials, templates and backup repositories each name the hosts they can be used on. New refusals are 503 `host-offline`, 503 `host-unavailable`, 409 `host-lacks-credential` and 409 `workspace-name-taken`. The `workspace-moves` design has the routes of a move.
+  screens: >-
+    The workspace list gains a host column and a filter by host. The hosts screen lists pending agents with their fingerprints, and each host with its connection, architecture, version, free space, credentials, workspaces, folders whose name is taken and the report of its takeover. The create screen asks for the host first, shows its architecture, and offers only templates and repositories that host can use. A host is preselected only when it is the only one.
+  alerts: >-
+    The controller sends alerts, from the job events it receives, so the webhook's address is in one configuration. An alert for a job that ended while its host was away is sent when the host returns.
+  security: >-
+    A controller without the agent's role runs as an unprivileged user with one volume and two listeners, and no Docker socket, Wyrwood socket or credential. The deployment documentation recommends a host without workspaces for it. The controller takes from an agent only reports about that agent's own workspaces, so a host cannot speak for another's. It passes no credential to an agent. A move sends a workspace's content through the controller's memory, never to its disk.
+  upgrades: >-
+    The protocol has one integer version, which changes with any message. Hosts and controller are upgraded in any order. Until both sides of a session have the same version the host's workspaces run and are backed up, and managers cannot operate on them.
+  verification: >-
+    The acceptance tests run a controller and two agents, each agent with a Docker daemon of its own, against real Wyrwood and Xolotl services. An install of the previous release with running workspaces becomes an agent, and each of its containers keeps its ID. A second install with a workspace of the same name is taken over only after the clash is gone. A template registered once makes a workspace on both hosts. The connection is cut during a build and during an interview, the controller is restarted during a build, and each job ends with its whole console. An agent killed during a build gives `agent-restarted`. With the controller stopped, a scheduled commit and a commit through the workspace socket reach the backup branch. A repeated `start-job` runs once. An unknown key, another controller's host key and another protocol version are each refused. The configuration of the previous release starts a process with both roles.

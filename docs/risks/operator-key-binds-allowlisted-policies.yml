@@ -5,30 +5,7 @@ relationships:
 slug: operator-key-binds-allowlisted-policies
 title: Menagerie's operator key can bind allowlisted policies to any container
 description: >-
-  Whoever controls Menagerie can sign with its operator key, and through it
-  can bind an allowlisted policy, with any per-binding value, to any container
-  name on the agent the grant names. This includes reading another of this
-  host's workspaces' Xolotl keys by binding the shared policy with that
-  workspace's value. The scoped Xolotl key can issue and revoke keys in its key
-  policy, so it can also stop gateway access for any of this host's workspaces.
-  Any manager can give any workspace any allowlisted policy in the interface.
-  Mitigation: the grant allows only the agent of Menagerie's own host, an
-  allowlist of policies, and bind, unbind and read, with no policy write; the
-  Xolotl key policy is used only on this host, fixed in the shared policy's path
-  and the only one the scoped key lists; so the two keys reach nothing beyond
-  what root on this host already reaches through its consumer directories. This
-  holds only while a host's preparation keeps that key policy to itself. A
-  binding that holds a policy outside the allowlist
-  is outside the grant; the private key stays in OpenBao; an operator revokes
-  the grant in the Wyrwood web interface; each action is audited under the key's
-  label. A binding's values are its workspace's name, which no manager, template
-  or definition sets, and a workspace's Xolotl key is named after it, so no
-  selection in the interface points one workspace at another's key. A
-  workspace taken over from an earlier release keeps the values its binding
-  had, and the start log names each that is not the workspace's name; a
-  definition that a devcontainer edits decides only its container name and
-  access group. The grant has no default expiry, so that provisioning does not stop in
-  silence, and a stolen signature path works until someone revokes it.
+  Whoever controls Menagerie can sign with its operator key, and through it can bind an allowlisted policy, with any per-binding value, to any container name on the agent the grant names. This includes reading any workspace's Xolotl key, on every host, by binding the shared policy with that workspace's value. The scoped Xolotl key can issue and revoke keys in its key policy, so it can also stop gateway access for any workspace on any host. Any manager can give any workspace any allowlisted policy in the interface. Mitigation: the grant allows only the agent of Menagerie's own host, an allowlist of policies, and bind, unbind and read, with no policy write; the Xolotl key policy is used only by Menagerie's workspaces, fixed in the shared policy's path and the only one the scoped key lists; so beyond what root on this host already reaches, the two keys reach only the Xolotl keys of workspaces on other hosts, because a workspace keeps its key when it moves. A binding that holds a policy outside the allowlist is outside the grant; the private key stays in OpenBao; an operator revokes the grant in the Wyrwood web interface; each action is audited under the key's label. A binding's values are its workspace's name, which no manager, template or definition sets, and a workspace's Xolotl key is named after it, so no selection in the interface points one workspace at another's key. A workspace taken over from an earlier release keeps the values its binding had, and the start log names each that is not the workspace's name; a definition that a devcontainer edits decides only its container name and access group. The grant has no default expiry, so that provisioning does not stop in silence, and a stolen signature path works until someone revokes it.
 categories:
   - security
 likelihood: 2
