@@ -150,7 +150,7 @@ MUTANTS = [
     ("decided-policies-are-not-tried-again", QUEUE, "q.wanted, q.tried, q.waiting = false, false, nil", "q.tried, q.waiting = false, nil", "TestPoliciesAreOwnedUntilTheAgentDecides"),
     ("a-slot-that-was-free-too-soon-counts", QUEUE, "\tq.tried = true\n\tif !q.trying {\n", "\tif !q.trying {\n\t\tq.tried = true\n", "TestPoliciesAreOwnedUntilTheAgentDecides"),
     # Alerts.
-    ("an-attempted-alert-is-not-sent-again", LEDGER, "err != nil || sent {", "err != nil || sent && false {", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("an-attempted-alert-is-not-sent-again", LEDGER, "} else if sent {", "} else if sent && false {", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("a-look-that-failed-says-nothing", LEDGER, "\t\tsent, err = c.opts.Data.AlertSent(ctx, a.host, job, a.event)\n\t\treturn err\n", "\t\tsent, err = c.opts.Data.AlertSent(ctx, a.host, job, a.event)\n\t\treturn nil\n", "TestABusyDatabaseSendsNoAlertTwice"),
     ("nothing-is-recorded-before-the-attempt", LEDGER, "\tswitch a.event {\n", "\tattempted(c.ctx)\n\tswitch a.event {\n", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("a-dropped-alert-is-sent-after-the-restart", LEDGER, "\tswitch a.event {\n", "\tattempted(c.ctx)\n\tswitch a.event {\n", "TestAnAlertNobodyHeardIsSentAfterTheRestart"),
@@ -159,6 +159,7 @@ MUTANTS = [
     ("a-stop-bounds-a-record", ALERTS + "/alerts.go", "a.attempted(w.stop)", "a.attempted(context.Background())", "TestCloseBoundsTheRecordOfAnAttempt"),
     ("an-alert-due-at-a-stop-is-sent", LEDGER, "retry.Until(l.looking,", "retry.Until(c.ctx,", "TestAnAlertThatFellDueAsTheControllerStopped"),
     ("a-stop-waits-a-second-for-a-look", LEDGER, "const lookTime = time.Second", "const lookTime = 10 * time.Second", "TestAnAlertThatFellDueAsTheControllerStopped"),
+    ("a-dropped-alert-is-logged", LEDGER, "\t}); err != nil {\n\t\tl.drops(a)\n", "\t}); err != nil {\n", "TestAnAlertThatFellDueAsTheControllerStopped"),
     ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "c.opts.Data.KeepAlerts(ctx, s.Host(), nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("alerts-are-forgotten-with-the-agents-process", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("only-a-failure-is-alerted", COPY, "if data.State == jobs.Failed {", "if true {", "TestAnAlertIsSentOnceForAJob"),

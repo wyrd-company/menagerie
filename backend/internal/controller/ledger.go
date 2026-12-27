@@ -57,6 +57,18 @@ func (l *ledger) add(alerts []due) {
 	if !l.sending {
 		l.sending = l.c.spawn(l.send)
 	}
+	if !l.sending {
+		for _, a := range l.waiting {
+			l.drops(a)
+		}
+		l.waiting = nil
+	}
+}
+
+// drops logs an alert that is not sent because the controller stopped. When its job's
+// agent still knows the job, the next controller gets its events again, and sends it.
+func (l *ledger) drops(a due) {
+	l.c.opts.Logf("menagerie: %s alert for job %s dropped: the controller stopped before it was known whether it was sent", a.event, a.snap.JobID)
 }
 
 func (l *ledger) send() {
@@ -80,9 +92,10 @@ func (l *ledger) sendOne(a due) {
 	if err := retry.Until(l.looking, c.logged("looking for an earlier "+a.event+" alert of job "+job), func(ctx context.Context) (err error) {
 		sent, err = c.opts.Data.AlertSent(ctx, a.host, job, a.event)
 		return err
-	}); err != nil || sent {
-		// When the controller stops before it knows, the next one gets the job's
-		// events again, and sends it.
+	}); err != nil {
+		l.drops(a)
+		return
+	} else if sent {
 		return
 	}
 	attempted := func(ctx context.Context) {

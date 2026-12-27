@@ -3,6 +3,8 @@ package controller_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -400,6 +402,10 @@ func TestAnAlertThatFellDueAsTheControllerStopped(t *testing.T) {
 				}
 				<-freed
 				r.hears(c.want...)
+				dropped := slices.ContainsFunc(r.logged, func(line string) bool { return strings.Contains(line, "alert for job "+id+" dropped") })
+				if dropped != (len(c.want) == 0) {
+					r.Errorf("the log says that the alert is dropped: %v", dropped)
+				}
 			})
 		})
 	}

@@ -51,6 +51,8 @@ type rig struct {
 	// scripts has a workspace's running job do what the test says.
 	scripts map[string]chan func(*jobs.Run) (ended bool, err error)
 	refusal error
+	// logged are the controller's lines.
+	logged []string
 	// failing is called as the alert of a failed job is raised, which is while
 	// its end is shown.
 	failing func()
@@ -136,9 +138,16 @@ func (r *rig) startController() {
 	ctx, cancel := context.WithCancel(context.Background())
 	r.hosts, r.stopping, r.controllerOff = controller.New(ctx, controller.Options{
 		Version: "1.0.0", HostOf: hostOf, Data: r.data,
-		Alerts: hearing{r}, LongRunning: r.watch, Logf: r.Logf,
+		Alerts: hearing{r}, LongRunning: r.watch, Logf: r.logs,
 	}), cancel, false
 	r.network.Reach(r.hosts)
+}
+
+func (r *rig) logs(format string, args ...any) {
+	r.Logf(format, args...)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.logged = append(r.logged, fmt.Sprintf(format, args...))
 }
 
 func (r *rig) stopController() {
