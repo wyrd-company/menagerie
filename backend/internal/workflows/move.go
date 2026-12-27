@@ -124,7 +124,7 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 	// it times the job out and nothing is switched. From then on the record decides the
 	// outcome, so no limit counts, however long the connection is away. The job keeps
 	// the workspace's slot until it knows the answer.
-	err = run.Final(func() error { return m.w.opts.Record(ctx, run.JobID(), m.name, to.URL) })
+	err = run.Final(func() error { return m.w.opts.Record(ctx, run.JobID(), m.name, to) })
 	var refused *agentprotocol.Error
 	switch {
 	case errors.Is(err, jobs.ErrTimedOut):

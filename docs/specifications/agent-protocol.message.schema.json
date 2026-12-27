@@ -1737,12 +1737,17 @@
             "workspace": {
               "$ref": "#/$defs/workspaceName"
             },
+            "repositoryId": {
+              "type": "string",
+              "description": "The registration that the job verified. It is recorded only while it is registered at `url`."
+            },
             "url": {
               "type": "string"
             }
           },
           "required": [
             "jobId",
+            "repositoryId",
             "url",
             "workspace"
           ]
@@ -3269,6 +3274,7 @@
       "params": {
         "jobId": "0000000000000000000000000000000a",
         "workspace": "sample",
+        "repositoryId": "backups",
         "url": "https://github.com/example-org/other-backups.git"
       }
     },

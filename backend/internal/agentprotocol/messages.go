@@ -637,7 +637,9 @@ type Volume struct {
 type RecordBackupRepository struct {
 	JobID     string `json:"jobId"`
 	Workspace string `json:"workspace"`
-	URL       string `json:"url"`
+	// RepositoryID is the registration that the job verified, at URL.
+	RepositoryID string `json:"repositoryId"`
+	URL          string `json:"url"`
 }
 
 // RecordBackupRepositoryResult says that it is recorded.

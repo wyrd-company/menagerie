@@ -313,7 +313,9 @@
 // neither waits for the other. When the session ends at any point between, the agent asks
 // again in the next one: the record is there, so nothing is recorded twice, and the
 // document is sent again before the answer. A job whose record is there has succeeded,
-// however it ends.
+// however it ends. What is recorded is the registration that the job verified: when that was
+// removed, or its URL is another's by now, the record is refused, and so is each
+// repetition.
 //
 // # The database
 //

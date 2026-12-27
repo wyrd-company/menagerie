@@ -61,7 +61,8 @@
 // moved a workspace's backups asks the controller to record that, in each session until
 // it answers, and keeps the slot so long. That it asks is stored first. A process that
 // starts without the answer does not commit or back up the workspace, and takes no
-// command for it, until the assignments of its first session say where its backups go.
+// command for it, until the assignments of its first session say where its backups go. The
+// request names the repository that the job verified, by its registration.
 package agent
 
 import (

@@ -35,7 +35,7 @@ const (
 	removed      = `{"type":"goodbye","reason":"host-removed"}`
 	replaced     = `{"type":"goodbye","reason":"replaced"}`
 	differs      = `{"type":"goodbye","reason":"protocol-differs"}`
-	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`
+	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","repositoryId":"backups","url":"u"}}`
 	cancelText   = `{"type":"request","id":"` + jobA + `","method":"cancel-job","params":{"jobId":"` + jobA + `"}}`
 )
 

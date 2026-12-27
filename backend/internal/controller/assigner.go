@@ -150,8 +150,8 @@ func setRepository(tx *store.Tx, host string, p agentprotocol.RecordBackupReposi
 		return &agentprotocol.Error{Kind: "workspace-not-found", Message: fmt.Sprintf("host %s has no workspace %s", host, p.Workspace)}, nil
 	}
 	repository, err := tx.BackupRepositoryAt(p.URL)
-	if errors.Is(err, store.ErrNoBackupRepository) {
-		return &agentprotocol.Error{Kind: "unknown-backup-repository", Message: "no backup repository is registered at the URL any more"}, nil
+	if errors.Is(err, store.ErrNoBackupRepository) || err == nil && repository.ID != p.RepositoryID {
+		return &agentprotocol.Error{Kind: "unknown-backup-repository", Message: fmt.Sprintf("backup repository %s is not registered at the URL any more", p.RepositoryID)}, nil
 	}
 	if err != nil {
 		return nil, err

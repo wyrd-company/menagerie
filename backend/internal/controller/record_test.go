@@ -11,6 +11,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -49,7 +50,9 @@ func (m *moving) asks() {
 	m.Helper()
 	records, ctx := m.records, m.context
 	m.script("alpha") <- func(run *jobs.Run) (bool, error) {
-		err := run.Final(func() error { return records.BackupRepository(ctx, run.JobID(), "alpha", m.new.URL) })
+		err := run.Final(func() error {
+			return records.BackupRepository(ctx, run.JobID(), "alpha", controller.BackupRepository(m.new))
+		})
 		m.did <- err
 		return true, err
 	}
@@ -208,6 +211,43 @@ func TestARefusedRecordStaysRefused(t *testing.T) {
 	}
 }
 
+// TestAMoveToARegistrationThatWasReplacedIsRefused has the repository of a move removed after
+// the job verified it, and registered again at the same URL, with a credential of its own by
+// then: the job verified the first, so its record is refused, a repetition too, and the
+// workspace backs up on both sides as before.
+func TestAMoveToARegistrationThatWasReplacedIsRefused(t *testing.T) {
+	for name, lost := range map[string]bool{"heard": false, "lost": true} {
+		t.Run(name, func(t *testing.T) {
+			moves(t, func(m *moving) {
+				if err := m.data.RemoveBackupRepository(m.Context(), m.new.ID); err != nil {
+					m.Fatal(err)
+				}
+				if again := m.repositories("new")[0]; again.ID == m.new.ID || again.URL != m.new.URL {
+					m.Fatalf("the repository is registered again as %+v", again)
+				}
+				if lost {
+					m.lose(agentprotocol.Controller, "record-backup-repository")
+				}
+				m.asks()
+				if lost {
+					m.connect()
+				}
+				var refused *agentprotocol.Error
+				if err := <-m.did; !errors.As(err, &refused) || refused.Kind != "unknown-backup-repository" {
+					m.Errorf("the record came to %v", err)
+				}
+				if got, n := m.recorded(); got != m.old.ID || n != 1 {
+					m.Errorf("recorded is %s, for %d jobs", got, n)
+				}
+				if got := m.backsUpTo(); got != m.old.ID {
+					m.Errorf("the host backs up to %s", got)
+				}
+				m.whole(m.job)
+			})
+		})
+	}
+}
+
 // TestAMoveWhoseAgentRestartsIsAsRecorded has the agent's process end while its job waits for
 // the answer, with each line lost before. The next process backs up nothing of the
 // workspace until the controller has told it the repository. A job whose record the
@@ -280,7 +320,7 @@ func TestAJobThatIsRecordedHasSucceeded(t *testing.T) {
 		to := r.repositories("new")[0]
 		job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "move-backup", LastEventID: 2, Ended: true}
 		p.tells(job.JobID, mine, "move-backup", 1, "state", running)
-		if _, err := p.records(agentprotocol.RecordBackupRepository{JobID: job.JobID, Workspace: mine, URL: to.URL}); err != nil {
+		if _, err := p.records(agentprotocol.RecordBackupRepository{JobID: job.JobID, Workspace: mine, RepositoryID: to.ID, URL: to.URL}); err != nil {
 			r.Fatal(err)
 		}
 		shows := func(when string) {

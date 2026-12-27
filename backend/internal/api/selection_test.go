@@ -53,6 +53,7 @@ func TestASelectionIsEditedOnceItIsImported(t *testing.T) {
 	}
 	f.binding = holds("one")
 	f.connectLocal(t)
+	f.look(t) // The import follows the inventory of the session.
 	response = policyCall(f.server, "PUT", "/api/workspaces/alpha/policies", body)
 	assertRefusal(t, response.Code, response.Body.Bytes(), 409, "selection-changed", "", "The workspace's policies changed. Reload them and try again.")
 	current, err = f.data.Selection(t.Context(), "alpha")

@@ -19,11 +19,14 @@ func moves(r *rig) agent.Operations {
 	return agent.Operations{"rebuild": func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
 		return func(ctx context.Context, run *jobs.Run) error {
 			return run.Final(func() error {
-				return r.records.BackupRepository(ctx, run.JobID(), "alpha", "https://git.example.test/new.git")
+				return r.records.BackupRepository(ctx, run.JobID(), "alpha", newBackups)
 			})
 		}, nil
 	}}
 }
+
+// newBackups is the repository that the jobs move the backups of alpha to.
+var newBackups = agentprotocol.BackupRepository{ID: "new", Name: "new", URL: "https://git.example.test/new.git"}
 
 // recorder is the controller's part: it records once, sends the assignments, waits until
 // they are stored, and answers. lose ends the session at a point of that.
@@ -37,13 +40,14 @@ type recorder struct {
 
 func (c *recorder) answer(ctx context.Context, s *agentsession.Session, p agentprotocol.Params) (agentprotocol.Result, error) {
 	request := p.(agentprotocol.RecordBackupRepository)
-	if request.JobID != jobA || request.Workspace != "alpha" || request.URL != "https://git.example.test/new.git" {
+	if request.JobID != jobA || request.Workspace != "alpha" || request.RepositoryID != newBackups.ID || request.URL != newBackups.URL {
 		c.r.Errorf("the agent asks %+v", request)
 	}
 	c.asked++
 	lose := func(point string) {
 		if c.lose == point {
 			c.lose = ""
+			time.Sleep(time.Millisecond) // The command of the job is answered first.
 			c.r.controller.End("host-a", agentprotocol.Replaced)
 			<-ctx.Done()
 		}
@@ -112,7 +116,7 @@ func TestAMoveWaitsForTheConnection(t *testing.T) {
 		r.controller.End("host-a", agentprotocol.Replaced)
 		_ = s
 		job, err := r.jobs.StartAs(jobA, "alpha", "move-backup", func(ctx context.Context, run *jobs.Run) error {
-			return r.records.BackupRepository(ctx, run.JobID(), "alpha", "https://git.example.test/new.git")
+			return r.records.BackupRepository(ctx, run.JobID(), "alpha", newBackups)
 		})
 		if err != nil {
 			r.Fatal(err)
@@ -138,7 +142,7 @@ func TestARefusedMoveLeavesTheRepository(t *testing.T) {
 		c := &recorder{r: r, refuse: &agentprotocol.Error{Kind: "unknown-backup-repository", Message: "it was removed"}}
 		r.answer = c.answer
 		r.session()
-		err := r.records.BackupRepository(r.Context(), jobA, "alpha", "https://git.example.test/new.git")
+		err := r.records.BackupRepository(r.Context(), jobA, "alpha", newBackups)
 		if kind(err) != "unknown-backup-repository" || c.asked != 1 {
 			r.Fatalf("answered %v after %d requests", err, c.asked)
 		}
@@ -161,7 +165,7 @@ func TestAControllerThatFailsAtARecordIsAskedAgain(t *testing.T) {
 			return c.answer(ctx, s, p)
 		}
 		r.session()
-		if err := r.records.BackupRepository(r.Context(), jobA, "alpha", "https://git.example.test/new.git"); err != nil || c.recorded != 1 {
+		if err := r.records.BackupRepository(r.Context(), jobA, "alpha", newBackups); err != nil || c.recorded != 1 {
 			r.Errorf("answered %v, recorded %d times", err, c.recorded)
 		}
 	}, func(r *rig) { r.assigned(at("alpha", "old")) })
@@ -196,7 +200,7 @@ func TestAProcessThatStopsWhileItWaitsLeavesTheRepositoryUnknown(t *testing.T) {
 		records := agent.NewRecords()
 		agent.New(ctx, agent.Options{Data: r.data, Records: records, Jobs: jobs.NewManager(ctx, jobs.Options{}), HostRequests: agent.HostRequests{Root: r.root}})
 		stopped := make(chan error, 1)
-		go func() { stopped <- records.BackupRepository(ctx, jobB, "alpha", "https://git.example.test/new.git") }()
+		go func() { stopped <- records.BackupRepository(ctx, jobB, "alpha", newBackups) }()
 		synctest.Wait()
 		stop()
 		if err := <-stopped; !errors.Is(err, context.Canceled) {
