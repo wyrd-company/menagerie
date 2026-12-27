@@ -3,11 +3,16 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -160,5 +165,139 @@ func TestCredentialsRepairAnInvalidSSHKeyLabel(t *testing.T) {
 	got := decode[agentprotocol.CredentialsResult](t, body)
 	if resp.StatusCode != 200 || len(got.GitHubApps) != 1 || len(got.SSHKeys) != 1 || got.SSHKeys[0].Name != "work\uFFFDspace" || got.SSHKeys[0].PublicKey != sampleTemplateKey {
 		t.Fatalf("credential choices with an invalid SSH label: %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestSSHCredentialFailureMessagesAndRoundLogs(t *testing.T) {
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(sampleTemplateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingKey := "no connected host offers SSH key " + ssh.FingerprintSHA256(key)
+	const unanswered = "host local did not say in time which credentials it offers; try again"
+	const socketMissing = "host local listed no SSH keys: the SSH agent could not be reached; try again"
+	const listFailed = "host local listed no SSH keys: the SSH agent did not list its keys; try again"
+	missingAgent := &gitcreds.Source{Socket: filepath.Join(t.TempDir(), "absent.sock")}
+	listError := errors.New("the SSH agent did not list its keys")
+	for _, tc := range []struct {
+		name         string
+		source       gitcreds.ChoiceSource
+		disconnect   bool
+		laterHost    bool
+		wait         time.Duration
+		refusal, log string
+	}{
+		{name: "no session", refusal: missingKey},
+		{name: "session lost", disconnect: true, refusal: unanswered, log: unanswered},
+		{name: "no reply before deadline", source: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+			time.Sleep(2 * gitcreds.DefaultListWait)
+			return nil, nil
+		}}, wait: gitcreds.DefaultListWait + time.Second, refusal: unanswered, log: unanswered},
+		{name: "SSH agent missing", source: missingAgent, refusal: socketMissing, log: socketMissing},
+		{name: "SSH agent hangs", source: credentialLookup{readKeys: func(ctx context.Context) ([]gitcreds.Key, error) {
+			<-ctx.Done()
+			return nil, listError
+		}}, wait: gitcreds.DefaultListWait, refusal: listFailed, log: listFailed},
+		{name: "SSH agent refuses", source: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+			return nil, listError
+		}}, refusal: listFailed, log: listFailed},
+		{name: "reply lacks the selected key", source: offeredCredentials{keys: []gitcreds.Key{{PublicKey: "ssh-ed25519 OTHER-KEY"}}}, refusal: missingKey},
+		{name: "a later host offers the key", source: missingAgent, laterHost: true, log: socketMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []string{"single", "scheduled"} {
+				t.Run(mode, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+						source := tc.source
+						dial := c.Pipe("local")
+						if tc.disconnect {
+							var wire atomic.Pointer[io.ReadWriteCloser]
+							dial = func(ctx context.Context) (io.ReadWriteCloser, error) {
+								conn, err := c.Pipe("local")(ctx)
+								if err == nil {
+									wire.Store(&conn)
+								}
+								return conn, err
+							}
+							source = credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+								_ = (*wire.Load()).Close()
+								return nil, nil
+							}}
+						}
+						if source != nil {
+							connectHost(t, c, "local", agent.HostRequests{Credentials: source}, nil, dial, nil)
+						}
+						if tc.laterHost {
+							connectHost(t, c, "z-host", agent.HostRequests{
+								Credentials: offeredCredentials{keys: []gitcreds.Key{{PublicKey: sampleTemplateKey}}},
+								Templates:   registry.AgentChecks{Templates: agentTemplates("1.1.0")},
+							}, nil, nil, nil)
+						}
+						data, err := store.Open(filepath.Join(t.TempDir(), "db.sqlite"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						t.Cleanup(func() { _ = data.Close() })
+						checkedAt := time.Now().Add(-time.Hour)
+						for _, name := range []string{"One", "Two"} {
+							if _, err := data.RegisterTemplate(t.Context(), store.Template{
+								Name: name, Address: kitAddress, Source: name, Credential: store.Credential{Key: sampleTemplateKey},
+								CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CheckedAt: checkedAt,
+							}, nil); err != nil {
+								t.Fatal(err)
+							}
+						}
+						r := &registry.Registry{Data: data, Hosts: c}
+						if mode == "single" {
+							s := New(Options{Hosts: c, Registry: r})
+							start := time.Now()
+							reply := policyCall(s, http.MethodPost, "/api/templates/one/version-checks", "")
+							if tc.wait > 0 && time.Since(start) != tc.wait {
+								t.Fatalf("the version check waited %s, want %s", time.Since(start), tc.wait)
+							}
+							if tc.laterHost {
+								if reply.Code != 200 || decode[Template](t, reply.Body.Bytes()).LastCheck == nil {
+									t.Fatalf("the later host did not run the check: %d %s", reply.Code, reply.Body)
+								}
+							} else {
+								assertRefusal(t, reply.Code, reply.Body.Bytes(), 503, "host-unavailable", "", tc.refusal)
+							}
+						} else {
+							logs := &pairingLogs{}
+							ctx, cancel := context.WithCancel(t.Context())
+							done := make(chan struct{})
+							go func() { defer close(done); r.Schedule(ctx, nil, logs.printf) }()
+							defer func() { cancel(); <-done }()
+							time.Sleep(gitcreds.DefaultListWait + 2*time.Second)
+							synctest.Wait()
+							wantLog := ""
+							if tc.log != "" {
+								wantLog = "menagerie: " + tc.log
+							}
+							logs.mu.Lock()
+							gotLog := logs.body.String()
+							logs.mu.Unlock()
+							if gotLog != wantLog {
+								t.Fatalf("the round logged %q, want %q", gotLog, wantLog)
+							}
+						}
+						for _, id := range []string{"one", "two"} {
+							tpl, err := data.Template(t.Context(), id)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if tc.laterHost && (mode == "scheduled" || id == "one") {
+								if tpl.Newest() != "1.1.0" || !tpl.CheckedAt.After(checkedAt) {
+									t.Fatalf("the later host did not update %s: %+v", id, tpl)
+								}
+							} else if !tpl.CheckedAt.Equal(checkedAt) || tpl.CheckFailure != "" {
+								t.Fatalf("an unchecked template %s changed its version check: %+v", id, tpl)
+							}
+						}
+					})
+				})
+			}
+		})
 	}
 }

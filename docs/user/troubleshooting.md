@@ -76,6 +76,7 @@ Without `job-limits`, a hung job keeps its workspace busy until Menagerie restar
 | `no connected host offers GitHub App NAME` | Check that the App is configured under `github-apps` in `config.yml`, or choose another App. |
 | `no connected host offers SSH key SHA256:…` | Check that Menagerie's Wyrwood policy offers that key, or choose another Git key. The provisioning operator key is reserved for Wyrwood. |
 | `host NAME did not say in time which credentials it offers; try again` | Retry the check. If the host still does not answer, check that Menagerie and Wyrwood's SSH agent are reachable. |
+| `host NAME listed no SSH keys: REASON; try again` | Check that Wyrwood's SSH agent is reachable and can list its keys, then retry. |
 
 Runtime backup or move failures for broken credentials:
 

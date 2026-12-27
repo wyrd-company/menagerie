@@ -138,11 +138,11 @@ type credentialOffer struct {
 	session *agentsession.Session
 	ready   chan struct{}
 	keys    []agentprotocol.SSHKeyChoice
-	err     error
+	refusal *agentprotocol.Error
 }
 
 // CredentialRound starts one concurrent discovery for a scheduled batch of
-// SSH checks and logs each unanswered host once.
+// SSH checks and logs each host that could not list keys once.
 func (c *Controller) CredentialRound(ctx context.Context, logf func(string, ...any)) context.Context {
 	return context.WithValue(ctx, credentialRoundKey{}, c.credentialOffers(ctx, logf))
 }
@@ -160,13 +160,19 @@ func (c *Controller) credentialOffers(ctx context.Context, logf func(string, ...
 		go func() {
 			defer close(offer.ready)
 			if s == nil {
-				offer.err = ErrOffline
+				offer.refusal = credentialsUnanswered(host)
 			} else {
 				out, err := c.readCredentials(ctx, s)
-				offer.keys, offer.err = out.SSHKeys, err
+				offer.keys = out.SSHKeys
+				switch {
+				case err != nil:
+					offer.refusal = credentialsUnanswered(host)
+				case out.SSHAgent != nil:
+					offer.refusal = &agentprotocol.Error{Kind: "host-unavailable", Message: fmt.Sprintf("host %s listed no SSH keys: %s; try again", host, *out.SSHAgent)}
+				}
 			}
-			if offer.err != nil && ctx.Err() == nil && logf != nil {
-				logf("menagerie: %s", credentialsUnanswered(host).Message)
+			if offer.refusal != nil && ctx.Err() == nil && logf != nil {
+				logf("menagerie: %s", offer.refusal.Message)
 			}
 		}()
 	}
@@ -180,7 +186,7 @@ func (c *Controller) sshHost(ctx context.Context, credential store.Credential) (
 		defer cancel()
 		offers = c.credentialOffers(ctx, nil)
 	}
-	var unanswered error
+	var unanswered *agentprotocol.Error
 	for _, offer := range offers {
 		select {
 		case <-ctx.Done():
@@ -188,9 +194,12 @@ func (c *Controller) sshHost(ctx context.Context, credential store.Credential) (
 		case <-offer.ready:
 		}
 		session, _ := c.sessions.Session(offer.host)
-		if offer.err != nil || session != offer.session {
+		if offer.refusal != nil || session != offer.session {
 			if unanswered == nil {
-				unanswered = credentialsUnanswered(offer.host)
+				unanswered = offer.refusal
+				if unanswered == nil {
+					unanswered = credentialsUnanswered(offer.host)
+				}
 			}
 			continue
 		}
