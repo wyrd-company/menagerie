@@ -30,7 +30,7 @@ mutations = [
     ("plain-job-applied", "backend/internal/provisioning/steps.go", "return s.opts.Data.AppliedWithoutName(ctx, workspace, s.assignment.SelectionRevision)", "return nil", "provisioning", "TestPlainJobsRecordNamelessSelectionImmediately"),
     ("look-preserves-failure", "backend/internal/agent/looks.go", " || h.Failure != nil", "", "agent", "TestASelectionThatNoBindingHasToHoldIsApplied"),
     ("look-applies-only-an-imported-selection", "backend/internal/agent/looks.go", " || !h.Imported || h.AppliedRevision", " || h.AppliedRevision", "agent", "TestASelectionThatNoBindingHasToHoldIsApplied"),
-    ("nameless-observation-only", "backend/internal/agentstore/workspaces.go", "if err != nil || held.Current() != \"\" {", "if err != nil {", "provisioning", "TestSelectionSavedDuringProvisioningCreateRemainsUnapplied"),
+    ("nameless-observation-only", "backend/internal/agentstore/workspaces.go", "if err != nil || held.Current() != \"\" {", "if err != nil || false && held.Current() != \"\" {", "agentstore", "TestTheLastApplyDecidesWhatIsApplied"),
     ("invalidate-with-current-name", "backend/internal/agentstore/workspaces.go", "SET applied_revision = NULL WHERE name = ?\n", "SET applied_revision = applied_revision WHERE name = ?\n", "provisioning", "TestInterruptedCurrentNameChangeIsUnappliedBeforeNetwork"),
     ("no-folder-settings-apply", "backend/internal/api/selection.go", "refused.Kind == KindWorkspaceNotFound", "refused.Kind == \"\"", "api", "TestSettingsApplySkipsWorkspacesWithNoFolder"),
 ]

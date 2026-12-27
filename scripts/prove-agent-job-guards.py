@@ -215,7 +215,7 @@ MUTANTS = [
     ("judged-at-each-event", COPY, "\t\t\traised = j.warn(j.ran)\n", "", "TestAJobThatRunsForLongIsAlertedOnce"),
     # The API.
     ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreate(req.asked, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
-    ("a-name-is-taken-once", REQUESTS, "\tcase there && report.HasFolder() && (on == \"\" || on == req.asked.Host):\n", "\tcase false:\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
+    ("a-folder-has-its-name-before-it-is-found", REQUESTS, "\tcase there && report.HasFolder() && (on == \"\" || on == req.asked.Host):\n", "\tcase false && there && report.HasFolder():\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     # What is chosen for a workspace is checked against its host's grant.
     ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(ctx, name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
     ("a-create-asks-for-its-own-workspace", SELECTION, "s.workspacePolicyNames(ctx, req.Workspace)", "s.workspacePolicyNames(ctx, \"alpha\")", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),

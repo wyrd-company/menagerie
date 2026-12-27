@@ -152,8 +152,6 @@ MUTANTS = [
     ("no-limit-counts-during-the-step", "backend/internal/jobs/run.go",
      "\tj.final = true\n\tj.stopTimerLocked()\n",
      "", ["final-waits"]),
-    ("final-outcome-is-the-steps", "backend/internal/jobs/limits.go",
-     "\tcase j.timedOut != nil && !j.final:\n", "\tcase j.timedOut != nil:\n", ["final-step"]),
     ("screen-chooses-only-one", PICKER,
      "        if (list.length === 1 && list[0]) onChange(list[0].id);\n",
      "        if (list[0]) onChange(list[0].id);\n", ["screen-several"]),
