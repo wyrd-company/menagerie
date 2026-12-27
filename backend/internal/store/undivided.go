@@ -22,10 +22,30 @@ import (
 // it, and Divide ends it. Nothing else opens one.
 type Undivided struct{ *Store }
 
-// NeedsDivision says that the database at path is not divided yet, or that there is none.
-func NeedsDivision(path string) (bool, error) {
-	version, err := versionOf(path)
-	return err == nil && version <= undividedVersion, err
+// Stage is how far a database is.
+type Stage int
+
+const (
+	// Missing is a database that is not there, or in which nothing is: a start that made it
+	// stopped before it had a schema.
+	Missing Stage = iota
+	// NotDivided is one of an earlier release, or of a start that has not divided it yet.
+	NotDivided
+	// IsDivided is the controller's.
+	IsDivided
+)
+
+// StageOf is how far the database at path is.
+func StageOf(path string) (Stage, error) {
+	switch version, err := versionOf(path); {
+	case err != nil:
+		return Missing, err
+	case version == 0:
+		return Missing, nil
+	case version <= undividedVersion:
+		return NotDivided, nil
+	}
+	return IsDivided, nil
 }
 
 // OpenUndivided opens a database that is not divided, and creates one when there is none.
@@ -125,6 +145,22 @@ type UndividedTx struct{ *Tx }
 // Update runs fn in one transaction; see Store.Update.
 func (u *Undivided) Update(ctx context.Context, fn func(UndividedTx) error) error {
 	return u.Store.Update(ctx, func(t *Tx) error { return fn(UndividedTx{t}) })
+}
+
+// Lacks says that one of these imports has not run.
+func (s *Store) Lacks(ctx context.Context, ids ...int) (lacks bool, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		lacks = false
+		for _, id := range ids {
+			done, err := t.holder(`SELECT done_at FROM imports WHERE id = ?`, id)
+			if err != nil {
+				return err
+			}
+			lacks = lacks || done == ""
+		}
+		return nil
+	})
+	return lacks, err
 }
 
 // Import runs fn once; see Store.Import.

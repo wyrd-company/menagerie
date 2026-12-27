@@ -197,7 +197,7 @@ func (h *host) divided(want facts) {
 		t.Fatal(err)
 	}
 	defer decided.Close()
-	held, err := OpenAgent(context.Background(), h.options(""))
+	held, err := OpenAgent(context.Background(), h.options(""), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

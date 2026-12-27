@@ -44,7 +44,8 @@ import (
 	"path/filepath"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // DefaultPath is the database in Menagerie's data volume, beside the controller's when
@@ -117,6 +118,51 @@ var SchemaVersion = len(migrations)
 
 // ErrNewer means the database was written by a newer Menagerie.
 var ErrNewer = errors.New("the agent's data is newer than this Menagerie")
+
+// Exists says that there is an agent's data at path. A database without a schema is none: a
+// start that made it stopped before it had one.
+func Exists(path string) (bool, error) {
+	version, _, err := look(path)
+	return version > 0, err
+}
+
+// ErrDamaged means that a file is no database that can be read, as one of which only a part
+// was written.
+var ErrDamaged = errors.New("it is not a whole database")
+
+// Whole says that the database at path has all that a division wrote to it, which it
+// does in one transaction, with the marks of the imports. It is ErrDamaged for a file that
+// is no database.
+func Whole(path string) (bool, error) {
+	_, whole, err := look(path)
+	var refused *sqlite.Error
+	if errors.As(err, &refused) && (refused.Code()&0xff == sqlite3.SQLITE_NOTADB || refused.Code()&0xff == sqlite3.SQLITE_CORRUPT) {
+		return false, fmt.Errorf("%w: %s: %w", ErrDamaged, path, err)
+	}
+	return whole, err
+}
+
+// look reads how far a database is, and changes nothing in it.
+func look(path string) (version int, whole bool, err error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, false, nil
+	} else if err != nil {
+		return 0, false, failed(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return 0, false, failed(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version == 0 {
+		return 0, false, failed(err)
+	}
+	var marks int
+	if err := db.QueryRow(`SELECT count(*) FROM imports`).Scan(&marks); err != nil {
+		return version, false, failed(err)
+	}
+	return version, marks > 0, nil
+}
 
 // Store is an agent's data.
 type Store struct {
@@ -262,6 +308,17 @@ func (s *Store) Import(ctx context.Context, id int, fn func(*Tx) error) (ran boo
 		return t.Imported(id)
 	})
 	return ran && err == nil, err
+}
+
+// Lacks says that an import has not run.
+func (s *Store) Lacks(ctx context.Context, id int) (lacks bool, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		var at string
+		done, err := t.row(`SELECT done_at FROM imports WHERE id = ?`, []any{id}, &at)
+		lacks = !done
+		return err
+	})
+	return lacks, err
 }
 
 // Imported records an import's mark.

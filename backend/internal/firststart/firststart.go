@@ -36,13 +36,48 @@
 // An agent.db that stands beside an undivided database is of a division before an
 // earlier release was started again. It is kept under another name.
 //
+// When one of the two databases is lost, the other keeps its part. The table says what each
+// is after a start, by what the start finds. An agent.db.new is whole once the division has
+// written all of it, and a part before. A database without a schema is missing.
+//
+//	menagerie.db  agent.db  agent.db.new  Then menagerie.db  And agent.db
+//	missing       missing   missing       is new             is new
+//	missing       missing   a part        is new             is new
+//	missing       missing   whole         is new             is agent.db.new
+//	missing       there     missing       is new             stays
+//	missing       there     a part        is new             stays
+//	missing       there     whole         is new             is agent.db.new
+//	undivided     missing   missing       is divided         is its part
+//	undivided     missing   a part        is divided         is its part
+//	undivided     missing   whole         is divided         is its part
+//	undivided     there     missing       is divided         is its part
+//	undivided     there     a part        is divided         is its part
+//	undivided     there     whole         is divided         is its part
+//	divided       missing   missing       stays              is new
+//	divided       missing   a part        stays              is new
+//	divided       missing   whole         stays              is agent.db.new
+//	divided       there     missing       stays              stays
+//	divided       there     a part        stays              stays
+//	divided       there     whole         stays              is agent.db.new
+//
+// An agent.db.new that is no database that can be read is a part too, but not beside a divided
+// menagerie.db: it can be all there is of the agent's part, so the start stops, and changes
+// nothing.
+//
+// An agent.db that was there and does not stay is kept as agent.db.replaced. A new
+// menagerie.db gets the workspaces from what the agent reports, and takes over the
+// configuration's workspace-repository, as at a first start. A new agent.db gets the names
+// and keys from the definitions and containers of the workspaces, which the controller
+// assigns to it again.
+//
+// The imports read the workspace folders, and what a folder that is missing had is lost for
+// them. So a start that has one to run first compares the workspace root with the folders
+// that the databases know, and stops, with nothing changed, when that has none of them. A
+// start with none to run goes on, and the agent concludes nothing from such a root either.
+//
 // The copy is the way back to the release that wrote the database: stop Menagerie,
 // remove menagerie.db with its -wal and -shm files, give the copy its name, and start
 // that release.
-//
-// When one of the two databases is lost, the other keeps its part. Without agent.db the
-// names and keys are taken again from the definitions and containers. Without
-// menagerie.db a start is a first start.
 package firststart
 
 import (
@@ -61,6 +96,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // The imports. Each has a mark in the data and runs at the first start whose schema has
@@ -90,8 +126,9 @@ type Runtime interface {
 // Workspaces lists the workspace folders under the root. *workspace.Root
 // satisfies it.
 type Workspaces interface {
-	Names() ([]string, error)
+	See() (workspace.Sight, error)
 	FolderPath(name string) (string, error)
+	Path() string
 }
 
 // Options compose a Run.
@@ -131,42 +168,83 @@ func (o Options) reach(step string) error {
 
 // Run opens both databases, ready for the controller and the agent.
 func Run(ctx context.Context, o Options) (*store.Store, *agentstore.Store, error) {
-	if err := o.divided(ctx); err != nil {
+	if err := o.settle(ctx); err != nil {
 		return nil, nil, err
 	}
 	decided, err := store.Open(o.Controller)
 	if err != nil {
 		return nil, nil, err
 	}
-	held, err := OpenAgent(ctx, o)
+	folders, err := decided.OwnFolders(ctx)
 	if err != nil {
 		return nil, nil, errors.Join(err, decided.Close())
+	}
+	held, err := OpenAgent(ctx, o, folders)
+	if err != nil {
+		return nil, nil, errors.Join(err, decided.Close())
+	}
+	if err := o.importAnew(ctx, decided, held); err != nil {
+		return nil, nil, errors.Join(fmt.Errorf("import the backup repository: %w", err), held.Close(), decided.Close())
 	}
 	return decided, held, nil
 }
 
 // OpenAgent opens the agent's database. A new one takes the names and keys that this
-// host's workspaces hold from their definitions and containers.
-func OpenAgent(ctx context.Context, o Options) (*agentstore.Store, error) {
+// host's workspaces hold from their definitions and containers. known are the workspaces
+// whose folders are to be there, as far as the caller knows, for a database that is new.
+func OpenAgent(ctx context.Context, o Options, known []string) (*agentstore.Store, error) {
 	held, err := agentstore.Open(o.Agent)
 	if err != nil {
 		return nil, err
 	}
-	if err := o.ready(ctx, held); err != nil {
+	if err := o.ready(ctx, held, known); err != nil {
 		return nil, errors.Join(err, held.Close())
 	}
 	return held, nil
 }
 
-func (o Options) ready(ctx context.Context, held *agentstore.Store) error {
-	folders, err := o.Workspaces.Names()
+// folders are the workspaces that are there. It refuses a workspace root that is not the
+// known one, from which an import would take that what it had is gone.
+func (o Options) folders(known workspace.Known) ([]string, error) {
+	seen, err := o.Workspaces.See()
+	if err != nil {
+		return nil, err
+	}
+	if !known.Is(seen) {
+		return nil, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(o.Workspaces.Path()))
+	}
+	return seen.Names, nil
+}
+
+func (o Options) ready(ctx context.Context, held *agentstore.Store, folders []string) error {
+	lacks, err := held.Lacks(ctx, markProvisioned)
 	if err != nil {
 		return err
 	}
-	if err := o.importProvisioned(ctx, folders, func(run func(holder) error) (bool, error) {
-		return held.Import(ctx, markProvisioned, func(tx *agentstore.Tx) error { return run(tx) })
-	}); err != nil {
-		return err
+	if lacks {
+		known, err := held.Known(ctx)
+		if err != nil {
+			return err
+		}
+		if len(known.Folders) == 0 {
+			known.Folders = folders
+		}
+		there, err := o.folders(known)
+		if err != nil {
+			return err
+		}
+		if err := o.importProvisioned(ctx, there, func(run func(holder) error) (bool, error) {
+			return held.Import(ctx, markProvisioned, func(tx *agentstore.Tx) error {
+				for _, name := range known.Folders {
+					if err := tx.HasFolder(name); err != nil {
+						return err
+					}
+				}
+				return run(tx)
+			})
+		}); err != nil {
+			return err
+		}
 	}
 	if o.WyrwoodAgent == "" {
 		return nil
@@ -178,27 +256,38 @@ func (o Options) ready(ctx context.Context, held *agentstore.Store) error {
 	return err
 }
 
-// divided has the database divided, whatever step an earlier start came to.
-func (o Options) divided(ctx context.Context) error {
-	undivided, err := store.NeedsDivision(o.Controller)
+// settle leaves the two databases as the table of the package documentation says, but for
+// making a new one, whatever step an earlier start came to.
+func (o Options) settle(ctx context.Context) error {
+	unfinished := o.Agent + ".new"
+	stage, err := store.StageOf(o.Controller)
 	if err != nil {
 		return err
 	}
-	unfinished := o.Agent + ".new"
-	if undivided {
+	there, err := agentstore.Exists(o.Agent)
+	if err != nil {
+		return err
+	}
+	whole, err := agentstore.Whole(unfinished)
+	if err != nil && (stage == store.IsDivided || !errors.Is(err, agentstore.ErrDamaged)) {
+		// Once the database is divided, that file is all there is of the agent's part.
+		return err
+	}
+	if stage == store.NotDivided || stage == store.Missing && !there && !whole {
 		if err := o.divide(ctx, unfinished); err != nil {
 			return err
 		}
 		if err := o.reach(stepDivided); err != nil {
 			return err
 		}
+		whole = true
+	} else if stage == store.Missing {
+		o.Logf("menagerie: the controller's database %s is missing, and this start makes a new one; the agent's is there and stays: this host's workspaces come back from it, and templates, backup repositories and policy settings have to be registered again", o.Controller)
 	}
-	if _, err := os.Stat(unfinished); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("the agent's data: %w", err)
+	if !whole {
+		return remove(unfinished)
 	}
-	if err := o.setAside(); err != nil {
+	if err := o.setAside(there); err != nil {
 		return err
 	}
 	if err := store.Settle(unfinished, o.Agent); err != nil {
@@ -239,10 +328,8 @@ func (o Options) divide(ctx context.Context, unfinished string) error {
 // keep writes the agent's part to a new database at path: what the host holds, and the
 // assignments of its workspaces, which the controller's part gives.
 func keep(ctx context.Context, part store.Divided, path string) error {
-	for _, of := range []string{"", "-wal", "-shm", "-journal"} {
-		if err := os.Remove(path + of); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if err := remove(path); err != nil {
+		return err
 	}
 	held, err := agentstore.Open(path)
 	if err != nil {
@@ -273,6 +360,16 @@ func keep(ctx context.Context, part store.Divided, path string) error {
 	return errors.Join(err, held.Close())
 }
 
+// remove removes a database that is not whole.
+func remove(path string) error {
+	for _, of := range []string{"", "-wal", "-shm", "-journal"} {
+		if err := os.Remove(path + of); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the agent's data: %w", err)
+		}
+	}
+	return nil
+}
+
 // kept is a workspace of an undivided database as the agent keeps it.
 func kept(h store.Holding) agentstore.Workspace {
 	w := agentstore.Workspace{Name: h.Workspace, Named: agentstore.Named{Key: h.Key, Values: h.Values}, Removing: h.Removing,
@@ -293,12 +390,11 @@ func kept(h store.Holding) agentstore.Workspace {
 	return w
 }
 
-// setAside gives an agent.db of an earlier division another name.
-func (o Options) setAside() error {
-	if _, err := os.Stat(o.Agent); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("the agent's data: %w", err)
+// setAside gives an agent.db of an earlier division another name. One in which nothing is
+// goes.
+func (o Options) setAside(there bool) error {
+	if !there {
+		return remove(o.Agent)
 	}
 	to := o.Agent + ".replaced"
 	for n := 2; ; n++ {
@@ -321,7 +417,15 @@ func (o Options) setAside() error {
 
 // imports takes over what earlier releases keep elsewhere on the host, in this order.
 func (o Options) imports(ctx context.Context, data *store.Undivided) error {
-	folders, err := o.Workspaces.Names()
+	lacks, err := data.Lacks(ctx, markWorkspaces, markProvisioned, markApplied, backuprepos.ImportID, markSelections)
+	if err != nil || !lacks {
+		return err
+	}
+	var known workspace.Known
+	if err := data.Update(ctx, func(tx store.UndividedTx) (err error) { known.Folders, err = tx.Workspaces(); return err }); err != nil {
+		return err
+	}
+	folders, err := o.folders(known)
 	if err != nil {
 		return err
 	}
@@ -428,6 +532,53 @@ func (o Options) importBackups(ctx context.Context, data *store.Undivided, folde
 				}
 			}
 			return fn(tx.Tx)
+		})
+	}, o.WorkspaceRepository, o.Logf)
+}
+
+// importAnew takes over the configuration's workspace-repository into a controller's database
+// that was made anew. Each workspace folder first gets its workspace, for whose selection
+// its agent reads the binding when it holds a name for it.
+func (o Options) importAnew(ctx context.Context, decided *store.Store, held *agentstore.Store) error {
+	var folders []string
+	var bound map[string]bool
+	return backuprepos.Import(func(id int, fn func(*store.Tx) error) (bool, error) {
+		if lacks, err := decided.Lacks(ctx, id); err != nil || !lacks {
+			return false, err
+		}
+		own, err := decided.OwnHost(ctx)
+		if err != nil {
+			return false, err
+		}
+		if o.WorkspaceRepository != "" {
+			known, err := held.Known(ctx)
+			if err != nil {
+				return false, err
+			}
+			if folders, err = o.folders(known); err != nil {
+				return false, err
+			}
+			bound = map[string]bool{}
+			for _, name := range folders {
+				has, err := held.Held(ctx, name)
+				if err != nil {
+					return false, err
+				}
+				bound[name] = len(has.Names) > 0
+			}
+		}
+		return decided.Import(ctx, id, func(tx *store.Tx) error {
+			for _, name := range folders {
+				if err := tx.AddWorkspace(name, own); err != nil {
+					return err
+				}
+				if bound[name] {
+					if err := tx.LackSelection(name); err != nil {
+						return err
+					}
+				}
+			}
+			return fn(tx)
 		})
 	}, o.WorkspaceRepository, o.Logf)
 }

@@ -60,6 +60,45 @@ func (s *Store) NameOwnHost(ctx context.Context, name string) (has string, err e
 	return has, err
 }
 
+// OwnHost is the name of the host of the agent in the controller's own process, which gets
+// one while it has none.
+func (s *Store) OwnHost(ctx context.Context) (name string, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		if name, err = t.holder(`SELECT name FROM hosts WHERE own = 1`); err != nil || name != "" {
+			return err
+		}
+		name = LocalHost
+		_, err = t.exec(`INSERT INTO hosts (name, own) VALUES (?, 1)`, name)
+		return err
+	})
+	return name, err
+}
+
+// OwnFolders are the workspaces of the host of the agent in the controller's own process,
+// but for those whose folder it last reported as gone.
+func (s *Store) OwnFolders(ctx context.Context) (names []string, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		names = nil
+		own, err := t.holder(`SELECT name FROM hosts WHERE own = 1`)
+		if err != nil {
+			return err
+		}
+		all, err := t.WorkspacesOf(own)
+		if err != nil {
+			return err
+		}
+		for _, name := range all {
+			if report, found, err := t.Report(own, name); err != nil {
+				return err
+			} else if !found || report.HasFolder() {
+				names = append(names, name)
+			}
+		}
+		return nil
+	})
+	return names, err
+}
+
 // Hosts lists the hosts in name order.
 func (t *Tx) Hosts() ([]string, error) { return t.names(`SELECT name FROM hosts ORDER BY name`) }
 
