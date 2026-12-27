@@ -19,10 +19,13 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/auth/authtest"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -85,7 +88,6 @@ const clientID = "sample-client"
 func newMenagerie(t *testing.T) *menagerie {
 	t.Helper()
 	m := &menagerie{t: t, root: t.TempDir(), runtime: &recordingRuntime{release: make(chan struct{})}}
-	t.Cleanup(func() { close(m.runtime.release); m.jobs.Wait() })
 	for _, name := range []string{"alpha", "beta"} {
 		if err := os.Mkdir(filepath.Join(m.root, name), 0o755); err != nil {
 			t.Fatal(err)
@@ -98,12 +100,13 @@ func newMenagerie(t *testing.T) *menagerie {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	m.jobs = jobs.NewManager(ctx, jobs.Options{})
+	data, held := testData(t), controllertest.AgentData(t)
+	// The end of each job is recorded, so they end before the data is closed.
+	t.Cleanup(func() { close(m.runtime.release); m.jobs.Wait() })
 	m.server = api.New(api.Options{
-		Root:       root,
-		Data:       testData(t),
-		Status:     m.runtime,
-		Jobs:       m.jobs,
-		Operations: api.ContainerOperations(root, m.runtime),
+		Data: data,
+		Hosts: controllertest.Connect(t, ctx, data, agent.Options{Data: held, HostRequests: agent.HostRequests{Root: root, Status: m.runtime}, Jobs: m.jobs,
+			Operations: agent.ContainerOperations(root, func(agentprotocol.Assignment) agent.ContainerRuntime { return m.runtime })}),
 		UI: fstest.MapFS{
 			"index.html":    {Data: []byte("<!doctype html><title>ui-index</title>")},
 			"assets/app.js": {Data: []byte("ui-asset")},

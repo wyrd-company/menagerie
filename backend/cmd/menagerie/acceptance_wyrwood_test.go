@@ -434,6 +434,10 @@ path "transit/sign/sample-operator" { capabilities = ["update"] }
   "customizations": {"menagerie": {"wyrwood": {"accessGroup": 1000}}}
 }`)
 		chownTree(t, filepath.Join(rootDir, "key-check"))
+		waitFor(t, "the agent to find the folder", func() bool {
+			list := fetch(t, b, http.MethodGet, site+"/api/workspaces", nil, nil)
+			return list.status == http.StatusOK && strings.Contains(list.body, `"name":"key-check"`)
+		})
 		checkFailure(runJob(t, b, site, "start", "key-check"), "ssh-agent.sock does not offer", operatorKeyName)
 		pageData(t, fetch(t, w.operator, http.MethodGet, w.site+"/operator-keys", nil, nil), &operatorKeys)
 		if len(operatorKeys.PendingKeys) != 0 {

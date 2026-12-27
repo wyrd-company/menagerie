@@ -12,8 +12,9 @@ import (
 
 	"github.com/wyrd-company/wyrwood/operator"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // wholeDelete is the calls of one whole delete of the provisioned sample
@@ -48,8 +49,9 @@ func sampleAt(t *testing.T, h *host, repository bool) string {
 // wantGone checks that the workspace has no data left.
 func (h *host) wantGone(t *testing.T, workspace string) {
 	t.Helper()
-	if exists, err := h.data.Exists(context.Background(), workspace); err != nil || exists {
-		t.Fatalf("the data of %s stays: %t %v", workspace, exists, err)
+	holding, err := h.data.Holding(context.Background(), workspace)
+	if err != nil || !holding.Held.Empty() || holding.Named.Key != "" || holding.Removing {
+		t.Fatalf("the data of %s stays: %+v %v", workspace, holding, err)
 	}
 }
 
@@ -208,7 +210,7 @@ func TestADeleteRefusedByAHiddenBindingKeepsItsRecord(t *testing.T) {
 	}
 	h.wantCalls(t, "stop", "save", "unbind container-hidden")
 	held := h.held("sample")
-	if !slices.ContainsFunc(held.Names, func(n store.Name) bool { return n.Name == "container-hidden" }) || len(held.Keys) != 1 {
+	if !slices.ContainsFunc(held.Names, func(n agentstore.Name) bool { return n.Name == "container-hidden" }) || len(held.Keys) != 1 {
 		t.Fatalf("held %+v", held)
 	}
 }
@@ -278,7 +280,7 @@ func TestADeleteBacksUpAFolderThatHasARepository(t *testing.T) {
 	h.provisioned()
 	s := h.steps()
 	real := sampleAt(t, h, true)
-	if err := h.data.SetRemoving(context.Background(), "sample", folderID(real)); err != nil {
+	if err := h.data.SetRemoving(context.Background(), "sample", idOf(t, real)); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.deleteAt(s, real); err != nil {
@@ -292,7 +294,7 @@ func TestAStartOfAFolderThatHasARepositoryEndsTheState(t *testing.T) {
 	s := h.steps()
 	real := sampleAt(t, h, true)
 	h.definitions[real] = devcontainer.Definition{}
-	if err := h.data.SetRemoving(context.Background(), "sample", folderID(real)); err != nil {
+	if err := h.data.SetRemoving(context.Background(), "sample", idOf(t, real)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Start(context.Background(), real, h); err != nil {
@@ -300,6 +302,45 @@ func TestAStartOfAFolderThatHasARepositoryEndsTheState(t *testing.T) {
 	}
 	if removing, err := h.data.Removing(context.Background(), "sample"); err != nil || removing != "" {
 		t.Errorf("removing %q %v", removing, err)
+	}
+}
+
+// Whether a delete took the repository cannot be told from a folder that cannot be read. The
+// state stays, and neither a start nor a delete goes on.
+func TestAFolderThatCannotBeReadKeepsWhatADeleteBegan(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	for name, c := range map[string]struct {
+		unread func(real string) string
+		calls  []string
+	}{
+		"what is in it":     {func(real string) string { return real }, []string{"stop"}},
+		"what it is itself": {filepath.Dir, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			h.provisioned()
+			s := h.steps()
+			real := sampleAt(t, h, false)
+			id := idOf(t, real)
+			if err := h.data.SetRemoving(context.Background(), "sample", id); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(c.unread(real), 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(c.unread(real), 0o755) })
+			for name, err := range map[string]error{"start": s.Start(context.Background(), real, h), "delete": h.deleteAt(s, real)} {
+				if err == nil || !strings.Contains(err.Error(), "permission denied") {
+					t.Errorf("the %s ended with %v", name, err)
+				}
+			}
+			h.wantCalls(t, c.calls...)
+			if removing, err := h.data.Removing(context.Background(), "sample"); err != nil || removing != id {
+				t.Errorf("removing %q %v", removing, err)
+			}
+		})
 	}
 }
 
@@ -344,4 +385,89 @@ func TestTheStateEndsWhileTheEmptyFolderStands(t *testing.T) {
 	if removing, err := h.data.Removing(context.Background(), "sample"); err != nil || removing != "" {
 		t.Errorf("removing %q %v", removing, err)
 	}
+}
+
+// TestADeleteTakesNoFolderForGoneWhileItsRootIsAway has the workspace root be another folder
+// than before from a step of a delete on: before anything is saved, while it is, and as the
+// folder is removed. What was not removed by then stays, and with the root back a delete
+// removes the rest.
+func TestADeleteTakesNoFolderForGoneWhileItsRootIsAway(t *testing.T) {
+	for name, calls := range map[string][]string{
+		"before it is saved":  nil,
+		"as it is saved":      {"stop", "save"},
+		"as it is removed":    slices.DeleteFunc(slices.Clone(wholeDelete), func(c string) bool { return c == "remove-folder" }),
+		"never, but it stays": wholeDelete,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			h.provisioned()
+			folder := sampleAt(t, h, true)
+			root, err := workspace.NewRoot(filepath.Dir(folder))
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, err := h.data.See(t.Context(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recorded, err := h.data.Found(t.Context(), "sample", seen.Identity); err != nil || !recorded {
+				t.Fatal(recorded, err)
+			}
+			away := func() {
+				if err := errors.Join(os.Rename(root.Path(), root.Path()+".away"), os.Mkdir(root.Path(), 0o755)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save := func(context.Context) error { return h.note("save") }
+			switch name {
+			case "before it is saved":
+				away()
+			case "as it is saved":
+				save = func(context.Context) error { defer away(); return h.note("save") }
+			case "as it is removed":
+				h.onRevoke = away
+			case "never, but it stays":
+				h.keepsFolder = true
+			}
+			err = h.steps().Delete(t.Context(), folder, h, save)
+			if err == nil {
+				t.Fatal("the delete is done")
+			}
+			if unusable := errors.As(err, new(*workspace.Unusable)); unusable != (name != "never, but it stays") {
+				t.Errorf("the delete came to %v", err)
+			}
+			var did []string
+			for _, call := range h.calls {
+				if call != "remove-folder" || name == "never, but it stays" {
+					did = append(did, call)
+				}
+			}
+			if !slices.Equal(did, calls) {
+				t.Errorf("the delete did %v, not %v", did, calls)
+			}
+			holding, err := h.data.Holding(t.Context(), "sample")
+			if err != nil || !holding.Folder.There || len(calls) < 3 && len(holding.Held.Names) == 0 {
+				t.Errorf("the host has %+v, %v", holding, err)
+			}
+			if name != "never, but it stays" {
+				if err := errors.Join(os.Remove(root.Path()), os.Rename(root.Path()+".away", root.Path())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.keepsFolder, h.onRevoke = false, nil
+			if err := h.steps().Delete(t.Context(), folder, h, func(context.Context) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			h.wantGone(t, "sample")
+		})
+	}
+}
+
+func idOf(t *testing.T, folder string) string {
+	t.Helper()
+	id, err := folderID(folder)
+	if err != nil || id == "" {
+		t.Fatalf("the folder is %q, %v", id, err)
+	}
+	return id
 }

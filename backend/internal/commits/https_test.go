@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -28,7 +29,9 @@ func TestABackupRefusedOverHTTPSNamesNeitherTheRepositoryNorTheToken(t *testing.
 	f := newFixture(t)
 	host := backuptest.NewHTTPS(t, t.TempDir(), "x-access-token", "another-token")
 	remote := &backup.Remote{URL: host.URL(sentinel + ".git"), Auth: backup.TokenAuth(refusedTokens{}, nil)}
-	f.commits = New(Options{Root: f.root, Remote: remote, Jobs: f.jobs})
+	options := f.options(f.jobs)
+	options.Remote = func(agentprotocol.Assignment) Remote { return remote }
+	f.commits = New(options)
 	folder := f.workspace(t, "alpha")
 	write(t, folder, "new.txt", "new\n")
 	job, _, err := f.commits.Start("alpha", "chore: x")
@@ -56,7 +59,9 @@ func TestABackupToAMalformedURLNamesNoValue(t *testing.T) {
 	remote := &backup.Remote{URL: "https://git.example.invalid/owner/" + sentinel + "%zz"}
 	// The token source serves no malformed URL, as the GitHub App does.
 	remote.Auth = backup.TokenAuth(servesNothing{}, agent)
-	f.commits = New(Options{Root: f.root, Remote: remote, Jobs: f.jobs})
+	options := f.options(f.jobs)
+	options.Remote = func(agentprotocol.Assignment) Remote { return remote }
+	f.commits = New(options)
 	folder := f.workspace(t, "alpha")
 	write(t, folder, "new.txt", "new\n")
 	job, _, err := f.commits.Start("alpha", "chore: x")

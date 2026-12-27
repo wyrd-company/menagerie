@@ -227,6 +227,22 @@ func TestCreatePendingLeavesOtherFoldersAlone(t *testing.T) {
 	}
 }
 
+// A marker that cannot be read does not say that the create has finished.
+func TestAMarkerThatCannotBeReadIsNotTakenForNone(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	folder := generated(t, "sample")
+	repository := filepath.Join(folder, git.GitDirName)
+	if err := os.Chmod(repository, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(repository, 0o755) })
+	if pending, err := CreatePending(folder, "sample"); !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "read the unfinished create") || pending {
+		t.Errorf("the create is pending: %t, %v", pending, err)
+	}
+}
+
 func TestCreatePendingFinishesADetachedHead(t *testing.T) {
 	folder := generated(t, "sample")
 	repo, err := git.PlainOpen(folder)

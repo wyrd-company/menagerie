@@ -10,11 +10,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
-	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
@@ -25,13 +28,6 @@ type BackupRegistry interface {
 	Register(ctx context.Context, name, url string, credential store.Credential, check bool) (store.BackupRepository, error)
 	// With check, it runs its checks alone and stores nothing.
 	SetCredential(ctx context.Context, id string, credential store.Credential, check bool) (store.BackupRepository, error)
-}
-
-// CredentialSource lists the credentials a backup repository can name.
-// *gitcreds.Source satisfies it.
-type CredentialSource interface {
-	AppChoices() []gitcreds.App
-	Keys(ctx context.Context) ([]gitcreds.Key, error)
 }
 
 // BackupRepository is a registered backup repository as the browser sees
@@ -185,31 +181,53 @@ func (s *Server) setBackupCredential(w http.ResponseWriter, r *http.Request) {
 // listed none.
 func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 	type app struct {
-		Name   string `json:"name"`
-		Server string `json:"server"`
+		agentprotocol.GitHubAppChoice
+		Hosts []string `json:"hosts"`
 	}
 	type key struct {
-		Name        string `json:"name"`
-		Fingerprint string `json:"fingerprint"`
-		PublicKey   string `json:"publicKey"`
+		agentprotocol.SSHKeyChoice
+		Hosts []string `json:"hosts"`
 	}
 	out := struct {
 		GitHubApps []app   `json:"githubApps"`
 		SSHKeys    []key   `json:"sshKeys"`
 		SSHAgent   *string `json:"sshAgent"`
 	}{GitHubApps: []app{}, SSHKeys: []key{}}
-	if c := s.opts.Credentials; c != nil {
-		for _, a := range c.AppChoices() {
-			out.GitHubApps = append(out.GitHubApps, app{Name: a.Name, Server: a.Server})
+	apps, keys := map[[2]string]int{}, map[string]int{}
+	for _, host := range s.opts.Hosts.Hosts() {
+		choices, err := s.opts.Hosts.Credentials(r.Context(), host)
+		if errors.Is(err, controller.ErrOffline) {
+			continue
 		}
-		keys, err := c.Keys(r.Context())
 		if err != nil {
-			reason := err.Error()
-			out.SSHAgent = &reason
+			writeHostError(w, err)
+			return
 		}
-		for _, k := range keys {
-			out.SSHKeys = append(out.SSHKeys, key{Name: k.Name, Fingerprint: k.Fingerprint, PublicKey: k.PublicKey})
+		for _, a := range choices.GitHubApps {
+			id := [2]string{strings.ToLower(a.Name), a.Server}
+			idx, ok := apps[id]
+			if !ok {
+				idx = len(out.GitHubApps)
+				apps[id] = idx
+				out.GitHubApps = append(out.GitHubApps, app{GitHubAppChoice: a})
+			}
+			out.GitHubApps[idx].Hosts = append(out.GitHubApps[idx].Hosts, host)
 		}
+		for _, k := range choices.SSHKeys {
+			idx, ok := keys[k.PublicKey]
+			if !ok {
+				idx = len(out.SSHKeys)
+				keys[k.PublicKey] = idx
+				out.SSHKeys = append(out.SSHKeys, key{SSHKeyChoice: k})
+			}
+			out.SSHKeys[idx].Hosts = append(out.SSHKeys[idx].Hosts, host)
+		}
+		if out.SSHAgent == nil {
+			out.SSHAgent = choices.SSHAgent
+		}
+	}
+	if len(out.SSHKeys) > 0 {
+		out.SSHAgent = nil
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -231,8 +249,13 @@ const (
 )
 
 func writeBackupError(w http.ResponseWriter, err error) {
+	var remote *agentprotocol.Error
+	if errors.As(err, &remote) {
+		writeHostError(w, remote)
+		return
+	}
 	var (
-		check   *backuprepos.CheckError
+		check   *backups.CheckError
 		invalid *backuprepos.InvalidError
 		exists  *store.BackupRepositoryExistsError
 		inUse   *store.BackupRepositoryInUseError

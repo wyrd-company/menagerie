@@ -3,6 +3,7 @@ package workflows
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
@@ -68,7 +71,7 @@ func TestOnlyOneAnswerAtATimeAndTheSlotIsHeldThroughout(t *testing.T) {
 		return reply(templates.Completed, sessionDone, "null"), nil
 	}
 	job := w.startJob(t, "create", "alpha", "sample")
-	waitWaiting(t, job, 0)
+	waiting := waitWaiting(t, job, 0)
 
 	// The waiting job holds the workspace's slot, and its data refuses a second
 	// create of the name before any job.
@@ -87,6 +90,8 @@ func TestOnlyOneAnswerAtATimeAndTheSlotIsHeldThroughout(t *testing.T) {
 		first <- http.StatusText(status) + " " + body
 	}()
 	<-entered
+	// The interview's phase begins again with the answer.
+	waitEvent(t, job, func(e jobs.Event) bool { return e.ID > waiting.ID && e.Type == jobs.EventState })
 	if job.Snapshot().State != jobs.Running {
 		t.Fatalf("state while answering %+v", job.Snapshot())
 	}
@@ -222,10 +227,10 @@ func TestAnAdmittedAnswerIsRefusedWhenTheInterviewCloses(t *testing.T) {
 		runtime.Gosched()
 	}
 	w.close("job", iv)
-	if err := <-refused; err != api.ErrNotWaiting {
+	if err := <-refused; err != agent.ErrNotWaiting {
 		t.Fatalf("admitted answer after close: %v", err)
 	}
-	if _, err := w.Answer(t.Context(), "job", json.RawMessage(`{}`), json.RawMessage(`{}`)); err != api.ErrNotWaiting {
+	if _, err := w.Answer(t.Context(), "job", json.RawMessage(`{}`), json.RawMessage(`{}`)); err != agent.ErrNotWaiting {
 		t.Fatalf("answer after close: %v", err)
 	}
 }
@@ -262,5 +267,104 @@ func TestAnAnswerCarriesASessionOfAnySize(t *testing.T) {
 	}
 	if w.tmpl.session("generate") != `{"grown":"`+big+big+`","n":1.50}` {
 		t.Fatal("generation did not receive the large completed session")
+	}
+}
+
+// TestACreateGoesOnAcrossCuts cuts the connection while the interview waits, while
+// the template service works on the answer and during the generation, and reads
+// the events as a browser does, in one stream.
+func TestACreateGoesOnAcrossCuts(t *testing.T) {
+	w := newWorld(t)
+	generating, generate := make(chan struct{}), w.tmpl.generate
+	w.tmpl.generate = func(s templates.Selector) (*templates.Applied, error) {
+		generating <- struct{}{}
+		<-generating
+		return generate(s)
+	}
+	answering, answer := make(chan struct{}), w.tmpl.answerInterview
+	w.tmpl.answerInterview = func(s templates.Selector, session, submission json.RawMessage) (*templates.Reply, error) {
+		answering <- struct{}{}
+		<-answering
+		return answer(s, session, submission)
+	}
+	job := w.startJob(t, "create", "alpha", "sample")
+	stream := make(chan string, 1)
+	go func() {
+		_, body := w.do(t, http.MethodGet, "/api/jobs/"+job.ID()+"/events", "")
+		stream <- body
+	}()
+	waitWaiting(t, job, 0)
+	w.network.Cut()
+	w.network.Reconnect(t, w.hosts)
+
+	answered := make(chan string, 1)
+	go func() {
+		status, body := w.answer(t, job, sessionAsking)
+		answered <- http.StatusText(status) + " " + body
+	}()
+	<-answering
+	w.network.Cut()
+	answering <- struct{}{}
+	<-generating
+	w.network.Reconnect(t, w.hosts)
+	if got := <-answered; !strings.HasPrefix(got, "OK ") || !strings.Contains(got, `"state":"completed"`) {
+		t.Errorf("answered %s", got)
+	}
+	w.network.Cut()
+	generating <- struct{}{}
+	w.manager.Wait()
+	w.network.Reconnect(t, w.hosts)
+	if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
+		t.Fatalf("%+v %+v", snap, snap.Error)
+	}
+	theirs, _ := w.manager.Get(job.ID())
+	events, _, _ := theirs.EventsAfter(0)
+	var want strings.Builder
+	for _, e := range events {
+		fmt.Fprintf(&want, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, e.Data)
+	}
+	if got := <-stream; got != want.String() {
+		t.Errorf("the browser read\n%s\nof\n%s", got, want.String())
+	}
+	if len(w.manager.All()) != 1 || w.remoteHistory(t, "alpha") == nil {
+		t.Errorf("%d jobs ran, and the workspace is backed up: %v", len(w.manager.All()), w.remoteHistory(t, "alpha") != nil)
+	}
+}
+
+// TestAnInterviewStepNoMessageCanHoldFailsItsJob has the template service reply
+// with more than a message to the controller holds, at the start and to an answer.
+// The job fails, nothing of the reply is sent, and the session goes on.
+func TestAnInterviewStepNoMessageCanHoldFailsItsJob(t *testing.T) {
+	w := newWorld(t)
+	const mark = "xxxxxxxxxxxxxxxx"
+	large := func() (*templates.Reply, error) {
+		return reply(templates.Questions, sessionAsking, `{"text":"`+strings.Repeat("x", agentprotocol.MaxValue)+`"}`), nil
+	}
+	start, answer := w.tmpl.startInterview, w.tmpl.answerInterview
+	failed := func(job *controller.Job) {
+		t.Helper()
+		if snap := waitEnded(t, job); snap.State != jobs.Failed || !strings.Contains(snap.Error.Message, "64 MiB") {
+			t.Errorf("%+v %+v", snap, snap.Error)
+		}
+		if sent := w.network.Sent(agentprotocol.Agent, mark); len(sent) != 0 {
+			t.Errorf("%d lines of the reply were sent", len(sent))
+		}
+	}
+	w.tmpl.startInterview = func(templates.Selector) (*templates.Reply, error) { return large() }
+	failed(w.startJob(t, "create", "alpha", "sample"))
+
+	w.tmpl.startInterview = start
+	w.tmpl.answerInterview = func(templates.Selector, json.RawMessage, json.RawMessage) (*templates.Reply, error) { return large() }
+	job := w.startJob(t, "create", "alpha", "sample")
+	waitWaiting(t, job, 0)
+	if status, body := w.answer(t, job, sessionAsking); status != http.StatusInternalServerError || !strings.Contains(body, "64 MiB") {
+		t.Errorf("answered %d %.200s", status, body)
+	}
+	failed(job)
+
+	w.tmpl.answerInterview = answer
+	w.createWorkspace(t, "alpha")
+	if hellos := w.network.Sent(agentprotocol.Agent, `"type":"hello"`); len(hellos) != 1 {
+		t.Errorf("the agent connected %d times", len(hellos))
 	}
 }

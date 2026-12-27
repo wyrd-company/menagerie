@@ -267,7 +267,8 @@ func TestCancelledCommandReturns(t *testing.T) {
 
 type progress struct{ rec recorder }
 
-func (p *progress) Phase(string)                {}
+func (p *progress) Phase(string) error          { return nil }
+func (p *progress) Here() error                 { return nil }
 func (p *progress) Log(prefix string) io.Writer { return p.rec.writer(prefix) }
 
 // TestStartFailsAtInitializeCommandBeforeTheDevcontainer uses a Docker

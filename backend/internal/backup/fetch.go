@@ -59,10 +59,11 @@ func (r *Remote) fetchInto(ctx context.Context, folder, workspace, branch string
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
-	repo, _, err := open(folder, workspace)
+	repo, _, done, err := open(folder, workspace)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
+	defer done()
 	shallow, err := repo.Storer.Shallow()
 	if err != nil {
 		return plumbing.ZeroHash, err
@@ -99,9 +100,10 @@ func (r *Remote) fetchInto(ctx context.Context, folder, workspace, branch string
 
 // RemoveFetched deletes FetchedRef. A missing ref is no error.
 func RemoveFetched(folder, workspace string) error {
-	repo, _, err := open(folder, workspace)
+	repo, _, done, err := open(folder, workspace)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return repo.Storer.RemoveReference(FetchedRef)
 }

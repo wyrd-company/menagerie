@@ -14,9 +14,9 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -113,13 +113,12 @@ func TestAJobPastItsLimitTimesOutThroughTheAPI(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := jobs.NewManager(ctx, jobs.Options{
 		Limits: jobs.Limits{Phases: map[string]time.Duration{"initialize-command": 100 * time.Millisecond}},
-		Alerts: webhook,
 	})
 	t.Cleanup(manager.Wait)
 	t.Cleanup(cancel)
-	cfg := &config.Config{WorkspaceRoot: dir, TemplateService: config.TemplateService{Socket: filepath.Join(dir, "absent.sock")}}
+	cfg := &config.Config{WorkspaceRoot: dir, TemplateService: config.TemplateService{Socket: filepath.Join(dir, "absent.sock")}, Alerts: &config.Alerts{}}
 	rt := devcontainer.New(nil, devcontainer.Options{Containers: hanging{}, RunnerImage: func(context.Context) (string, error) { return "runner:sample", nil }})
-	server := httptest.NewServer(newServer(cfg, root, testData(t), gitCredentials(cfg, nil), rt, provisioning.Clients{}, manager, nil, nil, nil))
+	server := httptest.NewServer(composeServer(t, composition{cfg: cfg, root: root, data: testData(t), runtime: rt, jobs: manager, webhook: webhook}))
 	t.Cleanup(server.Close)
 
 	for range 2 {
@@ -145,12 +144,19 @@ func TestAJobPastItsLimitTimesOutThroughTheAPI(t *testing.T) {
 	}
 }
 
-// TestJobOptionsCarryTheConfiguration checks that job-limits and alerts
-// reach the jobs manager, and that console links use the browser origin.
-func TestJobOptionsCarryTheConfiguration(t *testing.T) {
-	opts, webhook, err := jobOptions(&config.Config{OIDC: config.OIDC{RedirectURL: "https://menagerie.example.test/auth/callback"}})
-	if err != nil || webhook != nil || opts.Alerts != nil || opts.Limits.Default != 0 || opts.LongRunning != 0 {
-		t.Fatalf("absent sections: %+v %v %v", opts, webhook, err)
+// TestTheConfigurationReachesTheRoles checks that job-limits reach the agent's
+// jobs and alerts the controller, and that console links use the browser origin.
+func TestTheConfigurationReachesTheRoles(t *testing.T) {
+	none := &config.Config{OIDC: config.OIDC{RedirectURL: "https://menagerie.example.test/auth/callback"}}
+	webhook, err := alertWebhook(none)
+	if err != nil || webhook != nil {
+		t.Fatalf("absent sections: %v %v", webhook, err)
+	}
+	if opts := controllerOptions(none, nil, webhook); opts.Alerts != nil || opts.LongRunning != 0 {
+		t.Fatalf("absent sections: %+v", opts)
+	}
+	if limits := jobLimits(none); limits.Default != 0 || len(limits.Operations)+len(limits.Phases) != 0 {
+		t.Fatalf("absent sections: %+v", limits)
 	}
 	hook, received := alertSink(t)
 	cfg := &config.Config{
@@ -162,20 +168,21 @@ func TestJobOptionsCarryTheConfiguration(t *testing.T) {
 		},
 		Alerts: &config.Alerts{Webhook: config.WebhookURL(hook), LongRunning: "45m"},
 	}
-	opts, webhook, err = jobOptions(cfg)
+	webhook, err = alertWebhook(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(webhook.Close)
-	l := opts.Limits
+	l := jobLimits(cfg)
 	if l.Default != 2*time.Hour || len(l.Operations) != 2 || l.Operations["rebuild"] != time.Hour || l.Operations["upgrade"] != 30*time.Minute ||
-		len(l.Phases) != 1 || l.Phases["build"] != 45*time.Minute || opts.LongRunning != 45*time.Minute {
+		len(l.Phases) != 1 || l.Phases["build"] != 45*time.Minute {
+		t.Fatalf("limits %+v", l)
+	}
+	opts := controllerOptions(cfg, nil, webhook)
+	if opts.Alerts != controller.Alerts(webhook) || opts.LongRunning != 45*time.Minute {
 		t.Fatalf("options %+v", opts)
 	}
-	if opts.Alerts != jobs.Alerts(webhook) {
-		t.Fatal("alerts are not the webhook")
-	}
-	webhook.JobLongRunning(jobs.Snapshot{JobID: "j1", Workspace: "beta", Operation: "upgrade", State: jobs.Running})
+	webhook.JobLongRunning(jobs.Snapshot{JobID: "j1", Workspace: "beta", Operation: "upgrade", State: jobs.Running}, func(context.Context) {})
 	if p := <-received; p.Console != "https://menagerie.example.test/workspaces/beta/upgrade?job=j1" {
 		t.Fatalf("console %s", p.Console)
 	}

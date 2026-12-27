@@ -15,48 +15,24 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/wyrwood/operator"
 )
 
-// PolicySource reads Wyrwood's current grant and policy list for each request.
-type PolicySource interface {
-	Policies(context.Context) (operator.Grant, []operator.Policy, error)
-}
-
 type policyRow struct {
-	Name       string   `json:"name"`
-	ValueNames []string `json:"valueNames"`
-	InGrant    bool     `json:"inGrant"`
+	Name         string   `json:"name"`
+	ValueNames   []string `json:"valueNames"`
+	InGrant      bool     `json:"inGrant"`
+	NotGrantedOn []string `json:"notGrantedOn"`
 }
 
 func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request) {
-	var grant *operator.Grant
-	policies := []policyRow{}
-	if s.opts.Policies != nil {
-		current, listed, err := s.opts.Policies.Policies(r.Context())
-		if err != nil {
-			writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: err.Error()})
-			return
-		}
-		// Wyrwood may omit empty grant lists; the browser contract uses arrays.
-		if current.Agents == nil {
-			current.Agents = []string{}
-		}
-		if current.Policies == nil {
-			current.Policies = []string{}
-		}
-		if current.Actions == nil {
-			current.Actions = []operator.Action{}
-		}
-		grant = &current
-		for _, p := range listed {
-			values := p.ValueNames
-			if values == nil {
-				values = []string{}
-			}
-			policies = append(policies, policyRow{p.Name, values, true})
-		}
+	grant, policies, hosts, err := s.readPolicies(r.Context())
+	if err != nil {
+		writeHostError(w, err)
+		return
 	}
 	settings, selections, err := s.opts.Data.Policies(r.Context())
 	if err != nil {
@@ -71,7 +47,9 @@ func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request) {
 	names = slices.Compact(names)
 	for _, name := range names {
 		if !slices.ContainsFunc(policies, func(p policyRow) bool { return p.Name == name }) {
-			policies = append(policies, policyRow{name, []string{}, false})
+			row := policyRow{Name: name, ValueNames: []string{}}
+			row.NotGrantedOn = hosts
+			policies = append(policies, row)
 		}
 	}
 	slices.SortFunc(policies, func(a, b policyRow) int { return strings.Compare(a.Name, b.Name) })
@@ -103,13 +81,13 @@ func (s *Server) savePolicySettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send required, groups and a non-negative revision in one JSON document."})
 		return
 	}
-	if s.opts.Policies == nil {
-		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing policy settings."})
+	grant, policies, _, err := s.readPolicies(r.Context())
+	if err != nil {
+		writeHostError(w, err)
 		return
 	}
-	_, policies, err := s.opts.Policies.Policies(r.Context())
-	if err != nil {
-		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: err.Error()})
+	if grant == nil {
+		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing policy settings."})
 		return
 	}
 	allowed := make([]string, 0, len(policies))
@@ -154,14 +132,68 @@ func (s *Server) savePolicySettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for name, selection := range selections {
 		if selection.Revision != before[name].Revision {
-			if _, err := ExistingFolder(s.opts.Root, name); err != nil {
-				continue
-			}
-			if _, err = s.queuePolicies(name); err != nil {
+			if _, err = s.applyPolicies(r.Context(), name); err != nil {
 				s.writeRequestError(w, err)
 				return
 			}
 		}
 	}
 	writeJSON(w, 200, settings)
+}
+
+func (s *Server) readPolicies(ctx context.Context) (*operator.Grant, []policyRow, []string, error) {
+	rows := []policyRow{}
+	var grant *operator.Grant
+	hosts := []string{}
+	listed := map[string][]string{}
+	covered := map[string][]string{}
+	for _, host := range s.opts.Hosts.Hosts() {
+		result, err := controller.Ask(ctx, s.opts.Hosts, host, agentprotocol.Policies{})
+		if errors.Is(err, controller.ErrOffline) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		hosts = append(hosts, host)
+		if result.Grant != nil {
+			if grant == nil {
+				grant = &operator.Grant{Agents: []string{}, Policies: []string{}, Actions: []operator.Action{}}
+			}
+			grant.Agents = addUnique(grant.Agents, result.Grant.Agents...)
+			grant.Policies = addUnique(grant.Policies, result.Grant.Policies...)
+			for _, action := range result.Grant.Actions {
+				grant.Actions = addUnique(grant.Actions, operator.Action(action))
+			}
+		}
+		for _, p := range result.Policies {
+			if listed[p.Name] == nil {
+				listed[p.Name] = []string{}
+			}
+			listed[p.Name] = addUnique(listed[p.Name], p.ValueNames...)
+			covered[p.Name] = append(covered[p.Name], host)
+		}
+	}
+	if len(hosts) == 0 {
+		return nil, nil, nil, controller.ErrOffline
+	}
+	for name, values := range listed {
+		missing := []string{}
+		for _, host := range hosts {
+			if !slices.Contains(covered[name], host) {
+				missing = append(missing, host)
+			}
+		}
+		rows = append(rows, policyRow{Name: name, ValueNames: values, InGrant: true, NotGrantedOn: missing})
+	}
+	return grant, rows, hosts, nil
+}
+
+func addUnique[T comparable](values []T, additions ...T) []T {
+	for _, value := range additions {
+		if !slices.Contains(values, value) {
+			values = append(values, value)
+		}
+	}
+	return values
 }

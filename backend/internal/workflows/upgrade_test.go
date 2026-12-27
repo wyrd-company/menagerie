@@ -15,16 +15,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
 // upgraded runs an upgrade of alpha to completion of its interview and
 // returns the job when it ends.
-func (w *world) upgraded(t *testing.T) (*jobs.Job, jobs.Snapshot) {
+func (w *world) upgraded(t *testing.T) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	job := w.startJob(t, "upgrade", "alpha", "")
 	waitWaiting(t, job, 0)
@@ -181,18 +183,15 @@ func TestAReansweredUpgradeAsksTheTemplateServiceToReanswer(t *testing.T) {
 		`{"operation":"upgrade","workspace":"alpha","reanswer":true}`,
 		`{"operation":"upgrade","workspace":"alpha"}`,
 	} {
-		// Toha's already-current records the pinned version; the next
-		// upgrade starts from the first version again.
-		if err := w.data.SetAppliedVersion(context.Background(), "alpha", store.AppliedVersion{Version: "1.0.0", Commit: sampleTemplate.CurrentCommit}); err != nil {
-			t.Fatal(err)
-		}
+		// This already-current writes no record, so the next upgrade starts from the first
+		// version again.
 		status, reply := w.do(t, http.MethodPost, "/api/jobs", body)
 		if status != http.StatusAccepted {
 			t.Fatalf("start: %d %s", status, reply)
 		}
 		var snap jobs.Snapshot
 		_ = json.Unmarshal([]byte(reply), &snap)
-		job, _ := w.manager.Get(snap.JobID)
+		job, _ := w.hosts.Get(snap.JobID)
 		if ended := waitEnded(t, job); ended.State != jobs.Succeeded {
 			t.Fatalf("%+v %+v", ended, ended.Error)
 		}
@@ -309,7 +308,7 @@ func TestAnUpgradeAppliesItsTemplatesCurrentVersionAndMovesOnlyForward(t *testin
 	}
 	// The workspace has the template's current version.
 	status, body := w.do(t, http.MethodPost, "/api/jobs", `{"operation":"upgrade","workspace":"alpha"}`)
-	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "1.0.0") {
+	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+api.KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "1.0.0") {
 		t.Fatalf("%d %s", status, body)
 	}
 	apply := w.tmpl.applyUpgrade
@@ -325,7 +324,7 @@ func TestAnUpgradeAppliesItsTemplatesCurrentVersionAndMovesOnlyForward(t *testin
 	}
 	// Its record now names the current version, so a second upgrade is not needed.
 	status, body = w.do(t, http.MethodPost, "/api/jobs", `{"operation":"upgrade","workspace":"alpha"}`)
-	if status != http.StatusConflict || !strings.Contains(body, KindUpgradeNotNeeded) {
+	if status != http.StatusConflict || !strings.Contains(body, api.KindUpgradeNotNeeded) {
 		t.Fatalf("%d %s", status, body)
 	}
 }
@@ -338,7 +337,7 @@ func TestAnUpgradeComparesTheStoredAppliedVersion(t *testing.T) {
 	folder := filepath.Join(w.root, "alpha")
 	writeFile(t, folder, ".toha.json", appliedRecord(templates.Selector{Address: sampleTemplate.Address, Ref: "main"}))
 	status, body := w.do(t, http.MethodPost, "/api/jobs", `{"operation":"upgrade","workspace":"alpha"}`)
-	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "version 1.0.0") {
+	if status != http.StatusConflict || !strings.Contains(body, `"kind":"`+api.KindUpgradeNotNeeded+`"`) || !strings.Contains(body, "version 1.0.0") {
 		t.Fatalf("%d %s", status, body)
 	}
 }
@@ -380,10 +379,8 @@ func TestAnUnknownAppliedVersionIsUpgradedOnlyByDescent(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
+			w.generates(t, "main", tc.applied.Commit)
 			w.createWorkspace(t, "alpha")
-			if err := w.data.SetAppliedVersion(context.Background(), "alpha", tc.applied); err != nil {
-				t.Fatal(err)
-			}
 			w.tmpl.checkSince = tc.answer
 			before := len(w.tmpl.seen())
 			job := w.startJob(t, "upgrade", "alpha", "")
@@ -425,7 +422,9 @@ func TestAnUnknownAppliedVersionIsUpgradedOnlyByDescent(t *testing.T) {
 	}
 }
 
-func TestJobsKeepAnAppliedVersionFilledInByAConcurrentCheck(t *testing.T) {
+// The applied version after a job is what the folder's record says then, also when a
+// version check filled in the one before while the job ran.
+func TestAJobsRecordSaysTheVersionAfterAConcurrentCheck(t *testing.T) {
 	for _, tc := range []struct {
 		job    string
 		target store.Version
@@ -454,7 +453,7 @@ func TestJobsKeepAnAppliedVersionFilledInByAConcurrentCheck(t *testing.T) {
 				}
 			}
 
-			var job *jobs.Job
+			var job *controller.Job
 			if tc.job == "upgrade" {
 				job = w.startJob(t, "upgrade", "alpha", "")
 			} else {
@@ -467,13 +466,13 @@ func TestJobsKeepAnAppliedVersionFilledInByAConcurrentCheck(t *testing.T) {
 				t.Fatalf("job did not reach the descent check: %+v\n%s", job.Snapshot(), logText(job))
 			}
 
-			want := store.AppliedVersion{Version: "3.0.0", Commit: appliedCommit}
-			versions := append(append([]store.Version(nil), sampleVersions...), store.Version{Version: want.Version, Tag: want.Version, Commit: want.Commit})
+			filled := store.AppliedVersion{Version: "3.0.0", Commit: appliedCommit}
+			versions := append(append([]store.Version(nil), sampleVersions...), store.Version{Version: filled.Version, Tag: filled.Version, Commit: filled.Commit})
 			if _, err := w.data.RecordCheck(ctx, sampleTemplate.ID, 0, versions, time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := w.data.AppliedVersion(ctx, "alpha"); err != nil || got != want {
-				t.Fatalf("after version check: got %+v (%v), want %+v", got, err, want)
+			if got, err := w.data.AppliedVersion(ctx, "alpha"); err != nil || got != filled {
+				t.Fatalf("after version check: got %+v (%v), want %+v", got, err, filled)
 			}
 
 			close(resume)
@@ -486,11 +485,9 @@ func TestJobsKeepAnAppliedVersionFilledInByAConcurrentCheck(t *testing.T) {
 			if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
 				t.Fatalf("job %s: %+v\n%s", snap.State, snap.Error, logText(job))
 			}
+			want := store.AppliedVersion{Version: tc.target.Version, Commit: tc.target.Commit}
 			if got, err := w.data.AppliedVersion(ctx, "alpha"); err != nil || got != want {
 				t.Errorf("after job: got %+v (%v), want %+v", got, err, want)
-			}
-			if !strings.Contains(logText(job), "the workspace's applied version or commit changed during the job") {
-				t.Errorf("job did not explain the skipped write:\n%s", logText(job))
 			}
 		})
 	}
@@ -501,7 +498,7 @@ func ptr[T any](v T) *T { return &v }
 // refusedWithin waits up to limit for a job that must end on its own, and
 // fails the test by name when it is still running then, as one that went on
 // to wait for answers is.
-func refusedWithin(t *testing.T, job *jobs.Job, limit time.Duration) jobs.Snapshot {
+func refusedWithin(t *testing.T, job *controller.Job, limit time.Duration) jobs.Snapshot {
 	t.Helper()
 	deadline := time.Now().Add(limit)
 	for !job.Snapshot().State.Terminal() {
@@ -572,14 +569,14 @@ func TestAMovedTagRefusesCreatesAndUpgradesUntilTakenAgain(t *testing.T) {
 		`{"operation":"upgrade","workspace":"alpha"}`,
 	} {
 		status, reply := w.do(t, http.MethodPost, "/api/jobs", body)
-		if status != http.StatusConflict || !strings.Contains(reply, `"kind":"`+KindTemplateVersionMoved+`"`) || !strings.Contains(reply, "2.0.0") {
+		if status != http.StatusConflict || !strings.Contains(reply, `"kind":"`+api.KindTemplateVersionMoved+`"`) || !strings.Contains(reply, "2.0.0") {
 			t.Fatalf("%s: %d %s", body, status, reply)
 		}
 	}
 	if got := w.tmpl.seen(); len(got) != 3 {
 		t.Fatalf("the template service was asked %v", got)
 	}
-	if _, err := w.data.AdvanceTemplate(ctx, "sample", "2.0.0", "v2.0.0", moved, registry.Newer); err != nil {
+	if _, err := w.data.AdvanceTemplate(ctx, "sample", "2.0.0", "v2.0.0", moved, applied.Newer); err != nil {
 		t.Fatal(err)
 	}
 	job := w.startJobBody(t, `{"operation":"upgrade","workspace":"alpha"}`)
@@ -594,7 +591,7 @@ func TestAMovedTagRefusesCreatesAndUpgradesUntilTakenAgain(t *testing.T) {
 }
 
 // startJobBody posts a job request as given and returns its job.
-func (w *world) startJobBody(t *testing.T, body string) *jobs.Job {
+func (w *world) startJobBody(t *testing.T, body string) *controller.Job {
 	t.Helper()
 	status, reply := w.do(t, http.MethodPost, "/api/jobs", body)
 	if status != http.StatusAccepted {
@@ -602,39 +599,35 @@ func (w *world) startJobBody(t *testing.T, body string) *jobs.Job {
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(reply), &snap)
-	job, ok := w.manager.Get(snap.JobID)
+	job, ok := w.hosts.Get(snap.JobID)
 	if !ok {
 		t.Fatalf("job %s not found", snap.JobID)
 	}
 	return job
 }
 
-// A job re-checks the stored applied version it starts from: one the
-// workspace took after the request was checked, the current version or a
-// newer one, refuses the upgrade as template-refused before anything runs.
+// A job checks the applied version its command names: the version it would apply
+// or a newer one refuses the upgrade as template-refused before anything runs.
 func TestAnUpgradeJobRefusesAnAppliedVersionNotOlderThanTheCurrent(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	w.createWorkspace(t, "alpha")
 	w.newVersion(t)
-	tpl, err := w.data.Template(ctx, "sample")
+	registered, err := w.data.Template(ctx, "sample")
 	if err != nil {
 		t.Fatal(err)
 	}
+	tpl := template{ID: registered.ID, Version: applied.Version{Version: registered.CurrentVersion}}
 	for _, version := range []string{"2.0.0", "3.0.0"} {
-		if err := w.data.SetAppliedVersion(ctx, "alpha", store.AppliedVersion{Version: version, Commit: "3000000000000000000000000000000000000003"}); err != nil {
-			t.Fatal(err)
-		}
-		_, _, err := (&upgrading{w: w.flows, name: "alpha"}).forward(ctx, nil, tpl)
+		last := store.AppliedVersion{Version: version, Commit: "3000000000000000000000000000000000000003"}
+		_, _, err := (&upgrading{w: w.flows, name: "alpha", previous: last}).forward(ctx, nil, tpl)
 		var failure *jobs.Failure
 		if !errors.As(err, &failure) || failure.Kind != KindTemplateRefused || !strings.Contains(err.Error(), "already has version "+version) {
 			t.Fatalf("%s: %v", version, err)
 		}
 	}
-	if err := w.data.SetAppliedVersion(ctx, "alpha", store.AppliedVersion{Version: "1.0.0", Commit: sampleTemplate.CurrentCommit}); err != nil {
-		t.Fatal(err)
-	}
-	if from, _, err := (&upgrading{w: w.flows, name: "alpha"}).forward(ctx, nil, tpl); err != nil || from != "version 1.0.0" {
+	last := store.AppliedVersion{Version: "1.0.0", Commit: sampleTemplate.CurrentCommit}
+	if from, _, err := (&upgrading{w: w.flows, name: "alpha", previous: last}).forward(ctx, nil, tpl); err != nil || from != "version 1.0.0" {
 		t.Fatalf("%q %v", from, err)
 	}
 }
@@ -707,9 +700,9 @@ func TestAnUpgradePinsTheCommitItsDescentCheckApproved(t *testing.T) {
 	}
 }
 
-// An upgrade of a template whose current commit is not known yet records
-// the commit the applied record names, when it is a full object id, and
-// none otherwise.
+// An upgrade of a template whose current commit is not known yet leaves the version
+// unknown, at the commit that the applied record names when it is a full object id. The
+// template's next version check fills it in.
 func TestAnUpgradeOfAnUncheckedTemplateRecordsTheRecordsCommit(t *testing.T) {
 	for recordCommit, want := range map[string]string{
 		"2b00000000000000000000000000000000000002": "2b00000000000000000000000000000000000002",
@@ -730,8 +723,17 @@ func TestAnUpgradeOfAnUncheckedTemplateRecordsTheRecordsCommit(t *testing.T) {
 			if !reflect.DeepEqual(*commits, []string{"", ""}) {
 				t.Fatalf("the start and apply named the commits %q, with none recorded", *commits)
 			}
+			if got, _ := w.data.AppliedVersion(context.Background(), "alpha"); got != (store.AppliedVersion{Commit: want}) {
+				t.Fatalf("the workspace recorded %+v, not commit %q", got, want)
+			}
+			if want == "" {
+				return
+			}
+			if _, err := w.data.RecordCheck(t.Context(), "sample", 0, []store.Version{{Version: "2.0.0", Tag: "v2.0.0", Commit: want}}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
 			if got, _ := w.data.AppliedVersion(context.Background(), "alpha"); got != (store.AppliedVersion{Version: "2.0.0", Commit: want}) {
-				t.Fatalf("the workspace recorded %+v, not version 2.0.0 at commit %q", got, want)
+				t.Fatalf("after a check the workspace has %+v", got)
 			}
 		})
 	}

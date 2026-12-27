@@ -55,19 +55,28 @@ func ignoreRules(repo *git.Repository, w *git.Worktree, folder string, log io.Wr
 	if err != nil {
 		return fmt.Errorf("read repository configuration: %w", err)
 	}
+	opened, _, err := openFolder(folder)
+	if err != nil {
+		return err
+	}
+	defer opened.close()
 	var patterns []gitignore.Pattern
 	if name := cfg.Raw.Section("core").Option("excludesFile"); name != "" {
-		ps, ok := excludeFile(folder, name)
+		ps, ok := excludeFile(opened, name)
 		if !ok {
 			fmt.Fprintln(log, noteExcludesFile)
 		}
 		patterns = append(patterns, ps...)
 	}
-	ps, ok := excludeFile(folder, ".git/info/exclude")
+	ps, ok := excludeFile(opened, ".git/info/exclude")
 	if !ok {
 		fmt.Fprintln(log, noteInfoExclude)
 	}
 	patterns = append(patterns, ps...)
+	// An exclude file is looked for by its path, and one that is missing excludes nothing.
+	if err := opened.same(); err != nil {
+		return fmt.Errorf("read ignore rules: %w", err)
+	}
 	gitignores, err := gitignore.ReadPatterns(w.Filesystem, nil)
 	if err != nil {
 		return fmt.Errorf("read ignore rules: %w", err)
@@ -91,16 +100,13 @@ var beforeExcludeOpen = func(string) {}
 // file is then opened without following a final link. A link swapped in
 // above it between the two steps is not detected; the patterns are never
 // output, only used to leave files out of the commit.
-func excludeFile(folder, name string) (patterns []gitignore.Pattern, ok bool) {
+func excludeFile(o *openedFolder, name string) (patterns []gitignore.Pattern, ok bool) {
 	// Git expands ~ and %( against a home or install folder, never the
 	// workspace.
 	if strings.HasPrefix(name, "~") || strings.HasPrefix(name, "%(") {
 		return nil, false
 	}
-	base, err := filepath.EvalSymlinks(folder)
-	if err != nil {
-		return nil, false
-	}
+	base := o.base
 	p := name
 	if !filepath.IsAbs(p) {
 		// Not filepath.Join, which would apply a ".." before the link
@@ -114,12 +120,13 @@ func excludeFile(folder, name string) (patterns []gitignore.Pattern, ok bool) {
 	if err != nil {
 		return nil, false
 	}
-	if rel, err := filepath.Rel(base, resolved); err != nil || !filepath.IsLocal(rel) {
+	rel, err := o.in(resolved)
+	if err != nil {
 		return nil, false
 	}
 	beforeExcludeOpen(resolved)
 	// O_NONBLOCK keeps a named pipe from blocking the open.
-	f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := o.root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, false
 	}
