@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -215,8 +216,12 @@ func (s *Store) Known(ctx context.Context) (known workspace.Known, err error) {
 
 // Known is the workspace root as it was last seen; see Store.Known.
 func (t *Tx) Known() (known workspace.Known, err error) {
-	if _, err := t.row(`SELECT coalesce(root_identity, '') FROM host`, nil, &known.Identity); err != nil {
+	var seen sql.NullInt64
+	if _, err := t.row(`SELECT coalesce(root_identity, ''), root_seen_at FROM host`, nil, &known.Identity, &seen); err != nil {
 		return known, err
+	}
+	if seen.Valid {
+		known.Seen = time.UnixMilli(seen.Int64)
 	}
 	err = t.rows(`SELECT name FROM folders ORDER BY name`, nil, func(r *sql.Rows) error {
 		var name string
@@ -227,59 +232,82 @@ func (t *Tx) Known() (known workspace.Known, err error) {
 	return known, err
 }
 
+// SeenEvery is how old the time of the last good look at the workspace root may be in the data.
+const SeenEvery = time.Minute
+
 // Open opens the workspace root, and refuses, with a *workspace.Unusable, one that cannot be
-// read or that is not this host's. It remembers another folder that is.
+// read or that is not this host's. It remembers another folder that is, and when it was last
+// there.
 //
 // An operator can say that another folder is the root from now on, with a file in it. That
 // file is taken in three steps: the data say of which folder it is being taken, it is
 // removed, and the data have that folder as the root. A stop after any of them loses
 // nothing, because the next look goes on from what the data say, and the file counts for no
-// other folder and not twice.
+// other folder and not twice. One caller at a time does this. In the root that is the host's
+// already, the file is removed and says nothing.
 func (s *Store) Open(ctx context.Context, root *workspace.Root) (*workspace.Opened, error) {
 	opened, err := root.Open()
 	if err != nil {
+		s.good.Store(false)
 		return nil, &workspace.Unusable{Message: err.Error()}
 	}
-	if err := s.accept(ctx, root, opened); err != nil {
+	if err := s.decide(ctx, opened); err != nil {
 		return nil, errors.Join(err, opened.Close())
 	}
 	return opened, nil
 }
 
-func (s *Store) accept(ctx context.Context, root *workspace.Root, opened *workspace.Opened) error {
+// lastRoot is the workspace root as the data have it, and the folder that is being accepted as
+// the next, "" for none.
+func (s *Store) lastRoot(ctx context.Context) (known workspace.Known, accepting string, err error) {
+	err = s.Update(ctx, func(t *Tx) (err error) {
+		if known, err = t.Known(); err != nil {
+			return err
+		}
+		_, err = t.row(`SELECT coalesce(accepting_root, '') FROM host`, nil, &accepting)
+		return err
+	})
+	return known, accepting, err
+}
+
+// decide says whether an opened root is this host's, and stores it. It is nil for one that is.
+func (s *Store) decide(ctx context.Context, opened *workspace.Opened) error {
 	is := opened.Identity()
+	// A root that does not answer holds up nobody but who asks it.
+	marked := opened.Marked()
+	known, accepting, err := s.lastRoot(ctx)
+	if err != nil {
+		return err
+	}
+	if s.good.Load() && known.Is(opened) && known.Identity == is && accepting == "" && !marked && time.Since(known.Seen).Abs() < SeenEvery/2 {
+		return nil
+	}
+	select {
+	case s.deciding <- struct{}{}:
+		defer func() { <-s.deciding }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// Somebody else can have decided since.
+	if known, accepting, err = s.lastRoot(ctx); err != nil {
+		return err
+	}
 	taking := func(identity string) error {
 		return s.Update(ctx, func(t *Tx) error {
 			_, err := t.exec(`UPDATE host SET accepting_root = ?`, nullable(identity))
 			return err
 		})
 	}
-	var known workspace.Known
-	var accepting string
-	if err := s.Update(ctx, func(t *Tx) (err error) {
-		if known, err = t.Known(); err != nil {
-			return err
-		}
-		_, err = t.row(`SELECT coalesce(accepting_root, '') FROM host`, nil, &accepting)
-		return err
-	}); err != nil {
-		return err
-	}
-	said := opened.Accepted()
 	switch {
 	case known.Is(opened):
-		if said {
-			// It says nothing that is not so already, and must not count later.
+		if opened.Marked() {
+			// One that cannot be removed is tried again at the next look, and is too old for
+			// another root by then.
 			_ = opened.Accept()
 		}
-		if known.Identity == is && accepting == "" {
-			return nil
-		}
-	case said:
-		if accepting != is {
-			if err := taking(is); err != nil {
-				return err
-			}
+	case known.Accepts(opened):
+		if err := taking(is); err != nil {
+			return err
 		}
 		if err := opened.Accept(); err != nil {
 			return errors.Join(err, taking(""))
@@ -287,12 +315,18 @@ func (s *Store) accept(ctx context.Context, root *workspace.Root, opened *worksp
 	case accepting == is:
 		// Its file was removed, and this process stopped before it said what follows.
 	default:
-		return known.NotTheHosts(root.Path())
+		// The next good look is stored at once, so that no file from until then counts.
+		s.good.Store(false)
+		return known.NotTheHosts(opened)
 	}
-	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE host SET root_identity = ?, accepting_root = NULL`, is)
+	if err := s.Update(ctx, func(t *Tx) error {
+		_, err := t.exec(`UPDATE host SET root_identity = ?, accepting_root = NULL, root_seen_at = ?`, is, time.Now().UnixMilli())
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	s.good.Store(true)
+	return nil
 }
 
 // See lists the workspace root; see Open.
@@ -306,7 +340,7 @@ func (s *Store) See(ctx context.Context, root *workspace.Root) (seen workspace.S
 	if err != nil {
 		return seen, &workspace.Unusable{Message: err.Error()}
 	}
-	return workspace.Sight{Identity: opened.Identity(), Names: names}, nil
+	return workspace.Sight{Identity: opened.Identity(), Marked: opened.Marked(), Names: names}, nil
 }
 
 // SeeFolder says whether a workspace's folder is in the workspace root; see Open.

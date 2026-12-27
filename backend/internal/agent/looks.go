@@ -57,10 +57,11 @@ type looks struct {
 	// inventories for what a session is told of the whole host.
 	flights map[string]*flight
 	// root is the identity of the workspace root as it was last seen to be the host's, ""
-	// before that. problem is why it cannot be used now, "" while it can. listing is when
-	// the listing that runs began, zero while none does.
+	// before that, and good when that was last stored, zero while the root is away. problem
+	// is why it cannot be used now, "" while it can. listing is when the listing that runs
+	// began, zero while none does.
 	root, problem string
-	listing       time.Time
+	listing, good time.Time
 	// listed are the workspaces of the last listing.
 	listed []string
 	// latest is what the last look at each workspace found. One that is no longer on the
@@ -231,9 +232,11 @@ func (l *looks) lists(ctx context.Context) error {
 // see lists the workspace root. Its error is a *workspace.Unusable, or that this process ends.
 func (l *looks) see(ctx context.Context) (seen workspace.Sight, err error) {
 	l.mu.Lock()
-	is := l.root
+	is, fresh := l.root, time.Since(l.good) < agentstore.SeenEvery
 	l.mu.Unlock()
-	if seen, err = l.a.opts.HostRequests.Root.See(); err == nil && is != "" && seen.Identity == is {
+	// The data are to have when the root was last there, and whoever opens it by them removes
+	// the file with which an operator accepts another.
+	if seen, err = l.a.opts.HostRequests.Root.See(); err == nil && is != "" && seen.Identity == is && !seen.Marked && fresh {
 		return seen, nil
 	}
 	unusable := (*workspace.Unusable)(nil)
@@ -250,7 +253,7 @@ func (l *looks) see(ctx context.Context) (seen workspace.Sight, err error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.root = seen.Identity
+	l.root, l.good = seen.Identity, time.Now()
 	return seen, nil
 }
 
@@ -267,6 +270,9 @@ func (l *looks) trouble(why error) {
 	}
 	l.mu.Lock()
 	before := l.problem
+	if problem != "" {
+		l.good = time.Time{}
+	}
 	if l.problem = problem; before != problem {
 		// It is told with the inventory that says why.
 		l.whole = false
@@ -623,8 +629,11 @@ func (l *looks) there(ctx context.Context, name string) (there bool, in string, 
 			return false, is, true
 		}
 		there, in, err := root.SeeFolder(name)
-		if err == nil && in == is {
-			return there, in, true
+		if err == nil && in.Identity == is {
+			if in.Marked {
+				_, _ = l.see(ctx) // It removes the file, which says nothing of this folder.
+			}
+			return there, is, true
 		}
 		// It is another folder than the one that was last seen to be the root, or none.
 		if _, err := l.see(ctx); err != nil {

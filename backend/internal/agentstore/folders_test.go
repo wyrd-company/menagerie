@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -273,6 +274,9 @@ func TestTheRootIsTheOneWithTheHostsWorkspaces(t *testing.T) {
 	}
 }
 
+// coarseClock is more than the clock of a file system can be behind.
+const coarseClock = 30 * time.Millisecond
+
 // An operator accepts another root with a file in it, which is taken once and for that root
 // alone.
 func TestAnOperatorAcceptsAnotherRoot(t *testing.T) {
@@ -336,6 +340,60 @@ func TestAnOperatorAcceptsAnotherRoot(t *testing.T) {
 		// Taken away by hand, it says nothing.
 		must(t, os.Chmod(fresh, 0o755), os.Remove(filepath.Join(fresh, file)))
 		r.looks("the same without it", true)
+	})
+	t.Run("not with one from when the disk was missing", func(t *testing.T) {
+		r := begin(t)
+		r.is("mountpoint")
+		r.looks("the folder below the disk", true)
+		must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+		// The disk is mounted before anybody looks again, and the file is below it from then on.
+		time.Sleep(3 * coarseClock)
+		r.is("first")
+		r.looks("the disk", false)
+		r.is("mountpoint")
+		r.looks("the folder below the disk, once more", true)
+		if _, err := r.s.See(t.Context(), r.root); !strings.Contains(err.Error(), "older than the last look at the right folder") {
+			t.Errorf("the error is %v", err)
+		}
+		must(t, os.Remove(filepath.Join(r.path, file)), os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+		r.looks("with a file of now", false)
+	})
+	t.Run("nor with one that nobody could remove", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root removes a file from any folder")
+		}
+		r := begin(t)
+		r.is("first", file)
+		must(t, os.Chmod(filepath.Join(r.dir, "first"), 0o555))
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(r.dir, "first"), 0o755) })
+		time.Sleep(3 * coarseClock)
+		r.looks("the host's root", false)
+		r.is("fresh", file)
+		r.looks("the next root", false)
+		r.has("beta")
+		time.Sleep(3 * coarseClock)
+		r.is("first")
+		r.looks("the one before, with its file", true)
+	})
+	t.Run("one at a time", func(t *testing.T) {
+		for range 20 {
+			r := begin(t)
+			r.is("fresh", file)
+			start, errs := make(chan struct{}), make(chan error)
+			for range 8 {
+				go func() {
+					<-start
+					_, err := r.s.See(t.Context(), r.root)
+					errs <- err
+				}()
+			}
+			close(start)
+			for range 8 {
+				if err := <-errs; err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 	})
 	// A process that stops after each step of taking the file.
 	accepting := func(r *roots, name string) {

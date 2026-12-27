@@ -234,8 +234,8 @@ func (o Options) see(known workspace.Known) (seen sight, err error) {
 	switch {
 	case known.Is(opened):
 		seen.host = is
-	case !opened.Accepted():
-		return seen, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(o.Workspaces.Path()))
+	case !known.Accepts(opened):
+		return seen, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(opened))
 	}
 	if seen.names, err = opened.Names(); err != nil {
 		return seen, err

@@ -10,7 +10,7 @@
 //   - The assignments: the last numbered document of the controller, as it came. The
 //     next one replaces it whole, and an older one that is still on its way changes
 //     nothing.
-//   - The workspace root as it was last seen: which folder it is, the workspaces whose
+//   - The workspace root as it was last seen: which folder it is and when that was, the workspaces whose
 //     folders are in it, and which workspace each of them is.
 //   - What this host holds: the container names bound and the Xolotl keys issued here,
 //     the folder a delete began to remove, the name of a workspace's key and the
@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
@@ -63,6 +64,7 @@ var migrations = []string{
 		name TEXT CHECK (name != ''),
 		root_identity TEXT CHECK (root_identity != ''),
 		accepting_root TEXT CHECK (accepting_root != ''),
+		root_seen_at INTEGER,
 		assignment_revision INTEGER NOT NULL DEFAULT 0
 	);
 	INSERT INTO host (id) VALUES (1);
@@ -170,6 +172,10 @@ func look(path string) (version int, whole bool, err error) {
 type Store struct {
 	db   *sql.DB
 	path string
+	// deciding has one place for whoever decides about the workspace root.
+	deciding chan struct{}
+	// good says that this process last found the host's root there, and stored when.
+	good atomic.Bool
 }
 
 // Open opens the database at path, and creates it with its folder when there is none.
@@ -185,7 +191,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("the agent's data %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, path: path}
+	s := &Store{db: db, path: path, deciding: make(chan struct{}, 1)}
 	if err := s.open(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("the agent's data %s: %w", path, err)

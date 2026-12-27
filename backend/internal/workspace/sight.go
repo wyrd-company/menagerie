@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 // That a folder is not in the workspace root says that its workspace is gone, unless the
@@ -138,6 +139,8 @@ func (o *Opened) AtItsPath() error {
 type Sight struct {
 	// Identity is the folder's; see Opened.Identity.
 	Identity string
+	// Marked says that the file of AcceptName is in it.
+	Marked bool
 	// Names are its workspaces, sorted.
 	Names []string
 }
@@ -150,22 +153,22 @@ func (r *Root) See() (Sight, error) {
 	}
 	defer opened.Close()
 	names, err := opened.Names()
-	return Sight{Identity: opened.identity, Names: names}, err
+	return Sight{Identity: opened.identity, Marked: opened.Marked(), Names: names}, err
 }
 
-// SeeFolder says whether a workspace's folder is there, and the identity of the root in
-// which it was looked for.
-func (r *Root) SeeFolder(name string) (there bool, in string, err error) {
+// SeeFolder says whether a workspace's folder is there, and in which root it was looked for,
+// without its names.
+func (r *Root) SeeFolder(name string) (there bool, in Sight, err error) {
 	if err := ValidName(name); err != nil {
-		return false, "", err
+		return false, in, err
 	}
 	opened, err := r.Open()
 	if err != nil {
-		return false, "", err
+		return false, in, err
 	}
 	defer opened.Close()
 	folder, err := opened.Folder(name)
-	return folder != "", opened.identity, err
+	return folder != "", Sight{Identity: opened.identity, Marked: opened.Marked()}, err
 }
 
 func identity(info fs.FileInfo) string {
@@ -181,6 +184,8 @@ type Known struct {
 	Identity string
 	// Folders are the workspaces whose folders were there.
 	Folders []string
+	// Seen is when it was last there, zero when nobody has stored that.
+	Seen time.Time
 }
 
 // Is says whether an opened root is that one: the same folder, or another one that has at
@@ -194,14 +199,38 @@ func (k Known) Is(o *Opened) bool {
 // root from now on.
 const AcceptName = ".menagerie-workspace-root"
 
-// Accepted says that an operator has put the file of AcceptName in it.
-func (o *Opened) Accepted() bool {
+// Marked says that the file of AcceptName is in it.
+func (o *Opened) Marked() bool { return !o.marked().IsZero() }
+
+// marked is when the file of AcceptName came into it, zero for none.
+func (o *Opened) marked() time.Time {
 	info, err := o.root.Lstat(AcceptName)
-	return err == nil && info.Mode().IsRegular()
+	if err != nil || !info.Mode().IsRegular() {
+		return time.Time{}
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		// Its content and its times can come from elsewhere, as those of a copy.
+		return time.Unix(stat.Ctim.Unix())
+	}
+	return info.ModTime()
 }
 
-// Accept removes the file of AcceptName, so that it counts once: the folder can be the one
-// below a mount, which is seen again when that is missing.
+// coarse is by how much the clock of a file system can be behind.
+const coarse = 20 * time.Millisecond
+
+// Accepts says that an operator has said with the file of AcceptName that this is the host's
+// root from now on.
+//
+// Someone can also have made the file because a disk was missing, in the empty folder that was
+// there instead, and have mounted the disk then. The file is below it from then on, where
+// nobody removes it, and there again when the disk is missing the next time. So a file says
+// nothing that is older than the last look at the host's root.
+func (k Known) Accepts(o *Opened) bool {
+	at := o.marked()
+	return !at.IsZero() && !at.Add(coarse).Before(k.Seen)
+}
+
+// Accept removes the file of AcceptName, so that it counts once.
 func (o *Opened) Accept() error {
 	if err := o.root.Remove(AcceptName); err != nil {
 		return &Unusable{fmt.Sprintf("the workspace root %s has the file %s, and Menagerie cannot remove it: %v", o.path, AcceptName, err)}
@@ -220,11 +249,15 @@ func (e *Unusable) Error() string { return e.Message }
 // needs the workspace root while it cannot be used.
 const KindUnusable = "workspace-root-unreadable"
 
-// NotTheHosts is the Unusable of a root at path that is not the known one.
-func (k Known) NotTheHosts(path string) *Unusable {
+// NotTheHosts is the Unusable of a root that is not the known one.
+func (k Known) NotTheHosts(o *Opened) *Unusable {
 	what := fmt.Sprintf("none of the %d workspaces that were in it has its repository there", len(k.Folders))
 	if len(k.Folders) == 1 {
 		what = "the workspace that was in it does not have its repository there"
 	}
-	return &Unusable{fmt.Sprintf("the workspace root %s is another folder than before, and %s, so Menagerie concludes nothing from it and runs nothing there; mount the right folder again, or, when it was replaced on purpose, make an empty file %s in it, and Menagerie accepts it and forgets the workspaces that are not in it", path, what, AcceptName)}
+	again := "make an empty file"
+	if o.Marked() {
+		again = fmt.Sprintf("remove the file %s, which is older than the last look at the right folder and says nothing, and make a new empty file", AcceptName)
+	}
+	return &Unusable{fmt.Sprintf("the workspace root %s is another folder than before, and %s, so Menagerie concludes nothing from it and runs nothing there; mount the right folder again, or, when it was replaced on purpose, %s %s in it, and Menagerie accepts it and forgets the workspaces that are not in it", o.path, what, again, AcceptName)}
 }

@@ -137,6 +137,39 @@ func TestARootThatWasReplacedOnPurposeIsAccepted(t *testing.T) {
 	})
 }
 
+// TestTheFileIsRemovedFromTheHostsOwnRoot has someone make the file in the root that is the
+// host's already, as after the disk that was missing is back. The next listing removes it. One
+// that cannot be removed says nothing, and hides no workspace.
+func TestTheFileIsRemovedFromTheHostsOwnRoot(t *testing.T) {
+	for name, stays := range map[string]bool{"it goes": false, "it cannot be removed": true} {
+		t.Run(name, func(t *testing.T) {
+			if stays && os.Getuid() == 0 {
+				t.Skip("root removes a file from any folder")
+			}
+			inBubble(t, none, func(r *rig) {
+				r.session()
+				r.wants("a new session", "[alpha=no-container]")
+				r.ok(os.WriteFile(r.folder(workspace.AcceptName), nil, 0o644))
+				if stays {
+					r.ok(os.Chmod(r.root.Path(), 0o555))
+					defer func() { r.ok(os.Chmod(r.root.Path(), 0o755)) }()
+				}
+				r.containers <- "alpha"
+				time.Sleep(3 * time.Second)
+				if _, err := os.Lstat(r.folder(workspace.AcceptName)); os.IsNotExist(err) == stays {
+					r.Errorf("the file: %v", err)
+				}
+				r.wants("then", "")
+				time.Sleep(3 * time.Minute)
+				r.wants("and later", "")
+			}, func(r *rig) {
+				r.makes("alpha")
+				r.assigned(assignment("alpha"))
+			})
+		})
+	}
+}
+
 // TestAProcessThatStartsWithoutItsRootConcludesNothing has another folder in the place of the
 // workspace root as the agent's process starts, whose data know the folders and, after the
 // first start of this release, no root yet.
