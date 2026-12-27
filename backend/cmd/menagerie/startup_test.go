@@ -11,11 +11,13 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -53,7 +55,7 @@ func startState(t *testing.T) (*workspace.Root, *store.Store) {
 		t.Fatal(err)
 	}
 	record := `{"applications":[{"target":".","template":"` + startSource + `@1.0.0","source":"` + startSource + `","commit":"` + startCommit + `"}]}`
-	if err := os.WriteFile(filepath.Join(dir, "alpha", registry.RecordName), []byte(record), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "alpha", applied.FileName), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	root, err := workspace.NewRoot(dir)
@@ -119,7 +121,7 @@ func TestAStartChecksTheTemplatesWithNoRequest(t *testing.T) {
 	cfg := &config.Config{}
 	hosts, disconnect, err := connectAgent(ctx, controllerOptions(cfg, data, nil), agent.Options{
 		Host: func() agentprotocol.Host { return host(cfg, root) }, Jobs: jobs.NewManager(ctx, jobs.Options{}),
-		HostRequests: agent.HostRequests{Templates: registry.AgentChecks{Templates: &listed{}}},
+		HostRequests: agent.HostRequests{Templates: templatecheck.Checks{Templates: &listed{}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +157,7 @@ func TestAFirstStartGivesEveryWorkspaceTheConfiguredRepository(t *testing.T) {
 	if err := os.Mkdir(restored, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(restored, registry.RecordName), []byte(record), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(restored, applied.FileName), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{WorkspaceRepository: "ssh://git@git.example.invalid/example-org/workspace-backups.git"}

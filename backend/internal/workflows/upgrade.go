@@ -14,11 +14,10 @@ import (
 	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 )
@@ -29,10 +28,10 @@ type upgrading struct {
 	w        *Workflows
 	name     string
 	folder   string
-	template store.Template
-	remote   backups
+	template template
+	remote   backupOf
 	// previous is the version last applied before the job.
-	previous store.AppliedVersion
+	previous applied.State
 	// reanswer asks every question again, with the recorded answers as
 	// the defaults.
 	reanswer bool
@@ -46,14 +45,14 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	if failure != nil {
 		return failure
 	}
-	if tpl.CurrentCommit == "" && approved != "" {
+	if tpl.Version.Commit == "" && approved != "" {
 		// No commit is recorded for the current version yet: the job pins
 		// the one the descent check approved, so the template service
 		// refuses a tag moved since.
-		tpl.CurrentCommit = approved
+		tpl.Version.Commit = approved
 	}
-	fmt.Fprintf(run.Log(""), "upgrading from %s to template %s, version %s\n", from, tpl.ID, tpl.CurrentVersion)
-	target := tpl.ID + " " + tpl.CurrentVersion
+	fmt.Fprintf(run.Log(""), "upgrading from %s to template %s, version %s\n", from, tpl.ID, tpl.Version.Version)
+	target := tpl.ID + " " + tpl.Version.Version
 	run.Phase("backup-local-changes")
 	before, err := backup.CommitTracked(u.folder, u.name, fmt.Sprintf("Back up local changes before upgrading to %s", target))
 	if err != nil {
@@ -148,31 +147,31 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 // answers that the current version's commit descends from that commit. It
 // says what the workspace is upgraded from, and the commit a descent check
 // approved, if one ran.
-func (u *upgrading) forward(ctx context.Context, run *jobs.Run, tpl store.Template) (string, string, error) {
-	applied := u.previous
+func (u *upgrading) forward(ctx context.Context, run *jobs.Run, tpl template) (string, string, error) {
+	previous := u.previous
 	switch {
-	case applied.Version != "":
-		if !registry.Newer(tpl.CurrentVersion, applied.Version) {
-			return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("the workspace already has version %s, and template %s's current version is %s; nothing was upgraded", applied.Version, tpl.ID, tpl.CurrentVersion)}
+	case previous.Version != "":
+		if !applied.Newer(tpl.Version.Version, previous.Version) {
+			return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("the workspace already has version %s, and template %s's current version is %s; nothing was upgraded", previous.Version, tpl.ID, tpl.Version.Version)}
 		}
-		return "version " + applied.Version, "", nil
-	case applied.Commit == "":
-		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("neither the version nor the commit last applied to the workspace is known, so the upgrade cannot tell that version %s moves it forward; nothing was upgraded", tpl.CurrentVersion)}
+		return "version " + previous.Version, "", nil
+	case previous.Commit == "":
+		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("neither the version nor the commit last applied to the workspace is known, so the upgrade cannot tell that version %s moves it forward; nothing was upgraded", tpl.Version.Version)}
 	}
-	fmt.Fprintf(run.Log(""), "the workspace's applied version is unknown; asking whether version %s's commit descends from its applied commit %q\n", tpl.CurrentVersion, applied.Commit)
-	checked, err := u.w.opts.Templates.CheckSince(ctx, tpl.Address, tpl.CurrentTag, applied.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))
+	fmt.Fprintf(run.Log(""), "the workspace's applied version is unknown; asking whether version %s's commit descends from its applied commit %q\n", tpl.Version.Version, previous.Commit)
+	checked, err := u.w.opts.Templates.CheckSince(ctx, tpl.Address, tpl.Version.Tag, previous.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))
 	var unavailable *templates.UnavailableError
 	switch {
 	case errors.As(err, &unavailable):
-		return "", "", &jobs.Failure{Kind: KindTemplateUnavailable, Err: fmt.Errorf("the template service could not say whether version %s descends from the applied commit %q: %w; nothing was upgraded", tpl.CurrentVersion, applied.Commit, err)}
+		return "", "", &jobs.Failure{Kind: KindTemplateUnavailable, Err: fmt.Errorf("the template service could not say whether version %s descends from the applied commit %q: %w; nothing was upgraded", tpl.Version.Version, previous.Commit, err)}
 	case err != nil:
-		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("the template service refused to check version %s against the applied commit %q%s (%s); nothing was upgraded", tpl.CurrentVersion, applied.Commit, gitcreds.Phrase(tpl.Credential), refusalKind(err))}
-	case tpl.CurrentCommit != "" && checked.Commit != tpl.CurrentCommit:
-		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("version %s's tag is at commit %q, not the recorded %q; nothing was upgraded", tpl.CurrentVersion, checked.Commit, tpl.CurrentCommit)}
+		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("the template service refused to check version %s against the applied commit %q%s (%s); nothing was upgraded", tpl.Version.Version, previous.Commit, gitcreds.Phrase(tpl.Credential), refusalKind(err))}
+	case tpl.Version.Commit != "" && checked.Commit != tpl.Version.Commit:
+		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("version %s's tag is at commit %q, not the recorded %q; nothing was upgraded", tpl.Version.Version, checked.Commit, tpl.Version.Commit)}
 	case !*checked.Descends:
-		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("version %s's commit %q does not descend from the workspace's applied commit %q, so the upgrade would not move it forward; nothing was upgraded", tpl.CurrentVersion, checked.Commit, applied.Commit)}
+		return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("version %s's commit %q does not descend from the workspace's applied commit %q, so the upgrade would not move it forward; nothing was upgraded", tpl.Version.Version, checked.Commit, previous.Commit)}
 	}
-	return "commit " + applied.Commit, checked.Commit, nil
+	return "commit " + previous.Commit, checked.Commit, nil
 }
 
 // refusalKind names a template service refusal by its kind alone.
@@ -185,7 +184,7 @@ func refusalKind(err error) string {
 }
 
 // recordApplied records the applied version of a newly created workspace.
-func (w *Workflows) recordApplied(ctx context.Context, run *jobs.Run, name, folder string, tpl store.Template) {
+func (w *Workflows) recordApplied(ctx context.Context, run *jobs.Run, name, folder string, tpl template) {
 	applied := templateAppliedVersion(folder, tpl)
 	if err := w.opts.Data.SetAppliedVersion(context.WithoutCancel(ctx), name, applied); err != nil {
 		fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", applied.Version, err)
@@ -194,14 +193,14 @@ func (w *Workflows) recordApplied(ctx context.Context, run *jobs.Run, name, fold
 
 // templateAppliedVersion gives the template version the job pinned, with
 // its commit or the one the applied record names when the template's is unknown.
-func templateAppliedVersion(folder string, tpl store.Template) store.AppliedVersion {
-	commit := tpl.CurrentCommit
+func templateAppliedVersion(folder string, tpl template) applied.State {
+	commit := tpl.Version.Commit
 	if commit == "" {
-		if applied, err := registry.ReadApplied(folder); err == nil && registry.IsCommit(applied.Commit) {
-			commit = applied.Commit
+		if record, err := applied.Read(folder); err == nil && applied.IsCommit(record.Commit) {
+			commit = record.Commit
 		}
 	}
-	return store.AppliedVersion{Version: tpl.CurrentVersion, Commit: commit}
+	return applied.State{Version: tpl.Version.Version, Commit: commit}
 }
 
 // applyError describes a failed upgrade apply.

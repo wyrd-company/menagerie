@@ -62,7 +62,7 @@ func nothingRemoved(err error) bool {
 
 // saveBeforeDelete commits and backs up what the backup can hold. A folder with
 // no applied record has no backup.
-func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder, name string, to backups) error {
+func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder, name string, to backupOf) error {
 	if _, err := os.Lstat(filepath.Join(folder, backup.RecordName)); errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(run.Log(""), "the folder has no applied record, so it has no backup")
 		return nil

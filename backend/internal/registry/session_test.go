@@ -10,14 +10,15 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 )
 
 type testHosts struct {
 	*controller.Controller
-	agent AgentChecks
+	agent templatecheck.Checks
 }
 
-func newTestHosts(t *testing.T, service TemplateService) *testHosts {
+func newTestHosts(t *testing.T, service templatecheck.TemplateService) *testHosts {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	data, err := store.Open(filepath.Join(t.TempDir(), "sessions.db"))
@@ -32,7 +33,7 @@ func newTestHosts(t *testing.T, service TemplateService) *testHosts {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := &testHosts{Controller: c, agent: AgentChecks{Templates: service}}
+	fixture := &testHosts{Controller: c, agent: templatecheck.Checks{Templates: service}}
 	requests := agentsession.Requests{}
 	agentsession.Answers(requests, func(ctx context.Context, _ *agentsession.Session, p agentprotocol.ReadTemplateAddress) (agentprotocol.ReadTemplateAddressResult, error) {
 		return fixture.agent.ReadAddress(ctx, p)

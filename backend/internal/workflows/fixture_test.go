@@ -20,6 +20,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
@@ -654,7 +655,7 @@ func testData(t *testing.T) *store.Store {
 type fixedRemote struct{ remote *backup.Remote }
 
 // Remote is where a test pointed the registered repository, and any other as it is.
-func (f fixedRemote) Remote(repo store.BackupRepository) *backup.Remote {
+func (f fixedRemote) Remote(repo agentprotocol.BackupRepository) *backup.Remote {
 	if repo.ID == "backups" {
 		return f.remote
 	}

@@ -11,16 +11,17 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
-	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
 type waitingTemplateChecks struct {
-	registry.TemplateService
+	templatecheck.TemplateService
 	wait func(context.Context) error
 }
 
@@ -33,7 +34,7 @@ func (s waitingTemplateChecks) ListVersions(ctx context.Context, _ string, _ *te
 }
 
 type waitingBackupFit struct {
-	backuprepos.Credentials
+	backups.Credentials
 	wait func(context.Context) error
 }
 
@@ -79,8 +80,8 @@ func TestAbandonedHostChecksEndOnTheAgent(t *testing.T) {
 					return ctx.Err()
 				}
 				connectHost(t, c, "local", agent.HostRequests{
-					Templates: registry.AgentChecks{Templates: waitingTemplateChecks{wait: wait}},
-					Backups:   &backuprepos.Registry{Credentials: waitingBackupFit{wait: wait}},
+					Templates: templatecheck.Checks{Templates: waitingTemplateChecks{wait: wait}},
+					Backups:   &backups.Repositories{Credentials: waitingBackupFit{wait: wait}},
 				}, nil, nil, nil)
 				start := time.Now()
 				err := tc.call(t.Context(), c)
@@ -124,7 +125,7 @@ func (s stalledRepositoryReads) Check(ctx context.Context, _, _ string, _ *templ
 func TestTemplateCheckDeadlinesNameTheWaitInTheHTTPRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, route, request string
-		service                      registry.TemplateService
+		service                      templatecheck.TemplateService
 	}{
 		{"parse", http.MethodPost, "/api/templates/addresses", `{"address":"` + kitAddress + `"}`, waitingTemplateChecks{wait: func(ctx context.Context) error {
 			<-ctx.Done()
@@ -150,7 +151,7 @@ func TestTemplateCheckDeadlinesNameTheWaitInTheHTTPRefusal(t *testing.T) {
 				c := hostController(t, &fixture{server: &Server{}}, nil, nil)
 				connectHost(t, c, "local", agent.HostRequests{
 					Credentials: offeredCredentials{apps: []gitcreds.App{{Name: "kit-app"}}},
-					Templates:   registry.AgentChecks{Templates: tc.service, Credentials: acceptAll{}},
+					Templates:   templatecheck.Checks{Templates: tc.service, Credentials: acceptAll{}},
 				}, nil, nil, nil)
 				s := New(Options{Hosts: c, Registry: &registry.Registry{Data: data, Hosts: c}})
 				start := time.Now()

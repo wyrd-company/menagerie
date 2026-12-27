@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
@@ -44,7 +45,7 @@ func folders(t *testing.T, r *Registry, rootDir string, records map[string]strin
 		if record == "" {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(rootDir, name, RecordName), []byte(record), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(rootDir, name, applied.FileName), []byte(record), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,7 +134,7 @@ func TestTheFirstStartImportsEachWorkspacesAppliedVersionOnce(t *testing.T) {
 	}
 	// Once imported, a record edited later, and a later start, import
 	// nothing.
-	if err := os.WriteFile(filepath.Join(rootDir, "beta", RecordName), []byte(toha(kit, "1.1.0", at110)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(rootDir, "beta", applied.FileName), []byte(toha(kit, "1.1.0", at110)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	logged = nil

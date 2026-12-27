@@ -17,6 +17,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -49,7 +50,7 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 		t.Fatalf("registration before a host offers its credential: %d %s", resp.StatusCode, data)
 	}
 	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}, Apps: githubapp.Apps{{Name: "a"}}}
-	connectHost(t, c, "local", agent.HostRequests{Backups: &backuprepos.Registry{Credentials: source}, Credentials: source}, nil, nil, nil)
+	connectHost(t, c, "local", agent.HostRequests{Backups: &backups.Repositories{Credentials: source}, Credentials: source}, nil, nil, nil)
 
 	resp, data = f.do(t, "POST", "/api/backup-repositories", `{"name":"Example backups","url":"`+url+`","credential":`+key+`,"check":true}`)
 	if checked := decode[backupBody](t, data); resp.StatusCode != http.StatusOK || checked.ID != "example-backups" {
@@ -143,7 +144,7 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	}
 	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}, Apps: githubapp.Apps{{Name: "sample-org", Server: "https://git.example.invalid"}}}
 	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: f.server.opts.Hosts.CheckBackupRepository}
-	f.hostOptions.Backups = &backuprepos.Registry{Credentials: source}
+	f.hostOptions.Backups = &backups.Repositories{Credentials: source}
 	f.hostOptions.Credentials = source
 	f.connectLocal(t)
 	ctx := context.Background()
@@ -210,7 +211,7 @@ func TestCredentialChangeChecksAnEarlierBackupURLAsItWasStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}}
-	f.hostOptions.Backups = &backuprepos.Registry{Credentials: source}
+	f.hostOptions.Backups = &backups.Repositories{Credentials: source}
 	f.hostOptions.Credentials = source
 	f.connectLocal(t)
 	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: f.server.opts.Hosts.CheckBackupRepository}

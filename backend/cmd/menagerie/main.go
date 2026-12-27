@@ -33,6 +33,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/commits"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
@@ -46,6 +47,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/registrycreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/t3code"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 	"github.com/wyrd-company/menagerie/backend/internal/workflows"
@@ -132,7 +134,10 @@ func run(configPath string) error {
 	}
 	credentials := gitCredentials(cfg, apps)
 	manager := jobs.NewManager(ctx, jobs.Options{Limits: jobLimits(cfg)})
-	commitJobs := newCommits(root, &backuprepos.Registry{Data: data, Credentials: credentials}, manager)
+	repositories := &backups.Repositories{Credentials: credentials, Assigned: func(ctx context.Context, workspace string) (agentprotocol.Assignment, error) {
+		return controller.Assignment(ctx, data, workspace)
+	}}
+	commitJobs := newCommits(root, repositories, manager)
 	client, err := clientPath()
 	if err != nil {
 		return err
@@ -466,8 +471,8 @@ func hostRequests(cfg *config.Config, root *workspace.Root, runtime *devcontaine
 		// Feature's service user.
 		PairingTokens: t3code.NewMinter(runtime.Docker()),
 		Policies:      policySource, Credentials: credentials,
-		Templates: registry.AgentChecks{Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials},
-		Backups:   &backuprepos.Registry{Credentials: credentials},
+		Templates: templatecheck.Checks{Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials},
+		Backups:   &backups.Repositories{Credentials: credentials},
 	}
 }
 
@@ -482,11 +487,10 @@ func signedIn(server *api.Server, c config.OIDC) (http.Handler, error) {
 	return authn.Wrap(server), nil
 }
 
-// newCommits composes the commit operation, whose own commits back up to the
-// repository each workspace has in backups' data.
-func newCommits(root *workspace.Root, backups *backuprepos.Registry, manager *jobs.Manager) *commits.Commits {
-	return commits.New(commits.Options{Root: root, Remote: backups, Jobs: manager,
-		Assigned: func(a agentprotocol.Assignment) commits.Remote { return backups.Assigned(a) }})
+// newCommits composes the commit operation, which backs up to repositories.
+func newCommits(root *workspace.Root, repositories *backups.Repositories, manager *jobs.Manager) *commits.Commits {
+	return commits.New(commits.Options{Root: root, Remote: repositories, Jobs: manager,
+		Assigned: func(a agentprotocol.Assignment) commits.Remote { return repositories.For(a) }})
 }
 
 // hostOperations are what the agent of this host does for a start-job, and the
@@ -499,7 +503,7 @@ func hostOperations(cfg *config.Config, root *workspace.Root, data *store.Store,
 		Root:      root,
 		Data:      data,
 		Templates: templates.New(cfg.TemplateService.Socket),
-		Remotes:   &backuprepos.Registry{Data: data, Credentials: credentials},
+		Remotes:   &backups.Repositories{Credentials: credentials},
 		Runtime:   steps,
 		Hooks:     hooks,
 	}

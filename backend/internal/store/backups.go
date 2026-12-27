@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/credential"
 )
 
 // BackupRepository is a registered backup repository: its permanent id, its
@@ -27,17 +29,9 @@ type BackupRepository struct {
 	Workspaces []string
 }
 
-// Credential is what a backup repository's transfers authenticate with: a
-// GitHub App by its configured name, or an SSH key by its public key in
-// authorized-keys form with no comment. The zero Credential is a
-// registration from an earlier release, whose URL chooses its credential.
-type Credential struct {
-	App string
-	Key string
-}
-
-// IsZero reports whether c names no credential.
-func (c Credential) IsZero() bool { return c == Credential{} }
+// Credential is what a template's or a backup repository's Git connections
+// authenticate with.
+type Credential = credential.Credential
 
 // ErrNoBackupRepository means no backup repository has that id.
 var ErrNoBackupRepository = errors.New("no registered backup repository has this id")

@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -138,9 +140,9 @@ func world(t *testing.T) (*Registry, *fakeService, string) {
 	return &Registry{Data: data, Hosts: newTestHosts(t, f), Root: root, Now: func() time.Time { return testNow }}, f, rootDir
 }
 
-func checkOf(t *testing.T, err error) *CheckError {
+func checkOf(t *testing.T, err error) *templatecheck.CheckError {
 	t.Helper()
-	var check *CheckError
+	var check *templatecheck.CheckError
 	if !errors.As(err, &check) {
 		t.Fatalf("not a check refusal: %v", err)
 	}
@@ -189,25 +191,25 @@ func TestEachCheckRefusesInOrderAndNamesItself(t *testing.T) {
 		check   string
 		message string
 	}{
-		{"address", "/srv/kit", nil, CheckAddress, "not a remote Git address"},
+		{"address", "/srv/kit", nil, templatecheck.CheckAddress, "not a remote Git address"},
 		{"listing refused", kit, func(f *fakeService) {
 			f.refuse["versions "+kit] = &templates.Error{Kind: "template-resolve-failed", Message: "https://git.example.invalid refused"}
-		}, CheckFetch, "refused or failed"},
+		}, templatecheck.CheckFetch, "refused or failed"},
 		{"repository missing", kit, func(f *fakeService) {
 			f.refuse["versions "+kit] = &templates.Error{Kind: "template-not-found", Message: "gone"}
-		}, CheckFetch, "no such repository"},
-		{"no version", kit, func(f *fakeService) { f.versions[kit] = []templates.Version{} }, CheckVersion, "has no version"},
-		{"ref not a version", kit + "@main", nil, CheckVersion, "not a version's tag"},
-		{"version not fetched", kit, func(f *fakeService) { delete(f.checked, kit+"@1.2.0") }, CheckFetch, "could not be fetched"},
+		}, templatecheck.CheckFetch, "no such repository"},
+		{"no version", kit, func(f *fakeService) { f.versions[kit] = []templates.Version{} }, templatecheck.CheckVersion, "has no version"},
+		{"ref not a version", kit + "@main", nil, templatecheck.CheckVersion, "not a version's tag"},
+		{"version not fetched", kit, func(f *fakeService) { delete(f.checked, kit+"@1.2.0") }, templatecheck.CheckFetch, "could not be fetched"},
 		{"manifest", kit, func(f *fakeService) {
 			f.refuse["check "+kit+"@1.2.0"] = &templates.Error{Kind: "template-invalid", Message: "template.yml"}
-		}, CheckRead, "could not be read"},
+		}, templatecheck.CheckRead, "could not be read"},
 		{"link", kit, func(f *fakeService) {
 			f.refuse["check "+kit+"@1.2.0"] = &templates.Error{Kind: "unsafe-template-link", Message: "link"}
-		}, CheckRead, "outside its repository"},
+		}, templatecheck.CheckRead, "outside its repository"},
 		{"definition", kit, func(f *fakeService) {
 			f.checked[kit+"@1.2.0"] = templates.Checked{Source: kit, Commit: "c120000000000000000000000000000000000000"}
-		}, CheckDefinition, ".devcontainer/devcontainer.json"},
+		}, templatecheck.CheckDefinition, ".devcontainer/devcontainer.json"},
 	} {
 		// A check alone refuses exactly as a registration does.
 		for _, checkOnly := range []bool{false, true} {
@@ -241,7 +243,7 @@ func TestACheckAloneStoresNothingAndARegistrationChecksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := `{"applications":[{"target":".","template":"` + kit + `@1.0.0","source":"` + kit + `","commit":null}]}`
-	if err := os.WriteFile(filepath.Join(folder, RecordName), []byte(record), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Data.Discover(ctx, []string{"alpha"}); err != nil {
@@ -266,7 +268,7 @@ func TestACheckAloneStoresNothingAndARegistrationChecksAgain(t *testing.T) {
 	// A registration trusts no earlier check: the definition is gone now.
 	calls := len(f.calls)
 	f.checked[kit+"@1.2.0"] = templates.Checked{Source: kit, Commit: "c120000000000000000000000000000000000000"}
-	if check := checkOf(t, errOf(r.Register(ctx, "Sample kit", kit, "alpine:3.22", store.Credential{}, false))); check.Check != CheckDefinition {
+	if check := checkOf(t, errOf(r.Register(ctx, "Sample kit", kit, "alpine:3.22", store.Credential{}, false))); check.Check != templatecheck.CheckDefinition {
 		t.Fatalf("%+v", check)
 	}
 	for _, route := range []string{"address " + kit, "versions " + kit, "check " + kit + "@1.2.0"} {
@@ -384,7 +386,7 @@ func TestRegistrationJoinsTheWorkspacesOfItsSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		record := `{"applications":[{"target":".","template":"` + source + `@v1","source":"` + source + `","commit":null}]}`
-		if err := os.WriteFile(filepath.Join(folder, RecordName), []byte(record), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -419,7 +421,7 @@ func TestATemplateMovesOnlyForwardToACheckedVersion(t *testing.T) {
 		}
 	}
 	f.checked[kit+"@1.2.0"] = templates.Checked{Source: kit, Commit: "c120000000000000000000000000000000000000"}
-	if check := checkOf(t, errOf(r.Upgrade(ctx, "kit", "1.2.0", false))); check.Check != CheckDefinition {
+	if check := checkOf(t, errOf(r.Upgrade(ctx, "kit", "1.2.0", false))); check.Check != templatecheck.CheckDefinition {
 		t.Fatalf("%+v", check)
 	}
 	if tpl, _ := r.Data.Template(ctx, "kit"); tpl.CurrentVersion != "1.1.0" {
@@ -464,7 +466,7 @@ func TestACheckOfAnUpgradeStoresNothingAndTheUpgradeChecksAgain(t *testing.T) {
 	calls := len(f.calls)
 	f.checked[kit+"@1.2.0"] = templates.Checked{Source: kit, Commit: "c120000000000000000000000000000000000000"}
 	for _, checkOnly := range []bool{true, false} {
-		if check := checkOf(t, errOf(r.Upgrade(ctx, "kit", "1.2.0", checkOnly))); check.Check != CheckDefinition {
+		if check := checkOf(t, errOf(r.Upgrade(ctx, "kit", "1.2.0", checkOnly))); check.Check != templatecheck.CheckDefinition {
 			t.Fatalf("check=%t: %+v", checkOnly, check)
 		}
 	}
@@ -608,11 +610,11 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 	// fetch.
 	f.credentials = nil
 	check := checkOf(t, errOf(r.Register(ctx, "Other", otherAddress, "", store.Credential{App: "sample-other"}, true)))
-	if check.Check != CheckCredential || check.Message != "GitHub App sample-other does not serve the URL" || len(f.credentials) != 0 {
+	if check.Check != templatecheck.CheckCredential || check.Message != "GitHub App sample-other does not serve the URL" || len(f.credentials) != 0 {
 		t.Fatalf("%+v %v", check, f.credentials)
 	}
 	check = checkOf(t, errOf(r.Register(ctx, "Other", otherAddress, "", store.Credential{App: "sample-org", Key: sampleKey}, true)))
-	if check.Check != CheckCredential {
+	if check.Check != templatecheck.CheckCredential {
 		t.Fatalf("%+v", check)
 	}
 	// An App that fits but cannot authenticate fails the credential check
@@ -622,7 +624,7 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 		errOf(r.Register(ctx, "Other", otherAddress, "", app, true)),
 		errOf(r.SetCredential(ctx, tpl.ID, app, true)),
 	} {
-		if check := checkOf(t, err); check.Check != CheckCredential || check.Message != fit.unauthenticated["sample-org"] || len(f.credentials) != 0 {
+		if check := checkOf(t, err); check.Check != templatecheck.CheckCredential || check.Message != fit.unauthenticated["sample-org"] || len(f.credentials) != 0 {
 			t.Fatalf("%+v %v", check, f.credentials)
 		}
 	}
@@ -631,7 +633,7 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 	f.refuse["check "+kit+"@1.2.0"] = &templates.Error{Status: 422, Kind: "template-resolve-failed", Message: "refused"}
 	key := store.Credential{Key: sampleKey}
 	check = checkOf(t, errOf(r.SetCredential(ctx, tpl.ID, key, false)))
-	if check.Check != CheckFetch || !strings.Contains(check.Message, "with SSH key SHA256:") {
+	if check.Check != templatecheck.CheckFetch || !strings.Contains(check.Message, "with SSH key SHA256:") {
 		t.Fatalf("%+v", check)
 	}
 	if got, _ := r.Data.Template(ctx, tpl.ID); got.Credential != app {
@@ -639,7 +641,7 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 	}
 	// Without a credential check, only the zero credential is taken.
 	r.Hosts.(*testHosts).agent.Credentials = nil
-	if check := checkOf(t, errOf(r.Register(ctx, "Other", otherAddress, "", app, true))); check.Check != CheckCredential {
+	if check := checkOf(t, errOf(r.Register(ctx, "Other", otherAddress, "", app, true))); check.Check != templatecheck.CheckCredential {
 		t.Fatalf("%+v", check)
 	}
 }
@@ -684,7 +686,7 @@ func TestATemplatesCredentialChangesOnceItsChecksPass(t *testing.T) {
 	delete(f.refuse, "versions "+kit)
 	// The current version's tag gone, the change is refused.
 	f.versions[kit] = f.versions[kit][:1]
-	if check := checkOf(t, errOf(r.SetCredential(ctx, tpl.ID, store.Credential{App: "sample-org"}, false))); check.Check != CheckVersion {
+	if check := checkOf(t, errOf(r.SetCredential(ctx, tpl.ID, store.Credential{App: "sample-org"}, false))); check.Check != templatecheck.CheckVersion {
 		t.Fatalf("%+v", check)
 	}
 	if _, err := r.SetCredential(ctx, "absent", key, false); !errors.Is(err, store.ErrNoTemplate) {

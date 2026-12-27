@@ -17,12 +17,11 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -54,11 +53,11 @@ func (w *Workflows) applyBranch(_ context.Context, command agentprotocol.StartJo
 	}
 	a := &applying{w: w, name: name, folder: folder, branch: parameters.Branch, remote: w.backups(command.Assignment), applied: appliedOf(command.Assignment)}
 	if known := parameters.Template; known != nil {
-		template := templateOf(command.Assignment, agentprotocol.PinnedVersion{Version: known.CurrentVersion})
+		tpl := templateOf(command.Assignment, agentprotocol.PinnedVersion{Version: known.CurrentVersion})
 		for _, v := range known.Versions {
-			template.Versions = append(template.Versions, store.Version{Version: v.Version, Tag: v.Tag, Commit: given(v.Commit)})
+			a.versions = append(a.versions, applied.Version{Version: v.Version, Tag: v.Tag, Commit: given(v.Commit)})
 		}
-		a.template, a.moved = &template, known.CurrentMoved
+		a.template, a.moved = &tpl, known.CurrentMoved
 	}
 	return a.run, nil
 }
@@ -73,14 +72,15 @@ type applying struct {
 	name   string
 	folder string
 	branch string
-	remote backups
-	// template is the workspace's registered template with the versions its
-	// checks found, nil for none, and moved says that the tag of its current
-	// version has moved.
-	template *store.Template
+	remote backupOf
+	// template is the workspace's registered template at its current version, nil
+	// for none, versions are those its checks found, and moved says that the tag of
+	// the current one has moved.
+	template *template
+	versions []applied.Version
 	moved    bool
 	// applied is the version last applied before the job.
-	applied store.AppliedVersion
+	applied applied.State
 	// running is whether the devcontainer ran before the apply stopped
 	// it; stopped is whether the apply has left it stopped.
 	running, stopped bool
@@ -90,7 +90,7 @@ type applying struct {
 }
 
 type appliedVersionChange struct {
-	previous, next store.AppliedVersion
+	previous, next applied.State
 }
 
 func (a *applying) run(ctx context.Context, run *jobs.Run) error {
@@ -294,7 +294,7 @@ func (a *applying) plan(ctx context.Context, run *jobs.Run, fetched, head plumbi
 // forward reads, before anything is written, only the applied record a
 // planned merge would leave, when it changes the record. The workspace
 // must have a registered template; the record must be a file of at most
-// recordLimit bytes that Toha can read; the one rule (registry.RecordVersion)
+// recordLimit bytes that Toha can read; the one rule (applied.VersionOf)
 // must give it a version: of the template's source, at a full object id,
 // the found version whose tag is at that commit, the ref's when the ref is
 // a version; that version must not be the current version while its tag
@@ -305,7 +305,7 @@ func (a *applying) plan(ctx context.Context, run *jobs.Run, fetched, head plumbi
 // or commits, quoted. It returns the stored applied version and the one
 // the record gives, or nil when the merge leaves the record as it is.
 func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*appliedVersionChange, error) {
-	change, err := plan.Change(a.folder, registry.RecordName, recordLimit)
+	change, err := plan.Change(a.folder, applied.FileName, recordLimit)
 	if err != nil {
 		return nil, &jobs.Failure{Kind: KindApplyFailed, Err: fmt.Errorf("reading the applied record branch %s would write failed: %w; nothing was applied", a.branch, err)}
 	}
@@ -313,15 +313,15 @@ func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*appliedVers
 		return nil, nil
 	}
 	refuse := func(format string, args ...any) error {
-		return &backup.NotApplicableError{Reason: fmt.Sprintf(format, args...), Paths: []string{registry.RecordName}}
+		return &backup.NotApplicableError{Reason: fmt.Sprintf(format, args...), Paths: []string{applied.FileName}}
 	}
 	if a.template == nil {
 		return nil, refuse("the branch changes the applied record of workspace %s, which has no registered template to check it against", a.name)
 	}
-	tpl, applied := *a.template, a.applied
-	was := "version " + applied.Version
-	if applied.Version == "" {
-		was = fmt.Sprintf("an unknown version at commit %q", applied.Commit)
+	tpl, previous := *a.template, a.applied
+	was := "version " + previous.Version
+	if previous.Version == "" {
+		was = fmt.Sprintf("an unknown version at commit %q", previous.Commit)
 	}
 	switch {
 	case !change.After.Present:
@@ -331,49 +331,49 @@ func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*appliedVers
 	case change.After.TooLarge:
 		return nil, refuse("the branch leaves an applied record larger than %d bytes, where the workspace has %s", recordLimit, was)
 	}
-	record, err := registry.ParseApplied(change.After.Data)
+	record, err := applied.Parse(change.After.Data)
 	if err != nil {
 		return nil, refuse("the branch leaves an applied record Toha cannot read (%v), where the workspace has %s", err, was)
 	}
 	// One rule gives every applied version taken from a record: the found
 	// version whose tag is at the record's commit, the ref's when the ref
 	// is a version.
-	found, err := registry.RecordVersion(record, tpl)
+	found, err := applied.VersionOf(record, applied.Template{ID: tpl.ID, Source: tpl.Source, Versions: a.versions})
 	if err != nil {
 		return nil, refuse("the branch's applied record gives no version: %v; the workspace has %s", err, was)
 	}
-	if found.Version == tpl.CurrentVersion && a.moved {
+	if found.Version == tpl.Version.Version && a.moved {
 		return nil, refuse("the branch's applied record names version %s, whose tag has moved since Menagerie recorded it; upgrade the template to that version again first", found.Version)
 	}
-	out := &appliedVersionChange{previous: applied, next: store.AppliedVersion{Version: found.Version, Commit: record.Commit}}
-	if applied.Version != "" {
-		if registry.Newer(applied.Version, found.Version) {
-			return nil, refuse("the branch's applied record names version %s, older than the workspace's version %s", found.Version, applied.Version)
+	out := &appliedVersionChange{previous: previous, next: applied.State{Version: found.Version, Commit: record.Commit}}
+	if previous.Version != "" {
+		if applied.Newer(previous.Version, found.Version) {
+			return nil, refuse("the branch's applied record names version %s, older than the workspace's version %s", found.Version, previous.Version)
 		}
 		return out, nil
 	}
 	// An unknown applied version moves only to a record whose commit
 	// descends from the applied commit.
-	if applied.Commit == "" {
+	if previous.Commit == "" {
 		return nil, refuse("the branch's applied record names version %s at commit %q, and the workspace's applied version and commit are not known, so it cannot be told to move forward", found.Version, record.Commit)
 	}
-	checked, err := a.w.opts.Templates.CheckSince(ctx, tpl.Address, found.Tag, applied.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))
+	checked, err := a.w.opts.Templates.CheckSince(ctx, tpl.Address, found.Tag, previous.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))
 	var unavailable *templates.UnavailableError
 	switch {
 	case errors.As(err, &unavailable):
-		return nil, &jobs.Failure{Kind: KindTemplateUnavailable, Err: fmt.Errorf("the template service could not say whether version %s descends from the applied commit %q: %w; nothing was applied", found.Version, applied.Commit, err)}
+		return nil, &jobs.Failure{Kind: KindTemplateUnavailable, Err: fmt.Errorf("the template service could not say whether version %s descends from the applied commit %q: %w; nothing was applied", found.Version, previous.Commit, err)}
 	case err != nil:
-		return nil, refuse("the template service refused to check version %s against the applied commit %q%s (%s)", found.Version, applied.Commit, gitcreds.Phrase(tpl.Credential), refusalKind(err))
+		return nil, refuse("the template service refused to check version %s against the applied commit %q%s (%s)", found.Version, previous.Commit, gitcreds.Phrase(tpl.Credential), refusalKind(err))
 	case checked.Commit != record.Commit:
 		return nil, refuse("the branch's applied record names version %s at commit %q, but its tag is now at commit %q", found.Version, record.Commit, checked.Commit)
 	case !*checked.Descends:
-		return nil, refuse("the branch's applied record names version %s at commit %q, which does not descend from the workspace's applied commit %q", found.Version, record.Commit, applied.Commit)
+		return nil, refuse("the branch's applied record names version %s at commit %q, which does not descend from the workspace's applied commit %q", found.Version, record.Commit, previous.Commit)
 	}
 	return out, nil
 }
 
 // recordLimit bounds the applied record Apply branch reads.
-var recordLimit int64 = registry.MaxRecord
+var recordLimit int64 = applied.MaxRecord
 
 // refusal lists a refused apply's paths in the console and is its job
 // failure.

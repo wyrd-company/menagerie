@@ -26,6 +26,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
@@ -34,6 +35,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/t3code"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -388,7 +390,7 @@ func TestTemplateRequestsSelectTheFirstHostOfferingTheCredential(t *testing.T) {
 	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
 	a, b, z := agentTemplates("1.0.0"), agentTemplates("1.1.0"), agentTemplates("1.2.0")
 	connect := func(name string, svc *agentTemplateFixture, app string) {
-		connectHost(t, c, name, agent.HostRequests{Templates: registry.AgentChecks{Templates: svc, Credentials: acceptAll{}}, Credentials: offeredCredentials{apps: []gitcreds.App{{Name: app}}}}, nil, nil, nil)
+		connectHost(t, c, name, agent.HostRequests{Templates: templatecheck.Checks{Templates: svc, Credentials: acceptAll{}}, Credentials: offeredCredentials{apps: []gitcreds.App{{Name: app}}}}, nil, nil, nil)
 	}
 	connect("z-host", z, "kit-app")
 	connect("a-host", a, "different")
@@ -425,7 +427,7 @@ func TestNullTemplateCredentialDistinguishesNewAndEarlierRegistrations(t *testin
 		t.Fatal(err)
 	}
 	creds := &gitcreds.Source{Apps: githubapp.Apps{{Name: "kit-app", Server: "https://git.example.invalid", Minter: app}}}
-	connectHost(t, c, "local", agent.HostRequests{Templates: registry.AgentChecks{Templates: service, Credentials: creds}}, []agentprotocol.Credential{{GitHubApp: "kit-app"}}, nil, nil)
+	connectHost(t, c, "local", agent.HostRequests{Templates: templatecheck.Checks{Templates: service, Credentials: creds}}, []agentprotocol.Credential{{GitHubApp: "kit-app"}}, nil, nil)
 	resp, body := f.do(t, http.MethodPost, "/api/templates", `{"name":"Kit","address":"`+kitAddress+`"}`)
 	assertRefusal(t, resp.StatusCode, body, 422, "template-check-failed", "credential", "choose the GitHub App for the repository: kit-app, or another App on its server")
 	if service.lists.Load() != 0 {
@@ -450,7 +452,7 @@ func TestTemplateVersionCheckRecordsTheAgentRefusalKind(t *testing.T) {
 	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
 	service := agentTemplates("1.1.0")
 	service.listErr = &templates.Error{Status: 422, Kind: "template-not-found", Message: "private Git URL"}
-	connectHost(t, c, "local", agent.HostRequests{Templates: registry.AgentChecks{Templates: service}}, nil, nil, nil)
+	connectHost(t, c, "local", agent.HostRequests{Templates: templatecheck.Checks{Templates: service}}, nil, nil, nil)
 	resp, body := f.do(t, http.MethodPost, "/api/templates", `{"name":"Kit","address":"`+kitAddress+`"}`)
 	if got := decode[checkBody](t, body).Error; resp.StatusCode != 422 || got.Kind != "template-check-failed" || got.Check != "fetch" || strings.Contains(got.Message, "private Git URL") {
 		t.Fatalf("registration refusal: %d %s", resp.StatusCode, body)
@@ -510,8 +512,8 @@ func TestTemplateScheduleWaitsForAHostAndUsesTheWorkspaceHost(t *testing.T) {
 		t.Fatalf("the schedule recorded a check with no host: %+v", tpl)
 	}
 	a, z := agentTemplates("1.1.0"), agentTemplates("1.2.0")
-	connectHost(t, c, "z-host", agent.HostRequests{Templates: registry.AgentChecks{Templates: z}}, nil, nil, nil)
-	connectHost(t, c, "a-host", agent.HostRequests{Templates: registry.AgentChecks{Templates: a}}, nil, nil, nil)
+	connectHost(t, c, "z-host", agent.HostRequests{Templates: templatecheck.Checks{Templates: z}}, nil, nil, nil)
+	connectHost(t, c, "a-host", agent.HostRequests{Templates: templatecheck.Checks{Templates: a}}, nil, nil, nil)
 	tick()
 	if !await(func() bool { return read().Newest() == "1.2.0" }) || a.lists.Load() != 0 {
 		t.Fatalf("the schedule did not use the workspace host: a=%d z=%d", a.lists.Load(), z.lists.Load())
@@ -577,8 +579,8 @@ func TestSSHOffersChangeDuringAnOpenSession(t *testing.T) {
 	service := agentTemplates("1.1.0")
 	choices := &liveChoices{}
 	wrongKey := "ssh-ed25519 OTHER-KEY"
-	connectHost(t, c, "a-host", agent.HostRequests{Credentials: offeredCredentials{keys: []gitcreds.Key{{PublicKey: wrongKey}}}, Templates: registry.AgentChecks{Templates: agentTemplates("2.0.0")}}, nil, nil, nil)
-	stop := connectHost(t, c, "local", agent.HostRequests{Credentials: choices, Templates: registry.AgentChecks{Templates: service, Credentials: acceptAll{}}}, nil, nil, nil)
+	connectHost(t, c, "a-host", agent.HostRequests{Credentials: offeredCredentials{keys: []gitcreds.Key{{PublicKey: wrongKey}}}, Templates: templatecheck.Checks{Templates: agentTemplates("2.0.0")}}, nil, nil, nil)
+	stop := connectHost(t, c, "local", agent.HostRequests{Credentials: choices, Templates: templatecheck.Checks{Templates: service, Credentials: acceptAll{}}}, nil, nil, nil)
 	request := `{"name":"Kit","address":"` + kitAddress + `","credential":{"sshKey":"` + sampleTemplateKey + `"},"check":true}`
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(sampleTemplateKey))
 	if err != nil {
@@ -632,7 +634,7 @@ func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 		_ = (*wire.Load()).Close()
 		return nil, nil
 	}}}, nil, dial, nil)
-	connectHost(t, c, "z-host", agent.HostRequests{Credentials: choices, Templates: registry.AgentChecks{Templates: service}}, nil, nil, nil)
+	connectHost(t, c, "z-host", agent.HostRequests{Credentials: choices, Templates: templatecheck.Checks{Templates: service}}, nil, nil, nil)
 	for _, name := range []string{"One", "Two"} {
 		if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: name, Address: kitAddress, Source: name, Credential: store.Credential{Key: sampleTemplateKey}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
 			t.Fatal(err)
@@ -682,8 +684,8 @@ func TestStoredTemplateCredentialGoesToItsHostWithoutARegistrationFit(t *testing
 				right.listErr = &templates.Error{Status: 422, Kind: "template-resolve-failed"}
 				right.checkErr = right.listErr
 			}
-			connectHost(t, c, "a-host", agent.HostRequests{Templates: registry.AgentChecks{Templates: first}}, nil, nil, nil)
-			connectHost(t, c, "b-host", agent.HostRequests{Credentials: credentials, Templates: registry.AgentChecks{Templates: right, Credentials: credentials}}, nil, nil, nil)
+			connectHost(t, c, "a-host", agent.HostRequests{Templates: templatecheck.Checks{Templates: first}}, nil, nil, nil)
+			connectHost(t, c, "b-host", agent.HostRequests{Credentials: credentials, Templates: templatecheck.Checks{Templates: right, Credentials: credentials}}, nil, nil, nil)
 			if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Kit", Address: kitAddress, Source: kitAddress, Credential: store.Credential{App: "kit-app"}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CheckedAt: time.Now(), Versions: []store.Version{{Version: "1.1.0", Tag: "1.1.0", Commit: commitOf("1.1.0")}}}, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -970,7 +972,7 @@ func TestEarlierBackupCheckPrefersItsWorkspaceHostThenTheFirstConnectedHost(t *t
 	f := newFixture(t, nil)
 	c := hostController(t, f, func(context.Context, string) (string, error) { return "z-host", nil }, nil)
 	connect := func(host string) func() {
-		return connectHost(t, c, host, agent.HostRequests{Backups: &backuprepos.Registry{Credentials: testBackupFit(host)}}, nil, nil, nil)
+		return connectHost(t, c, host, agent.HostRequests{Backups: &backups.Repositories{Credentials: testBackupFit(host)}}, nil, nil, nil)
 	}
 	stop := connect("z-host")
 	connect("a-host")

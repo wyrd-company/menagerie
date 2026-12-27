@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
@@ -225,12 +226,12 @@ func upgrade(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 	if err != nil {
 		return nil, err
 	}
-	applied, err := tx.AppliedVersion(req.Workspace)
+	last, err := tx.AppliedVersion(req.Workspace)
 	if err != nil {
 		return nil, err
 	}
-	if applied.Version != "" && !registry.Newer(template.CurrentVersion, applied.Version) {
-		return nil, refuse(http.StatusConflict, KindUpgradeNotNeeded, "workspace %s already has version %s of template %s, whose current version is %s", req.Workspace, applied.Version, template.ID, template.CurrentVersion)
+	if last.Version != "" && !applied.Newer(template.CurrentVersion, last.Version) {
+		return nil, refuse(http.StatusConflict, KindUpgradeNotNeeded, "workspace %s already has version %s of template %s, whose current version is %s", req.Workspace, last.Version, template.ID, template.CurrentVersion)
 	}
 	if template.CurrentMoved() {
 		return nil, moved(template)

@@ -15,7 +15,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -30,15 +32,23 @@ func open(t *testing.T) *store.Store {
 	return s
 }
 
-func host(t *testing.T) (*backuptest.Host, *Registry) {
+// rig is a registry whose host runs its checks with the credentials of checks.
+type rig struct {
+	*Registry
+	checks *backups.Repositories
+}
+
+func host(t *testing.T) (*backuptest.Host, *rig) {
 	t.Helper()
 	f := backuptest.New(t)
 	if _, err := git.PlainInit(filepath.Join(f.Dir, "backups.git"), true); err != nil {
 		t.Fatal(err)
 	}
-	r := &Registry{Data: open(t), Credentials: &gitcreds.Source{Socket: f.AgentPath, KnownHosts: []string{f.KnownHosts}}}
-	r.HostCheck = r.Check
-	return f, r
+	checks := &backups.Repositories{Credentials: &gitcreds.Source{Socket: f.AgentPath, KnownHosts: []string{f.KnownHosts}}}
+	check := func(ctx context.Context, r store.BackupRepository) error {
+		return checks.Check(ctx, agentprotocol.BackupRepository{URL: r.URL, Credential: &agentprotocol.Credential{GitHubApp: r.Credential.App, SSHKey: r.Credential.Key}})
+	}
+	return f, &rig{&Registry{Data: open(t), HostCheck: check}, checks}
 }
 
 // keyOf is the credential of the host's own agent key.
@@ -78,15 +88,15 @@ func TestRegisterRefusals(t *testing.T) {
 		{"", f.URL("backups.git"), ""},
 		{strings.Repeat("n", 101), f.URL("backups.git"), ""},
 		{"Two\nlines", f.URL("backups.git"), ""},
-		{"Local", filepath.Join(f.Dir, "backups.git"), CheckURL},
-		{"File", "file://" + filepath.Join(f.Dir, "backups.git"), CheckURL},
-		{"Plain", "http://git.example.invalid/example-org/backups.git", CheckURL},
-		{"Spaced", " " + f.URL("backups.git"), CheckURL},
-		{"Password", "https://user:secret@git.example.invalid/example-org/backups.git", CheckURL},
-		{"Absent", f.URL("absent.git"), CheckWrite},
+		{"Local", filepath.Join(f.Dir, "backups.git"), backups.CheckURL},
+		{"File", "file://" + filepath.Join(f.Dir, "backups.git"), backups.CheckURL},
+		{"Plain", "http://git.example.invalid/example-org/backups.git", backups.CheckURL},
+		{"Spaced", " " + f.URL("backups.git"), backups.CheckURL},
+		{"Password", "https://user:secret@git.example.invalid/example-org/backups.git", backups.CheckURL},
+		{"Absent", f.URL("absent.git"), backups.CheckWrite},
 	} {
 		_, err := r.Register(ctx, c.name, c.url, keyOf(f), true)
-		var check *CheckError
+		var check *backups.CheckError
 		var invalid *InvalidError
 		switch {
 		case c.check == "" && !errors.As(err, &invalid):
@@ -112,15 +122,15 @@ func TestRegisterChecksWritingWithItsOwnCredential(t *testing.T) {
 	}
 	keyring := agent.NewKeyring()
 	refused := sampleKey(t, keyring)
-	r.Credentials = &gitcreds.Source{Socket: f.ServeAgent(t, keyring), KnownHosts: []string{f.KnownHosts}}
+	r.checks.Credentials = &gitcreds.Source{Socket: f.ServeAgent(t, keyring), KnownHosts: []string{f.KnownHosts}}
 	_ = r.Data.RemoveBackupRepository(ctx, saved.ID)
 	_, err = r.Register(ctx, "Unknown key", url, store.Credential{Key: backuptest.AuthorizedKey(refused)}, true)
-	var check *CheckError
-	if !errors.As(err, &check) || check.Check != CheckWrite {
+	var check *backups.CheckError
+	if !errors.As(err, &check) || check.Check != backups.CheckWrite {
 		t.Fatalf("a key the host refuses: %v", err)
 	}
 	for _, c := range []store.Credential{{}, {App: "sample-org"}, {App: "a", Key: backuptest.AuthorizedKey(f.UserKey)}, {Key: "not a key"}} {
-		if _, err := r.Register(ctx, "Example backups", url, c, true); !errors.As(err, &check) || check.Check != CheckCredential {
+		if _, err := r.Register(ctx, "Example backups", url, c, true); !errors.As(err, &check) || check.Check != backups.CheckCredential {
 			t.Errorf("%+v: %v", c, err)
 		}
 	}
@@ -133,11 +143,11 @@ func TestAFailedWriteCheckNamesItsCredential(t *testing.T) {
 	f, r := host(t)
 	keyring := agent.NewKeyring()
 	refused := sampleKey(t, keyring)
-	r.Credentials = &gitcreds.Source{Socket: f.ServeAgent(t, keyring), KnownHosts: []string{f.KnownHosts}}
+	r.checks.Credentials = &gitcreds.Source{Socket: f.ServeAgent(t, keyring), KnownHosts: []string{f.KnownHosts}}
 	_, err := r.Register(context.Background(), "Unknown key", f.URL("backups.git"), store.Credential{Key: backuptest.AuthorizedKey(refused)}, true)
-	var check *CheckError
+	var check *backups.CheckError
 	want := "Menagerie could not write to the repository with SSH key " + ssh.FingerprintSHA256(refused) + ": "
-	if !errors.As(err, &check) || check.Check != CheckWrite || !strings.HasPrefix(check.Message, want) {
+	if !errors.As(err, &check) || check.Check != backups.CheckWrite || !strings.HasPrefix(check.Message, want) {
 		t.Fatalf("a key the host refuses: %v", err)
 	}
 	if got := gitcreds.Phrase(store.Credential{App: "sample-org"}); got != " with GitHub App sample-org" {
@@ -160,7 +170,7 @@ func TestSetCredentialChecksBeforeItRecords(t *testing.T) {
 	keyring := agent.NewKeyring()
 	other := sampleKey(t, keyring)
 	f.Authorize(other)
-	r.Credentials = &gitcreds.Source{Socket: f.ServeAgent(t, keyring), KnownHosts: []string{f.KnownHosts}}
+	r.checks.Credentials = &gitcreds.Source{Socket: f.ServeAgent(t, keyring), KnownHosts: []string{f.KnownHosts}}
 	otherKey := store.Credential{Key: backuptest.AuthorizedKey(other)}
 	tried, err := r.SetCredential(ctx, repo.ID, otherKey, true)
 	if err != nil || tried.Credential != otherKey {
@@ -171,11 +181,11 @@ func TestSetCredentialChecksBeforeItRecords(t *testing.T) {
 	}
 	// The host's own key is not in this agent: the change is refused and
 	// the repository keeps its credential.
-	var check *CheckError
-	if _, err := r.SetCredential(ctx, repo.ID, keyOf(f), false); !errors.As(err, &check) || check.Check != CheckWrite {
+	var check *backups.CheckError
+	if _, err := r.SetCredential(ctx, repo.ID, keyOf(f), false); !errors.As(err, &check) || check.Check != backups.CheckWrite {
 		t.Fatalf("a key the agent does not offer: %v", err)
 	}
-	if _, err := r.SetCredential(ctx, repo.ID, store.Credential{App: "sample-org"}, false); !errors.As(err, &check) || check.Check != CheckCredential {
+	if _, err := r.SetCredential(ctx, repo.ID, store.Credential{App: "sample-org"}, false); !errors.As(err, &check) || check.Check != backups.CheckCredential {
 		t.Fatalf("an App for an SSH URL: %v", err)
 	}
 	if _, err := r.SetCredential(ctx, "absent", otherKey, false); !errors.Is(err, store.ErrNoBackupRepository) {
@@ -202,29 +212,6 @@ func sampleKey(t *testing.T, keyring agent.Agent) ssh.PublicKey {
 		t.Fatal(err)
 	}
 	return signer.PublicKey()
-}
-
-// A workspace backs up to the repository its data names, and one with
-// none fails before any transfer.
-func TestPushGoesToTheWorkspacesOwnRepository(t *testing.T) {
-	f, r := host(t)
-	ctx := context.Background()
-	repo, err := r.Register(ctx, "Example backups", f.URL("backups.git"), keyOf(f), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Data.SetWorkspaceBackupRepository(ctx, "alpha", repo.ID); err != nil {
-		t.Fatal(err)
-	}
-	remote, err := r.For(ctx, "alpha")
-	if err != nil || remote.URL != repo.URL {
-		t.Fatalf("%+v %v", remote, err)
-	}
-	_, err = r.Push(ctx, t.TempDir(), "beta", nil)
-	var none *NoRepositoryError
-	if !errors.As(err, &none) || none.Workspace != "beta" {
-		t.Fatalf("%v", err)
-	}
 }
 
 // The import registers the configured repository once and gives it to

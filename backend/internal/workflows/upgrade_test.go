@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
@@ -581,7 +581,7 @@ func TestAMovedTagRefusesCreatesAndUpgradesUntilTakenAgain(t *testing.T) {
 	if got := w.tmpl.seen(); len(got) != 3 {
 		t.Fatalf("the template service was asked %v", got)
 	}
-	if _, err := w.data.AdvanceTemplate(ctx, "sample", "2.0.0", "v2.0.0", moved, registry.Newer); err != nil {
+	if _, err := w.data.AdvanceTemplate(ctx, "sample", "2.0.0", "v2.0.0", moved, applied.Newer); err != nil {
 		t.Fatal(err)
 	}
 	job := w.startJobBody(t, `{"operation":"upgrade","workspace":"alpha"}`)
@@ -618,20 +618,21 @@ func TestAnUpgradeJobRefusesAnAppliedVersionNotOlderThanTheCurrent(t *testing.T)
 	ctx := context.Background()
 	w.createWorkspace(t, "alpha")
 	w.newVersion(t)
-	tpl, err := w.data.Template(ctx, "sample")
+	registered, err := w.data.Template(ctx, "sample")
 	if err != nil {
 		t.Fatal(err)
 	}
+	tpl := template{ID: registered.ID, Version: applied.Version{Version: registered.CurrentVersion}}
 	for _, version := range []string{"2.0.0", "3.0.0"} {
-		applied := store.AppliedVersion{Version: version, Commit: "3000000000000000000000000000000000000003"}
-		_, _, err := (&upgrading{w: w.flows, name: "alpha", previous: applied}).forward(ctx, nil, tpl)
+		last := store.AppliedVersion{Version: version, Commit: "3000000000000000000000000000000000000003"}
+		_, _, err := (&upgrading{w: w.flows, name: "alpha", previous: last}).forward(ctx, nil, tpl)
 		var failure *jobs.Failure
 		if !errors.As(err, &failure) || failure.Kind != KindTemplateRefused || !strings.Contains(err.Error(), "already has version "+version) {
 			t.Fatalf("%s: %v", version, err)
 		}
 	}
-	applied := store.AppliedVersion{Version: "1.0.0", Commit: sampleTemplate.CurrentCommit}
-	if from, _, err := (&upgrading{w: w.flows, name: "alpha", previous: applied}).forward(ctx, nil, tpl); err != nil || from != "version 1.0.0" {
+	last := store.AppliedVersion{Version: "1.0.0", Commit: sampleTemplate.CurrentCommit}
+	if from, _, err := (&upgrading{w: w.flows, name: "alpha", previous: last}).forward(ctx, nil, tpl); err != nil || from != "version 1.0.0" {
 		t.Fatalf("%q %v", from, err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -254,7 +255,7 @@ func writeBackupError(w http.ResponseWriter, err error) {
 		return
 	}
 	var (
-		check   *backuprepos.CheckError
+		check   *backups.CheckError
 		invalid *backuprepos.InvalidError
 		exists  *store.BackupRepositoryExistsError
 		inUse   *store.BackupRepositoryInUseError

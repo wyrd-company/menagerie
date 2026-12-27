@@ -14,7 +14,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
-	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -41,7 +40,7 @@ func (w *Workflows) moveBackup(_ context.Context, command agentprotocol.StartJob
 	if err != nil {
 		return nil, err
 	}
-	return (&moving{w: w, name: command.Assignment.Workspace, folder: folder, from: command.Assignment.BackupRepository, to: backuprepos.Repository(parameters.Destination)}).run, nil
+	return (&moving{w: w, name: command.Assignment.Workspace, folder: folder, from: command.Assignment.BackupRepository, to: parameters.Destination}).run, nil
 }
 
 // moving is one move-backup job: it proves the destination writable and
@@ -55,7 +54,7 @@ type moving struct {
 	folder string
 	// from is the repository the workspace had, nil for none.
 	from *agentprotocol.BackupRepository
-	to   store.BackupRepository
+	to   agentprotocol.BackupRepository
 }
 
 func (m *moving) run(ctx context.Context, run *jobs.Run) error {
@@ -144,7 +143,7 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 // a commit that is not in the workspace's history, such as another
 // workspace's of that name. A branch at the workspace's own commit or an
 // ancestor of it, which an earlier move or a copy left, is taken over.
-func (m *moving) conflict(ctx context.Context, destination *backup.Remote, to store.BackupRepository, fail func(string, string, ...any) error) error {
+func (m *moving) conflict(ctx context.Context, destination *backup.Remote, to agentprotocol.BackupRepository, fail func(string, string, ...any) error) error {
 	there, found, err := destination.BranchCommit(ctx, m.name)
 	if err != nil {
 		return fail(KindBackupMoveFailed, "reading the branches of %s failed: %v", to.Name, err)

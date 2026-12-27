@@ -17,6 +17,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -85,7 +86,7 @@ func (r *Registry) checkVersions(ctx context.Context, id string) (store.Template
 	if err != nil {
 		return store.Template{}, err
 	}
-	versions, err := checks.ListVersions(ctx, tpl.Address, requested(tpl.Credential))
+	versions, err := checks.ListVersions(ctx, tpl.Address, templatecheck.Requested(tpl.Credential))
 	if hostUnavailable(err) {
 		return store.Template{}, err
 	}

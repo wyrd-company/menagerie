@@ -22,7 +22,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 )
@@ -35,8 +34,8 @@ type creation struct {
 	w          *Workflows
 	name       string
 	folder     string
-	template   store.Template
-	remote     backups
+	template   template
+	remote     backupOf
 	assignment agentprotocol.Assignment
 }
 
@@ -46,7 +45,7 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 	if b := c.assignment.BackupRepository; b != nil {
 		backupsTo = fmt.Sprintf("%s (%s)", b.Name, b.ID)
 	}
-	fmt.Fprintf(run.Log(""), "creating from template %s, version %s, backing up to %s\n", tpl.ID, tpl.CurrentVersion, backupsTo)
+	fmt.Fprintf(run.Log(""), "creating from template %s, version %s, backing up to %s\n", tpl.ID, tpl.Version.Version, backupsTo)
 	t := c.w.opts.Templates
 	sel := c.w.selector(c.name, c.folder, tpl)
 	reply, err := c.w.interview(ctx, run, interviewSteps{
@@ -99,7 +98,7 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 
 	saving := &saving{w: c.w, name: c.name, folder: c.folder, remote: c.remote,
 		output:  output(applied),
-		message: fmt.Sprintf("Create workspace %s from %s %s", c.name, tpl.ID, tpl.CurrentVersion),
+		message: fmt.Sprintf("Create workspace %s from %s %s", c.name, tpl.ID, tpl.Version.Version),
 	}
 	return saving.finish(ctx, run, "nothing was committed or started; the workspace folder "+c.folder+" holds the generated files; start the workspace when this is fixed, or inspect the folder and remove it before creating workspace "+c.name+" again")
 }
@@ -111,7 +110,7 @@ type saving struct {
 	w       *Workflows
 	name    string
 	folder  string
-	remote  backups
+	remote  backupOf
 	output  backup.Output
 	message string
 	// commit is the first commit, once its backup landed.
@@ -235,7 +234,7 @@ func reportApplied(log io.Writer, applied *templates.Applied) {
 
 // remote is the workspace's backup repository. A workspace with none is
 // named in the job's console, as a failure that names no cause would not.
-func (b backups) remote(run *jobs.Run) (*backup.Remote, error) {
+func (b backupOf) remote(run *jobs.Run) (*backup.Remote, error) {
 	r, err := b()
 	if err != nil {
 		fmt.Fprintf(run.Log(""), "%v\n", err)
@@ -244,7 +243,7 @@ func (b backups) remote(run *jobs.Run) (*backup.Remote, error) {
 }
 
 // push backs up the workspace branch and logs whether it changed.
-func push(ctx context.Context, to backups, folder, name string, run *jobs.Run) error {
+func push(ctx context.Context, to backupOf, folder, name string, run *jobs.Run) error {
 	r, err := to.remote(run)
 	if err != nil {
 		return err

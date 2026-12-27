@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 )
 
 // Template is a registered template: its permanent id, its display name,
@@ -51,9 +53,8 @@ type Template struct {
 	CheckFailure string
 }
 
-// Version is a version of a template's repository: its numbers as
-// MAJOR.MINOR.PATCH, the tag that gives it and that tag's commit.
-type Version struct{ Version, Tag, Commit string }
+// Version is a version of a template's repository.
+type Version = applied.Version
 
 // The failures a version check records.
 const (
@@ -81,6 +82,11 @@ func (t Template) Found(v string) (Version, bool) {
 	return Version{}, false
 }
 
+// ForRecord is what an applied record is compared with of the template.
+func (t Template) ForRecord() applied.Template {
+	return applied.Template{ID: t.ID, Source: t.Source, Versions: t.Versions}
+}
+
 // CurrentMoved says that the last version check found the current
 // version's tag at another commit than the recorded one, so that jobs
 // refuse the current version until a manager upgrades the template to it
@@ -90,10 +96,9 @@ func (t Template) CurrentMoved() bool {
 	return ok && t.CurrentCommit != "" && found.Commit != t.CurrentCommit
 }
 
-// AppliedVersion is what Menagerie knows of the template version last
-// applied to a workspace: the version, "" while unknown, and the commit, "" when no
-// record names one.
-type AppliedVersion struct{ Version, Commit string }
+// AppliedVersion is what Menagerie knows of the template version last applied to a
+// workspace.
+type AppliedVersion = applied.State
 
 // ErrAppliedVersionChanged means a job's snapshot no longer matches the
 // workspace's stored applied version and commit.

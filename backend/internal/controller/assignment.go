@@ -55,7 +55,10 @@ func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error
 	if err != nil {
 		return out, err
 	}
-	out.Policies, out.SelectionRevision, out.Values = selection.Policies, selection.Revision, selection.Values
+	out.SelectionImported, out.SelectionRevision, out.Values = selection.Imported, selection.Revision, selection.Values
+	if selection.Imported {
+		out.Policies = selection.Policies
+	}
 	if selection.Key != nil {
 		out.XolotlKey = optional(selection.Key.String())
 	}

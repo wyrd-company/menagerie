@@ -19,11 +19,11 @@ import (
 	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -283,13 +283,13 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
 		return
 	}
-	applied, err := s.opts.Data.AppliedVersions(r.Context())
+	last, err := s.opts.Data.AppliedVersions(r.Context())
 	if err != nil {
 		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
 		return
 	}
 	for i := range rows {
-		a := applied[rows[i].Name]
+		a := last[rows[i].Name]
 		if a.Version != "" {
 			version := a.Version
 			rows[i].AppliedVersion = &version
@@ -303,7 +303,7 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		if t, ok := used[rows[i].Name]; ok {
 			rows[i].Template = &templateRef{ID: t.ID, Name: t.Name}
-			rows[i].NeedsUpgrade = a.Version != "" && registry.Newer(t.CurrentVersion, a.Version)
+			rows[i].NeedsUpgrade = a.Version != "" && applied.Newer(t.CurrentVersion, a.Version)
 		}
 		selection := selections[rows[i].Name]
 		rows[i].Policies = selection.Policies

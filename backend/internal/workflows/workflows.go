@@ -27,8 +27,10 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
-	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
+	"github.com/wyrd-company/menagerie/backend/internal/credential"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -69,10 +71,10 @@ type Runtime interface {
 	Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error
 }
 
-// Remotes reaches a backup repository. *backuprepos.Registry satisfies it.
+// Remotes reaches a backup repository. *backups.Repositories satisfies it.
 type Remotes interface {
 	// Remote is the repository repo, reached with its credential.
-	Remote(repo store.BackupRepository) *backup.Remote
+	Remote(repo agentprotocol.BackupRepository) *backup.Remote
 }
 
 // Options compose the workflows.
@@ -201,9 +203,20 @@ func (w *Workflows) upgrade(_ context.Context, command agentprotocol.StartJob) (
 		remote: w.backups(command.Assignment), previous: appliedOf(command.Assignment), reanswer: parameters.Reanswer}).run, nil
 }
 
-// templateOf is the assignment's template at the version a command pins.
-func templateOf(assignment agentprotocol.Assignment, version agentprotocol.PinnedVersion) store.Template {
-	out := store.Template{CurrentVersion: version.Version, CurrentTag: version.Tag, CurrentCommit: given(version.Commit)}
+// template is the template of a job: that of the command's assignment at the version
+// that the command pins.
+type template struct {
+	ID          string
+	Source      string
+	Address     string
+	RunnerImage string
+	Credential  credential.Credential
+	// Version is the pinned version. Its commit is "" when no check has recorded one.
+	Version applied.Version
+}
+
+func templateOf(assignment agentprotocol.Assignment, version agentprotocol.PinnedVersion) template {
+	out := template{Version: applied.Version{Version: version.Version, Tag: version.Tag, Commit: given(version.Commit)}}
 	if t := assignment.Template; t != nil {
 		out.ID, out.Source, out.Address, out.RunnerImage, out.Credential = t.ID, t.Source, t.Address, given(t.RunnerImage), gitcreds.Assigned(t.Credential)
 	}
@@ -211,11 +224,11 @@ func templateOf(assignment agentprotocol.Assignment, version agentprotocol.Pinne
 }
 
 // appliedOf is the template version last applied to the workspace.
-func appliedOf(assignment agentprotocol.Assignment) store.AppliedVersion {
+func appliedOf(assignment agentprotocol.Assignment) applied.State {
 	if a := assignment.Applied; a != nil {
-		return store.AppliedVersion{Version: given(a.Version), Commit: given(a.Commit)}
+		return applied.State{Version: given(a.Version), Commit: given(a.Commit)}
 	}
-	return store.AppliedVersion{}
+	return applied.State{}
 }
 
 // given is what s points to, or "".
@@ -227,15 +240,15 @@ func given(s *string) string {
 }
 
 // backups gives a job the backup repository its command names, or a
-// *backuprepos.NoRepositoryError.
-type backups func() (*backup.Remote, error)
+// *backups.NoRepositoryError.
+type backupOf func() (*backup.Remote, error)
 
-func (w *Workflows) backups(assignment agentprotocol.Assignment) backups {
+func (w *Workflows) backups(assignment agentprotocol.Assignment) backupOf {
 	return func() (*backup.Remote, error) {
 		if assignment.BackupRepository == nil {
-			return nil, &backuprepos.NoRepositoryError{Workspace: assignment.Workspace}
+			return nil, &backups.NoRepositoryError{Workspace: assignment.Workspace}
 		}
-		return w.opts.Remotes.Remote(backuprepos.Repository(*assignment.BackupRepository)), nil
+		return w.opts.Remotes.Remote(*assignment.BackupRepository), nil
 	}
 }
 
@@ -267,8 +280,8 @@ func (w *Workflows) start(_ context.Context, command agentprotocol.StartJob) (jo
 // selector names the workspace and the template version a job pinned: its
 // registered template's address with the current version's tag and commit,
 // and the template's credential.
-func (w *Workflows) selector(name, folder string, tpl store.Template) templates.Selector {
-	return templates.Selector{Workspace: name, Target: folder, Address: tpl.Address, Ref: tpl.CurrentTag, Commit: tpl.CurrentCommit,
+func (w *Workflows) selector(name, folder string, tpl template) templates.Selector {
+	return templates.Selector{Workspace: name, Target: folder, Address: tpl.Address, Ref: tpl.Version.Tag, Commit: tpl.Version.Commit,
 		Credential: templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key)}
 }
 
@@ -279,7 +292,7 @@ type hooks struct{ grant *throwaway.HookGrant }
 // grantHooks lets the template service run the template's hooks against
 // targets of kind, for the job's folder, in its runner image and console,
 // until revoke. The hooks stop when ctx, the job's, is cancelled.
-func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string, template store.Template, kind throwaway.TargetKind) (hooks, error) {
+func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string, tpl template, kind throwaway.TargetKind) (hooks, error) {
 	if w.opts.Hooks == nil {
 		return hooks{}, nil
 	}
@@ -292,7 +305,7 @@ func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string
 			if image == nil {
 				return "", &throwaway.ImageError{Err: throwaway.Reason("no runner image is configured")}
 			}
-			return image(ctx, template.RunnerImage)
+			return image(ctx, tpl.RunnerImage)
 		},
 		Log: run.Log,
 	})

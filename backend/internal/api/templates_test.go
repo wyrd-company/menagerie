@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -67,7 +69,7 @@ func templateFixture(t *testing.T) (*fixture, *templateService) {
 	t.Helper()
 	f := newFixture(t, nil)
 	service := &templateService{definition: map[string]bool{"1.0.0": true, "1.1.0": true}}
-	f.hostOptions.Templates = registry.AgentChecks{Templates: service}
+	f.hostOptions.Templates = templatecheck.Checks{Templates: service}
 	f.connectLocal(t)
 	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: f.server.opts.Hosts, Root: f.server.opts.Root}
 	f.server.opts.AppliedRecord = registry.Join
@@ -211,7 +213,7 @@ func TestAWorkspaceListedForTheFirstTimeJoinsItsTemplateWhichItsUseKeeps(t *test
 		t.Fatal(err)
 	}
 	record := `{"applications":[{"target":".","template":"` + kitAddress + `@1.0.0","source":"` + kitAddress + `","commit":"` + commitOf("1.0.0") + `"}]}`
-	if err := os.WriteFile(filepath.Join(folder, registry.RecordName), []byte(record), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, data := f.do(t, "GET", "/api/workspaces", "")
@@ -349,7 +351,7 @@ func TestTheWorkspaceListShowsAppliedVersionsAndUpgrades(t *testing.T) {
 			t.Fatal(err)
 		}
 		record := `{"applications":[{"target":".","template":"` + kitAddress + `@` + at[0] + `","source":"` + kitAddress + `","commit":"` + at[1] + `"}]}`
-		if err := os.WriteFile(filepath.Join(folder, registry.RecordName), []byte(record), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -487,7 +489,7 @@ func TestTemplateServiceRefusalEnvelopesThroughSession(t *testing.T) {
 				svc.listErr = refusal
 			}
 			c := hostController(t, f, nil, nil)
-			connectHost(t, c, "local", agent.HostRequests{Templates: registry.AgentChecks{Templates: svc}}, nil, nil, nil)
+			connectHost(t, c, "local", agent.HostRequests{Templates: templatecheck.Checks{Templates: svc}}, nil, nil, nil)
 			f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c}
 			resp, body := f.do(t, "POST", "/api/templates", `{"name":"Kit","address":"`+kitAddress+`"}`)
 			kind := "template-check-failed"
