@@ -238,7 +238,9 @@ func (s *scene) gone() {
 // for it.
 func (s *scene) refusedFor() {
 	s.Helper()
-	s.starts("rebuild")
+	if s.starts("rebuild"); s.command == nil {
+		s.Fatal("the agent is not asked to start a job")
+	}
 	s.command.with(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: s.id})
 	s.command = nil
 }
@@ -276,8 +278,9 @@ var origins = map[string][]struct {
 	"cancelling": {{"from a command", func(s *scene) { s.cancelling() }}},
 	"cancelled": {{"from a command", func(s *scene) {
 		s.cancelling()
-		s.cancel.with(agentprotocol.CancelJobResult{}, nil)
-		s.cancel = nil
+		if !s.answersCancel(agentprotocol.CancelJobResult{}, nil) {
+			s.Fatal("the agent is not asked to cancel the job")
+		}
 	}}},
 	"unanswered": {{"from a command", func(s *scene) {
 		s.cancelling()
