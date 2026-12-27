@@ -530,7 +530,8 @@ func TestACreateOfANameWhoseCreateFailedEnds(t *testing.T) {
 // is sent again after what the agent reported is recorded, and whoever asked then gets the
 // refusal. The next command begins anew.
 func TestACommandOnWhichTheTwoDoNotAgreeEnds(t *testing.T) {
-	for database, begins := range map[string]func(r *rig) func(){"": func(*rig) func() { return func() {} }, "while the data is busy": (*rig).locked, "while the data is slow": (*rig).occupied} {
+	const atHand = "with the data at hand"
+	for database, begins := range map[string]func(r *rig) func(){atHand: func(*rig) func() { return func() {} }, "while the data is busy": (*rig).locked, "while the data is slow": (*rig).occupied} {
 		t.Run(database, func(t *testing.T) {
 			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
@@ -550,7 +551,7 @@ func TestACommandOnWhichTheTwoDoNotAgreeEnds(t *testing.T) {
 						p.sends(agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: mine, State: "stopped", Values: map[string]string{value(): mine}}})
 						a.with(nil, refusal)
 						synctest.Wait()
-						if database != "" && i < 2 && len(p.asked) != 0 {
+						if database != atHand && i < 2 && len(p.asked) != 0 {
 							r.Error("a command is made before the report is recorded")
 						}
 						over()
