@@ -46,6 +46,10 @@ type Command struct {
 	// records belongs to the job: asked names it as a create would. Its error is
 	// Start's. It is nil for a command with no parameters that needs none of this.
 	Prepare func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error)
+	// Queued says that it is started by itself, as something that it waited for has come. It
+	// waits until the first assignments of the host's session are over too: reports are taken
+	// before that, and the agent refuses what differs from the assignments that it had before.
+	Queued bool
 }
 
 // Start has the agent of the workspace's host run a job, and returns it when it
@@ -108,6 +112,12 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 	if !open {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
 		return job
+	}
+	if p := c.on(host); command.Queued && p != nil {
+		select {
+		case <-p.assigned:
+		case <-c.ctx.Done():
+		}
 	}
 	job.process, job.session, job.parameters = s.Hello().ProcessID, s, agentprotocol.NoParameters{}
 	if command.Prepare != nil {

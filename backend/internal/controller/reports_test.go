@@ -178,6 +178,48 @@ func TestAStartAppliesWhatIsNotApplied(t *testing.T) {
 	}
 }
 
+// TestPoliciesWaitForTheFirstAssignments has a host send its inventory before it has answered the
+// first assignments of its session. What the controller starts by itself waits for that answer, or
+// for the session after when this one ends before.
+func TestPoliciesWaitForTheFirstAssignments(t *testing.T) {
+	for name, ends := range map[string]bool{"they are answered": false, "the session ends": true} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				r.has(mine)
+				if err := r.data.Update(r.Context(), func(tx *store.Tx) error {
+					return tx.SetCreateSelection(mine, []string{"read"}, []string{"read"})
+				}); err != nil {
+					r.Fatal(err)
+				}
+				synctest.Wait()
+				p.cut()
+				stored := make(chan struct{})
+				p.assigns = func(a agentprotocol.Assign) (agentprotocol.Result, error) {
+					<-stored
+					p.assigned = a
+					return agentprotocol.AssignResult{Revision: a.Revision}, nil
+				}
+				p.waits()
+				p.sends(agentprotocol.Inventory{Host: p.hello.Host, Workspaces: []agentprotocol.ReportedWorkspace{{Workspace: mine, State: "running"}}})
+				p.idle()
+				if ends {
+					p.network.Cut()
+					synctest.Wait()
+				}
+				close(stored)
+				if ends {
+					p.waits()
+				}
+				if start, _ := next[agentprotocol.StartJob](p); start.Operation != agentprotocol.OperationApplyPolicies {
+					r.Errorf("asked for %s", start.Operation)
+				}
+				p.idle()
+			})
+		})
+	}
+}
+
 // TestNothingIsConcludedWhileDockerIsAway has the container's state stay what it was.
 func TestNothingIsConcludedWhileDockerIsAway(t *testing.T) {
 	amongPeers(t, func(r *rig) {

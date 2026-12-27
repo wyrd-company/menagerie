@@ -214,7 +214,8 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 // process of the agent are gone, and of the others it says how far they are.
 func (c *Controller) starting(s *agentsession.Session) {
 	host, hello := s.Host(), s.Hello()
-	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner()}
+	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{})}
+	p.isAssigned = sync.OnceFunc(func() { close(p.assigned) })
 	for _, job := range hello.Jobs {
 		p.named[job.JobID] = job.LastEventID
 	}
@@ -242,11 +243,12 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	c.mu.Lock()
 	close(c.arrived)
 	c.arrived = make(chan struct{})
-	assigner := c.hosts[s.Host()].assigner
+	p := c.hosts[s.Host()]
 	c.mu.Unlock()
 	// When this fails, keepAssigned tries it again, and says why.
 	_ = c.assign(ctx, s)
-	c.spawn(func() { c.keepAssigned(ctx, s, assigner) })
+	p.isAssigned()
+	c.spawn(func() { c.keepAssigned(ctx, s, p.assigner) })
 	for _, named := range s.Hello().Jobs {
 		job, ok := c.job(named.JobID)
 		if !ok || job.host != s.Host() {
@@ -292,8 +294,10 @@ func (c *Controller) received(ctx context.Context, s *agentsession.Session, repo
 // the list later is told by its sender, which finds the session over.
 func (c *Controller) ended(s *agentsession.Session, _ error) {
 	c.mu.Lock()
+	p := c.hosts[s.Host()]
 	delete(c.hosts, s.Host())
 	c.mu.Unlock()
+	p.isAssigned()
 	for _, job := range c.those(func(job *Job) bool { return job.host == s.Host() }) {
 		c.happen(job, happened{h: isCut})
 	}

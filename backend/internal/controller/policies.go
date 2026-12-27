@@ -140,7 +140,7 @@ func (p *policies) run(workspace string, q *queued) {
 		q.rootless, q.back = false, false
 		p.mu.Unlock()
 
-		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies})
+		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
 		a := appliedPolicies{job: job}
 		if err := p.c.settled(p.c.ctx, job); err != nil {
 			// The controller stops, which whoever waits hears of too.
