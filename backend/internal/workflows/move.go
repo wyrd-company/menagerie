@@ -43,7 +43,7 @@ func (w *Workflows) moveBackup(_ context.Context, command agentprotocol.StartJob
 	if err != nil {
 		return nil, err
 	}
-	return (&moving{w: w, name: command.Assignment.Workspace, folder: folder, from: command.Assignment.BackupRepository, to: parameters.Destination}).run, nil
+	return (&moving{w: w, of: command.Assignment, name: command.Assignment.Workspace, folder: folder, from: command.Assignment.BackupRepository, to: parameters.Destination}).run, nil
 }
 
 // moving is one move-backup job: it proves the destination writable and
@@ -53,6 +53,7 @@ func (w *Workflows) moveBackup(_ context.Context, command agentprotocol.StartJob
 // repository the workspace had, and the branch there is never changed.
 type moving struct {
 	w      *Workflows
+	of     agentprotocol.Assignment
 	name   string
 	folder string
 	// from is the repository the workspace had, nil for none.
@@ -133,7 +134,7 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 	// it times the job out and nothing is switched. From then on the record decides the
 	// outcome, so no limit counts, however long the connection is away. The job keeps
 	// the workspace's slot until it knows the answer.
-	err = run.Final(func() error { return m.w.opts.Record(ctx, run.JobID(), m.name, to) })
+	err = run.Final(func() error { return m.w.opts.Record(ctx, run.JobID(), m.of, to) })
 	var refused *agentprotocol.Error
 	switch {
 	case errors.Is(err, jobs.ErrTimedOut):

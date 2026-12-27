@@ -19,7 +19,7 @@ func moves(r *rig) agent.Operations {
 	return agent.Operations{"rebuild": func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
 		return func(ctx context.Context, run *jobs.Run) error {
 			return run.Final(func() error {
-				return r.records.BackupRepository(ctx, run.JobID(), "alpha", newBackups)
+				return r.records.BackupRepository(ctx, run.JobID(), at("alpha", "old"), newBackups)
 			})
 		}, nil
 	}}
@@ -116,7 +116,7 @@ func TestAMoveWaitsForTheConnection(t *testing.T) {
 		r.controller.End("host-a", agentprotocol.Replaced)
 		_ = s
 		job, err := r.jobs.StartAs(jobA, "alpha", "move-backup", func(ctx context.Context, run *jobs.Run) error {
-			return r.records.BackupRepository(ctx, run.JobID(), "alpha", newBackups)
+			return r.records.BackupRepository(ctx, run.JobID(), at("alpha", "old"), newBackups)
 		})
 		if err != nil {
 			r.Fatal(err)
@@ -142,7 +142,7 @@ func TestARefusedMoveLeavesTheRepository(t *testing.T) {
 		c := &recorder{r: r, refuse: &agentprotocol.Error{Kind: "unknown-backup-repository", Message: "it was removed"}}
 		r.answer = c.answer
 		r.session()
-		err := r.records.BackupRepository(r.Context(), jobA, "alpha", newBackups)
+		err := r.records.BackupRepository(r.Context(), jobA, at("alpha", "old"), newBackups)
 		if kind(err) != "unknown-backup-repository" || c.asked != 1 {
 			r.Fatalf("answered %v after %d requests", err, c.asked)
 		}
@@ -165,7 +165,7 @@ func TestAControllerThatFailsAtARecordIsAskedAgain(t *testing.T) {
 			return c.answer(ctx, s, p)
 		}
 		r.session()
-		if err := r.records.BackupRepository(r.Context(), jobA, "alpha", newBackups); err != nil || c.recorded != 1 {
+		if err := r.records.BackupRepository(r.Context(), jobA, at("alpha", "old"), newBackups); err != nil || c.recorded != 1 {
 			r.Errorf("answered %v, recorded %d times", err, c.recorded)
 		}
 	}, func(r *rig) { r.there(at("alpha", "old")) })
@@ -200,7 +200,7 @@ func TestAProcessThatStopsWhileItWaitsLeavesTheRepositoryUnknown(t *testing.T) {
 		records := agent.NewRecords()
 		agent.New(ctx, agent.Options{Data: r.data, Records: records, Jobs: jobs.NewManager(ctx, jobs.Options{}), HostRequests: agent.HostRequests{Root: r.root}})
 		stopped := make(chan error, 1)
-		go func() { stopped <- records.BackupRepository(ctx, jobB, "alpha", newBackups) }()
+		go func() { stopped <- records.BackupRepository(ctx, jobB, at("alpha", "old"), newBackups) }()
 		synctest.Wait()
 		stop()
 		if err := <-stopped; !errors.Is(err, context.Canceled) {

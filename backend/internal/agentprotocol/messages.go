@@ -660,6 +660,9 @@ type Volume struct {
 type RecordBackupRepository struct {
 	JobID     string `json:"jobId"`
 	Workspace string `json:"workspace"`
+	// WorkspaceID is the workspace whose backups the job moved. Another can have its name by
+	// the time that the controller is there to hear of it.
+	WorkspaceID string `json:"workspaceId"`
 	// RepositoryID is the registration that the job verified, at URL.
 	RepositoryID string `json:"repositoryId"`
 	URL          string `json:"url"`

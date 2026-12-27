@@ -27,6 +27,8 @@ type moving struct {
 	job      string
 	// did is what the job's record came to.
 	did chan error
+	// moved is the ID of the workspace.
+	moved string
 }
 
 // moves runs a test on a job that is about to ask for its record.
@@ -40,6 +42,7 @@ func moves(t *testing.T, test func(m *moving)) {
 		if got := m.backsUpTo(); got != m.old.ID {
 			r.Fatalf("the host backs up to %s before the move", got)
 		}
+		m.moved = r.idOf("alpha")
 		m.job = r.start("move-backup", "alpha").ID()
 		test(m)
 	})
@@ -51,7 +54,7 @@ func (m *moving) asks() {
 	records, ctx := m.records, m.context
 	m.script("alpha") <- func(run *jobs.Run) (bool, error) {
 		err := run.Final(func() error {
-			return records.BackupRepository(ctx, run.JobID(), "alpha", controller.BackupRepository(m.new))
+			return records.BackupRepository(ctx, run.JobID(), agentprotocol.Assignment{Workspace: "alpha", WorkspaceID: m.moved}, controller.BackupRepository(m.new))
 		})
 		m.did <- err
 		return true, err
@@ -320,7 +323,7 @@ func TestAJobThatIsRecordedHasSucceeded(t *testing.T) {
 		to := r.repositories("new")[0]
 		job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "move-backup", LastEventID: 2, Ended: true}
 		p.tells(job.JobID, mine, "move-backup", 1, "state", running)
-		if _, err := p.records(agentprotocol.RecordBackupRepository{JobID: job.JobID, Workspace: mine, RepositoryID: to.ID, URL: to.URL}); err != nil {
+		if _, err := p.records(agentprotocol.RecordBackupRepository{JobID: job.JobID, Workspace: mine, WorkspaceID: r.idOf(mine), RepositoryID: to.ID, URL: to.URL}); err != nil {
 			r.Fatal(err)
 		}
 		shows := func(when string) {
@@ -342,6 +345,33 @@ func TestAJobThatIsRecordedHasSucceeded(t *testing.T) {
 	})
 }
 
+// TestARecordIsOfTheWorkspaceThatWasMoved has another folder come in the place of the workspace
+// before the controller hears that its backups moved. The one that has the name by then does not
+// get the backup repository, in which the branch of that name has the backups of the one that
+// is gone.
+func TestARecordIsOfTheWorkspaceThatWasMoved(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		to := r.repositories("new")[0]
+		moved := r.idOf(mine)
+		p.sends(agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: mine, State: "stopped", EndedWorkspaceID: &moved}})
+		if now := r.idOf(mine); now == "" || now == moved {
+			r.Fatalf("the name is of the workspace %q, and %s has ended", now, moved)
+		}
+		request := agentprotocol.RecordBackupRepository{JobID: agentprotocol.NewID(), Workspace: mine, WorkspaceID: moved, RepositoryID: to.ID, URL: to.URL}
+		for range 2 {
+			var refused *agentprotocol.Error
+			if _, err := p.records(request); !errors.As(err, &refused) || refused.Kind != "workspace-not-found" {
+				r.Errorf("answered %v", err)
+			}
+		}
+		if b, ok, err := r.data.WorkspaceBackupRepository(r.Context(), mine); err != nil || ok {
+			r.Errorf("the workspace that has the name backs up to %+v, %v", b, err)
+		}
+	})
+}
+
 // TestARecordIsOfAWorkspaceOfItsHost has an agent ask for a workspace of another host, and
 // again when its own host has the name. The job gets the answer that it had.
 func TestARecordIsOfAWorkspaceOfItsHost(t *testing.T) {
@@ -350,7 +380,7 @@ func TestARecordIsOfAWorkspaceOfItsHost(t *testing.T) {
 		r.has("alpha")
 		repositories := r.repositories("old", "new")
 		r.backsUp("alpha", repositories[0])
-		request := agentprotocol.RecordBackupRepository{JobID: agentprotocol.NewID(), Workspace: "alpha", RepositoryID: repositories[1].ID, URL: repositories[1].URL}
+		request := agentprotocol.RecordBackupRepository{JobID: agentprotocol.NewID(), Workspace: "alpha", WorkspaceID: r.idOf("alpha"), RepositoryID: repositories[1].ID, URL: repositories[1].URL}
 		_, err := p.records(request)
 		var refused *agentprotocol.Error
 		if !errors.As(err, &refused) || refused.Kind != "workspace-not-found" {

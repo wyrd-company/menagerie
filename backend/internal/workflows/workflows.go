@@ -88,7 +88,7 @@ type Options struct {
 	// Record has the controller record the backup repository that a job moved a
 	// workspace's backups to, and returns once this host knows that it has. A refusal is
 	// an *agentprotocol.Error.
-	Record    func(ctx context.Context, job, workspace string, to agentprotocol.BackupRepository) error
+	Record    func(ctx context.Context, job string, of agentprotocol.Assignment, to agentprotocol.BackupRepository) error
 	Templates Templates
 	// Remotes reaches the backup repository the workspace's backups go to and
 	// Apply branch fetches from.

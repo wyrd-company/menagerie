@@ -40,22 +40,22 @@ func (r *Records) started(s *agentsession.Session) {
 	r.arrived = make(chan struct{})
 }
 
-// BackupRepository has the controller record that a job moved a workspace's backups to
-// the repository that it verified. It is asked in each session until it answers, so it
+// BackupRepository has the controller record that a job moved the backups of the workspace that
+// its assignment is of to the repository that it verified. It is asked in each session until it answers, so it
 // returns when this host has the assignment that says so, with its refusal, or when ctx
 // ends.
 //
 // That it asks is stored before. When this process ends without the answer, the next one
 // does not know which repository the workspace has, and leaves its commits and backups
 // until the controller's next assignments say it.
-func (r *Records) BackupRepository(ctx context.Context, job, workspace string, to agentprotocol.BackupRepository) error {
-	data := r.a.opts.Data
+func (r *Records) BackupRepository(ctx context.Context, job string, of agentprotocol.Assignment, to agentprotocol.BackupRepository) error {
+	data, workspace := r.a.opts.Data, of.Workspace
 	if err := retry.Until(ctx, r.a.logged("storing that the backups of workspace "+workspace+" moved"), func(ctx context.Context) error {
 		return data.Recording(ctx, workspace, job, r.a.process)
 	}); err != nil {
 		return err
 	}
-	answer, err := r.ask(ctx, agentprotocol.RecordBackupRepository{JobID: job, Workspace: workspace, RepositoryID: to.ID, URL: to.URL})
+	answer, err := r.ask(ctx, agentprotocol.RecordBackupRepository{JobID: job, Workspace: workspace, WorkspaceID: of.WorkspaceID, RepositoryID: to.ID, URL: to.URL})
 	if err != nil {
 		return err
 	}

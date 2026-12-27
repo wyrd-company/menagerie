@@ -61,7 +61,7 @@ func TestBothSidesCanAskInStarted(t *testing.T) {
 		}
 		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
 			a.started = func(ctx context.Context, s *Session) {
-				if _, err := Call(ctx, s, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"}); err != nil {
+				if _, err := Call(ctx, s, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA}); err != nil {
 					t.Errorf("the agent's request: %v", err)
 				}
 				a.note("answered")
@@ -589,7 +589,7 @@ func TestTheEndOfASessionLeavesARequestUnknown(t *testing.T) {
 			errs <- err
 		}()
 		go func() {
-			_, err := Call(t.Context(), as, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"})
+			_, err := Call(t.Context(), as, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA})
 			errs <- err
 		}()
 		synctest.Wait()
@@ -650,7 +650,7 @@ func TestAReplyHasItsRequestsMethod(t *testing.T) {
 			p.send(replyTo(t, p.read(), "take-over", `{"workspaces":[],"nameTaken":[],"kept":[]}`))
 			p.read()
 		}), nil)
-		_, err = a.session(t).call(t.Context(), agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"})
+		_, err = a.session(t).call(t.Context(), agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA})
 		a.stop()
 		refused(t, &a.side, err)
 	})
@@ -1009,7 +1009,7 @@ var repeatedChanges = []repeatedChange{
 	{agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: json.RawMessage(`{}`), Submission: json.RawMessage(`{}`)}, agentprotocol.AnswerJobResult{Reply: json.RawMessage(`{"complete":true}`)}},
 	{agentprotocol.CancelJob{JobID: jobA}, agentprotocol.CancelJobResult{}},
 	{agentprotocol.Assign{Revision: 12, Assignments: []agentprotocol.Assignment{testAssignment}}, agentprotocol.AssignResult{Revision: 12}},
-	{agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", URL: "https://example.org/b.git"}, agentprotocol.RecordBackupRepositoryResult{}},
+	{agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA, URL: "https://example.org/b.git"}, agentprotocol.RecordBackupRepositoryResult{}},
 	{agentprotocol.TakeOver{OfferID: idB, PolicySettings: json.RawMessage(`{}`)}, agentprotocol.TakeOverResult{Workspaces: []string{"sample"}}},
 }
 

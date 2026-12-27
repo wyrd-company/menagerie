@@ -1788,6 +1788,10 @@
             "workspace": {
               "$ref": "#/$defs/workspaceName"
             },
+            "workspaceId": {
+              "$ref": "#/$defs/id",
+              "description": "The workspace whose backups the job moved. It is refused when another has the name by now."
+            },
             "repositoryId": {
               "type": "string",
               "description": "The registration that the job verified. It is recorded only while it is registered at `url`."
@@ -1800,7 +1804,8 @@
             "jobId",
             "repositoryId",
             "url",
-            "workspace"
+            "workspace",
+            "workspaceId"
           ]
         }
       },
@@ -3341,6 +3346,7 @@
       "params": {
         "jobId": "0000000000000000000000000000000a",
         "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
         "repositoryId": "backups",
         "url": "https://github.com/example-org/other-backups.git"
       }

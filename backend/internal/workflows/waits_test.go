@@ -120,9 +120,9 @@ func newWaiting(t *testing.T, declares bool) *waiting {
 		flows.Runtime = func(a agentprotocol.Assignment) Runtime { return steps.For(a) }
 		flows.Templates = waitingTemplates{on.tmpl, w.waits}
 		record := flows.Record
-		flows.Record = func(ctx context.Context, job, name string, to agentprotocol.BackupRepository) error {
+		flows.Record = func(ctx context.Context, job string, of agentprotocol.Assignment, to agentprotocol.BackupRepository) error {
 			w.pass("the controller's record")
-			return record(ctx, job, name, to)
+			return record(ctx, job, of, to)
 		}
 		operations := agent.ContainerOperations(root, func(a agentprotocol.Assignment) agent.ContainerRuntime { return steps.For(a) })
 		operations[agentprotocol.OperationApplyPolicies] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {

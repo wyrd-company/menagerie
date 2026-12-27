@@ -254,7 +254,7 @@ func TestAWorkspaceKeepsItsName(t *testing.T) {
 		}{
 			{Controller, Request{testID, StartJob{JobID: testID, Operation: "stop", Assignment: Assignment{Workspace: name, WorkspaceID: testID, Role: RoleActive}, Parameters: NoParameters{}}}},
 			{Controller, Request{testID, PairingToken{Workspace: name}}},
-			{Agent, Request{testID, RecordBackupRepository{JobID: testID, Workspace: name}}},
+			{Agent, Request{testID, RecordBackupRepository{JobID: testID, Workspace: name, WorkspaceID: testID}}},
 			{Agent, JobEvent{JobID: testID, Workspace: name, Event: Event{ID: 1, Type: "log"}}},
 			{Agent, WorkspaceReport{ReportedWorkspace{Workspace: name, State: "running"}}},
 			{Agent, Hello{Host: Host{Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}, Jobs: []Job{{JobID: testID, Workspace: name}}, ProcessID: testID}},

@@ -267,9 +267,13 @@ func TestAnUpgradeBesideAMoveBacksUpToTheNewRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := controller.BackupRepository(repository)
+	of, err := w.own.Assignment(t.Context(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
 	move, err := w.flows.Operations()[agentprotocol.OperationMoveBackup](t.Context(), agentprotocol.StartJob{
 		Operation:  agentprotocol.OperationMoveBackup,
-		Assignment: agentprotocol.Assignment{Workspace: "alpha", BackupRepository: &from},
+		Assignment: agentprotocol.Assignment{Workspace: "alpha", WorkspaceID: of.WorkspaceID, BackupRepository: &from},
 		Parameters: agentprotocol.MoveBackupParameters{Destination: controller.BackupRepository(other)},
 	})
 	if err != nil {

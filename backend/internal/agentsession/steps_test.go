@@ -35,7 +35,7 @@ const (
 	removed      = `{"type":"goodbye","reason":"host-removed"}`
 	replaced     = `{"type":"goodbye","reason":"replaced"}`
 	differs      = `{"type":"goodbye","reason":"protocol-differs"}`
-	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","repositoryId":"backups","url":"u"}}`
+	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","workspaceId":"` + jobA + `","repositoryId":"backups","url":"u"}}`
 	cancelText   = `{"type":"request","id":"` + jobA + `","method":"cancel-job","params":{"jobId":"` + jobA + `"}}`
 )
 
@@ -973,7 +973,7 @@ func TestTheEndAtEachStepOfTheAgent(t *testing.T) {
 	}
 	cases(t, "agent", ends, leftOut, func(t *testing.T, c *scene) {
 		ctx, stop := context.WithCancel(context.Background())
-		c.ask, c.answer = agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"}, `{}`
+		c.ask, c.answer = agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA}, `{}`
 		dials := 0
 		current := func() string {
 			c.mu.Lock()
