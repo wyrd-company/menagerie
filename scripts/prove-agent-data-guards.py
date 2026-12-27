@@ -36,7 +36,16 @@ STORED = AGENT_STORE + "/assignments.go"
 FOLDERS = AGENT_STORE + "/folders.go"
 DELETE = "backend/internal/provisioning/delete.go"
 POLICIES = "backend/internal/provisioning/policies.go"
-CREATE = "backend/internal/workflows/create.go"
+PROVISIONING = "backend/internal/provisioning/steps.go"
+WORKFLOWS = "backend/internal/workflows"
+INTERVIEW = WORKFLOWS + "/interview.go"
+PLACE = AGENT_STORE + "/place.go"
+BACKUP = "backend/internal/backup/backup.go"
+STAGE = "backend/internal/backup/stage.go"
+FOLDER_FS = "backend/internal/backup/folder_fs.go"
+RUNTIME = "backend/internal/devcontainer/runtime.go"
+BIND_SOURCES = "backend/internal/devcontainer/bindsources.go"
+HOOKS = "backend/internal/throwaway/hooks.go"
 STEPS = FIRST_START + "/firststart.go"
 UNDIVIDED = "backend/internal/store/undivided.go"
 ENGINE = "backend/internal/jobs/jobs.go"
@@ -84,8 +93,20 @@ MUTANTS = [
     ("an-older-document-replaces-none", STORED, "err != nil || revision <= stored {", "err != nil {", "TestTheNewestAssignmentsReplaceTheOnesBefore"),
     # Whether a folder is gone.
     ("only-the-hosts-root-lacks-a-folder", SIGHT, "\treturn len(k.Folders) == 0 ||", "\treturn true || len(k.Folders) == 0 ||", "TestAbsenceCountsOnlyInTheHostsRoot", AGENT),
-    ("a-root-with-a-known-folder-is-the-hosts", SIGHT, "\t\tslices.ContainsFunc(k.Folders,", "\t\tfalse && slices.ContainsFunc(k.Folders,", "TestAbsenceCountsOnlyInTheHostsRoot", AGENT),
-    ("the-hosts-root-is-remembered", FOLDERS, "\t\t_, err = t.exec(`UPDATE host SET root_identity = ?`, seen.Identity)\n", "", "TestTheRootIsTheOneWithTheHostsWorkspaces"),
+    ("a-root-with-a-known-workspace-is-the-hosts", SIGHT, " || slices.ContainsFunc(k.Folders, o.holdsRepository)\n", " || false && slices.ContainsFunc(k.Folders, o.holdsRepository)\n", "TestAbsenceCountsOnlyInTheHostsRoot", AGENT),
+    ("a-folder-that-docker-made-proves-nothing", SIGHT, "filepath.Join(name, \".git\", \"HEAD\"))\n\treturn err == nil && info.Mode().IsRegular()\n", "filepath.Join(name, \".git\", \"HEAD\"))\n\t_ = info\n\t_, err = o.root.Lstat(name)\n\treturn err == nil\n", "TestAbsenceCountsOnlyInTheHostsRoot", AGENT),
+    ("nor-does-a-folder-named-head", SIGHT, "filepath.Join(name, \".git\", \"HEAD\"))\n\treturn err == nil && info.Mode().IsRegular()\n", "filepath.Join(name, \".git\", \"HEAD\"))\n\treturn err == nil && info != nil\n", "TestTheRootIsTheOneWithTheHostsWorkspaces", AGENT_STORE),
+    ("only-a-file-accepts-a-root", SIGHT, "o.root.Lstat(AcceptName)\n\treturn err == nil && info.Mode().IsRegular()\n", "o.root.Lstat(AcceptName)\n\treturn err == nil && info != nil\n", "TestAnOperatorAcceptsAnotherRoot", AGENT_STORE),
+    ("and-counts-once", FOLDERS, "\t\tif err := opened.Accept(); err != nil {\n", "\t\tif err := error(nil); err != nil {\n", "TestAnOperatorAcceptsAnotherRoot"),
+    ("one-that-stays-accepts-nothing", FOLDERS, "\t\t\treturn errors.Join(err, taking(\"\"))\n", "\t\t\t_ = errors.Join(err, taking(\"\"))\n", "TestAnOperatorAcceptsAnotherRoot"),
+    ("a-stop-loses-no-acceptance", FOLDERS, "\tcase accepting == is:\n", "\tcase false && accepting == is:\n", "TestAnOperatorAcceptsAnotherRoot"),
+    ("nor-gives-it-to-another-root", FOLDERS, "\tcase accepting == is:\n", "\tcase accepting != \"\":\n", "TestAnOperatorAcceptsAnotherRoot"),
+    ("the-earlier-root-ends-it", FOLDERS, "\t\tif known.Identity == is && accepting == \"\" {\n", "\t\tif known.Identity == is {\n", "TestAnOperatorAcceptsAnotherRoot"),
+    ("the-hosts-root-keeps-no-such-file", FOLDERS, "\t\t\t_ = opened.Accept()\n", "\t\t\t_ = opened\n", "TestAnOperatorAcceptsAnotherRoot"),
+    ("what-was-found-elsewhere-is-not-recorded", FOLDERS, "\t\tif recorded, err = t.hosts(in); err != nil || !recorded {\n\t\t\treturn err\n\t\t}\n\t\tif err := t.HasFolder(name)", "\t\trecorded = true\n\t\tif err := t.HasFolder(name)", "TestNothingIsRecordedFromAnotherRoot"),
+    ("nor-what-was-not", FOLDERS, "\t\tif recorded, err = t.hosts(in); err != nil || !recorded {\n\t\t\treturn err\n\t\t}\n\t\tnow, err := t.Folder(name)", "\t\trecorded = true\n\t\tnow, err := t.Folder(name)", "TestNothingIsRecordedFromAnotherRoot"),
+    ("nor-what-was-made-there", FOLDERS, "\t\tif recorded, err = t.hosts(in); err != nil || !recorded {\n\t\t\treturn err\n\t\t}\n\t\tif _, err := t.exec(`DELETE FROM ended", "\t\trecorded = true\n\t\tif _, err := t.exec(`DELETE FROM ended", "TestNothingIsRecordedFromAnotherRoot"),
+    ("the-hosts-root-is-remembered", FOLDERS, "`UPDATE host SET root_identity = ?, accepting_root = NULL`, is)", "`UPDATE host SET accepting_root = NULL WHERE ? != ''`, is)", "TestTheRootIsTheOneWithTheHostsWorkspaces"),
     ("a-folder-is-looked-for-in-the-root-that-was-seen", LOOKS, "\t\tif err == nil && in == is {\n", "\t\tif _ = in == is; err == nil {\n", "TestAbsenceCountsOnlyInTheHostsRoot"),
     ("no-job-begins-without-the-root", AGENT_JOBS, "\tif err := a.usable(ctx); err != nil {\n\t\treturn err\n\t}\n", "", "TestAbsenceCountsOnlyInTheHostsRoot"),
     ("nor-does-a-commit", SERVICE, "\t\tif _, err := held.See(ctx, root); err != nil {\n", "\t\tif _, err := held.See(ctx, root); false && err != nil {\n", "TestCommitsAreBackedUpWithoutTheController"),
@@ -94,6 +115,34 @@ MUTANTS = [
     ("an-inventory-without-the-root-leaves-out-nothing", NAMES, "\tif problem.Message != \"\" {\n\t\treturn out, nil\n\t}\n", "", "TestAHostWithoutItsRootSaysNothingOfWhatItLeavesOut"),
     ("a-create-that-made-the-folder-since-is-not-gone", FOLDERS, "\t\tif recorded = now == was; !recorded {\n", "\t\tif recorded = true; !recorded {\n", "TestAFolderThatWasMadeSinceIsNotGone"),
     ("a-folder-that-came-and-went-is-reported", LOOKS, "\t\tl.listed = seen.Names\n\t\tfor name := range there {\n\t\t\tif last, found := l.latest[name]; !found || last.State == agentprotocol.StateNoFolder {\n\t\t\t\tchanged = append(changed, name)\n\t\t\t}\n\t\t}\n\t\tfor name, last := range l.latest {\n\t\t\tif !there[name]", "\t\tbefore := l.listed\n\t\tl.listed = seen.Names\n\t\tfor name := range there {\n\t\t\tif last, found := l.latest[name]; !found || last.State == agentprotocol.StateNoFolder {\n\t\t\t\tchanged = append(changed, name)\n\t\t\t}\n\t\t}\n\t\tfor name, last := range l.latest {\n\t\t\tif slices.Contains(before, name) && !there[name]", "TestAFolderIsReportedGoneWhateverReportedIt"),
+    # Where a job works, when its root can go while it waits.
+    ("a-job-begins-in-the-hosts-root-only", PLACE, "\topened, err := s.Open(ctx, root)\n", "\topened, err := root.Open()\n", "TestAJobIsWhereItBegan"),
+    ("a-check-compares-the-root", PLACE, "\tif err := p.root.AtItsPath(); err != nil {\n\t\treturn err\n\t}\n\tfolder, err :=", "\tfolder, err :=", "TestAJobIsWhereItBegan"),
+    ("and-the-workspaces-folder", PLACE, "\tcase folder == was, ", "\tcase true, folder == was, ", "TestAJobIsWhereItBegan"),
+    ("a-root-that-was-away-has-gone", PLACE, "\tif lost != nil {\n\t\treturn lost\n\t}\n", "\t_ = lost\n", "TestAJobKnowsThatItsRootWasAway"),
+    ("but-not-while-nobody-works", PLACE, "\t\tif !p.resting && p.lost == nil {\n", "\t\tif p.lost == nil {\n", "TestAJobKnowsThatItsRootWasAway"),
+    ("a-create-asks-before-it-makes", PLACE, "\tif err := p.Here(); err != nil {\n\t\treturn err\n\t}\n\tfolder, err := p.root.Make", "\tfolder, err := p.root.Make", "TestACreateMakesTheFolderInTheHostsRootOnly"),
+    ("a-folder-nobody-knows-is-taken-back", PLACE, "removed := p.root.Unmake(p.name)", "removed := error(nil)", "TestACreateMakesTheFolderInTheHostsRootOnly"),
+    ("its-own-work-is-in-the-folder-it-holds", SIGHT, "return filepath.Join(o.own(), name) }", "return o.Path(name) }", "TestAJobWorksInTheFolderThatItBeganIn", AGENT_STORE),
+    ("also-that-of-git", FOLDER_FS, "\treturn git.Open(filesystem.NewStorage(dot, cache.NewObjectLRUDefault()), worktree)\n", "\tif _, err := git.Open(filesystem.NewStorage(dot, cache.NewObjectLRUDefault()), worktree); err != nil {\n\t\treturn nil, err\n\t}\n\treturn git.PlainOpen(o.base)\n", "TestARepositoryStaysTheOneThatWasOpened"),
+    ("ignore-files-of-another-folder-say-nothing", STAGE, "\tif err := opened.same(); err != nil {\n", "\tif err := opened.same(); false && err != nil {\n", "TestIgnoreRulesOfAnotherFolderAreNotRead"),
+    ("no-step-begins-elsewhere", RUN, "\tif err := r.Here(); err != nil {\n\t\treturn err\n\t}\n\tr.job.setState(", "\tr.job.setState(", "TestWhatAJobComesToWithoutItsPlace"),
+    ("a-job-that-ends-elsewhere-has-failed", RUN, "\t\there := r.Here()\n", "\t\there := error(nil)\n", "TestWhatAJobComesToWithoutItsPlace"),
+    ("but-its-final-step-stands", RUN, "} else if !errors.Is(err, ErrEnded) && !final {", "} else if _ = final; !errors.Is(err, ErrEnded) {", "TestWhatAJobComesToWithoutItsPlace"),
+    ("what-is-left-elsewhere-is-named", RUN, "elsewhere != \"\" {", "false && elsewhere != \"\" {", "TestWhatAJobComesToWithoutItsPlace"),
+    ("nobody-works-while-a-person-answers", RUN, "\t\tr.place.Rest()\n", "\t\t_ = r.place\n", "TestAJobWorksInItsPlace"),
+    ("the-last-line-has-the-usual-path", ENGINE, "\trun.flush()\n\terr = run.leave(err)\n", "\terr = run.leave(err)\n\trun.flush()\n", "TestAJobWorksInItsPlace"),
+    ("docker-is-asked-for-the-workspace-too", RUNTIME, "\tcase !found:\n", "\tcase false && !found:\n", "TestAStartEndsWhenDockerDoesNotHaveTheWorkspace"),
+    ("no-command-runs-on-another-folder", RUNTIME, "\tif err := p.Here(); err != nil {\n\t\treturn err\n\t}\n\tfmt.Fprintf(p.Log(\"\"), \"running initializeCommand", "\tfmt.Fprintf(p.Log(\"\"), \"running initializeCommand", "TestABuildEndsWhenTheWorkspaceRootGoes"),
+    ("no-bind-source-is-made-in-one", BIND_SOURCES, "\tif err := p.Here(); err != nil {\n\t\treturn err\n\t}\n\tfor _, rel", "\tfor _, rel", "TestNoBindSourceIsMadeInAnotherRoot"),
+    ("no-other-folder-is-emptied", RUNTIME, "\tif err := p.Here(); err != nil {\n\t\treturn err\n\t}\n\tout := p.Log(\"remove-folder: \")\n", "\tout := p.Log(\"remove-folder: \")\n", "TestARemovalEndsWhenTheWorkspaceRootGoes"),
+    ("nor-taken-for-the-one-that-was", RUNTIME, "\tif err := p.Here(); err != nil {\n\t\treturn err\n\t}\n\tif err := emptied()", "\tif err := emptied()", "TestARemovalEndsWhenTheWorkspaceRootGoes"),
+    ("no-hook-runs-in-one", HOOKS, "\tif g.job.Here != nil {\n", "\tif false && g.job.Here != nil {\n", "TestNoHookRunsInAnotherFolderThanTheJobs"),
+    ("no-binding-changes-then", POLICIES, "\t\tif e = p.Here(); e != nil {\n", "\t\tif e = p.Here(); false && e != nil {\n", "TestTheRootCanGoAtEachWait", WORKFLOWS),
+    ("no-key-is-revoked-then", PROVISIONING, "\tfor _, key := range keys {\n\t\tif err := p.Here(); err != nil {\n\t\t\treturn err\n\t\t}\n", "\tfor _, key := range keys {\n", "TestTheRootCanGoAtEachWait", WORKFLOWS),
+    ("an-answer-says-why-it-is-refused", INTERVIEW, "\tif errors.As(err, &unusable) {\n", "\tif false && errors.As(err, &unusable) {\n", "TestACreateWhoseRootWentWhileItWaitedEnds"),
+    ("an-unread-definition-does-not-declare-nothing", PROVISIONING, "\tif unread != nil || def.Block == nil {\n\t\treturn nil, unread, nil\n", "\tif unread != nil || def.Block == nil {\n\t\treturn nil, nil, nil\n", "TestADefinitionThatCannotBeReadDeclaresNothing"),
+    ("an-unread-mark-of-a-create-is-not-none", BACKUP, "\treturn false, fmt.Errorf(\"read the unfinished create: %w\", err)\n", "\treturn false, nil\n", "TestAMarkerThatCannotBeReadIsNotTakenForNone"),
     ("a-delete-looks-in-the-hosts-root", DELETE, "\treturn s.opts.Data.SeeFolder(ctx, root, filepath.Base(folder))\n", "\tthere, _, err := root.SeeFolder(filepath.Base(folder))\n\treturn there, err\n", "TestADeleteTakesNoFolderForGoneWhileItsRootIsAway"),
     ("again-once-the-workspace-is-saved", DELETE, "; err != nil || !still {\n", "; false && (err != nil || !still) {\n", "TestADeleteTakesNoFolderForGoneWhileItsRootIsAway"),
     ("and-before-its-data-go", DELETE, "; err != nil || left {\n", "; false && (err != nil || left) {\n", "TestADeleteTakesNoFolderForGoneWhileItsRootIsAway"),
@@ -106,8 +155,8 @@ MUTANTS = [
     ("an-assignment-is-for-its-own-folder", STORED, "\tif !found || folder.ID == \"\" || folder.ID != id {\n", "\tif _ = folder; !found {\n", "TestAnAssignmentIsNotOfALaterFolder", AGENT),
     ("a-command-too", ASSIGNMENT, "\tif another {\n\t\tpart = \"folder\"\n\t}\n", "", "TestAnAssignmentIsNotOfALaterFolder"),
     ("an-id-that-is-not-known-is-taken", ASSIGNMENT, "\t_, err = tx.Take(given.Workspace, given.WorkspaceID)\n", "", "TestAnAssignmentThatIsNotKnownIsTaken"),
-    ("a-create-says-which-workspace-it-made", CREATE, "\tif err := c.w.opts.Made(context.WithoutCancel(ctx), c.assignment); err != nil {\n", "\tif err := error(nil); err != nil {\n", "TestACreateRecordsItsBackupRepository"),
-    ("also-when-it-is-cancelled", CREATE, "Made(context.WithoutCancel(ctx), c.assignment)", "Made(ctx, c.assignment)", "TestACreateCancelledAsItMakesItsFolderKeepsItsData"),
+    ("a-create-says-which-workspace-it-made", PLACE, "\trecorded, err := p.data.made(ctx, p.name, id, p.root.Identity())\n", "\trecorded, err := true, error(nil)\n", "TestACreateRecordsItsBackupRepository", WORKFLOWS),
+    ("also-when-it-is-cancelled", RUN, "r.place.Make(context.WithoutCancel(ctx), id)", "r.place.Make(ctx, id)", "TestACreateCancelledAsItMakesItsFolderKeepsItsData", WORKFLOWS),
     ("a-later-folder-is-another-workspace", NAMES, "\tcase id != \"\" && r.Ended == id && r.HasFolder():\n\t\treturn another\n", "", TABLE),
     ("a-command-is-for-the-workspace-it-was-asked-for", COMMANDS, "\t\tif job.of != \"\" && job.of", "\t\tif false && job.of", "TestACommandIsForTheWorkspaceThatItWasAskedFor"),
     ("a-command-on-which-they-do-not-agree-ends", LIFE, "const outdatedAgain = 2\n", "const outdatedAgain = 1 << 30\n", DISAGREE),
@@ -135,7 +184,7 @@ MUTANTS = [
     ("a-job-is-reported-in-its-slot", LOOKS, "\tl.settle(workspace)\n\tl.mu.Lock()\n\ttold :=", "\tl.mu.Lock()\n\ttold :=", "TestAJobIsReportedInItsSlotWhileTheInventoryWaits"),
     ("a-look-that-answered-is-not-taken-back", LOOKS, "\tif ok && !f.answered {\n", "\tif ok {\n", "TestALookThatAnswersAtTheLastMomentIsNotTakenBack"),
     ("a-docker-that-is-away-says-nothing", LOOKS, "\t\tout.State = agentprotocol.StateUnknown\n\t} else if", "\t\tout.State = agentprotocol.StateNoContainer\n\t} else if", "TestNothingIsConcludedWhileTheHostDoesNotAnswer"),
-    ("a-root-that-is-away-says-nothing", LOOKS, "\t\t\tl.trouble(err)\n\t\t\treturn false, false\n", "\t\t\tl.trouble(err)\n\t\t\treturn false, true\n", "TestAbsenceCountsOnlyInTheHostsRoot"),
+    ("a-root-that-is-away-says-nothing", LOOKS, "\t\t\tl.trouble(err)\n\t\t\treturn false, \"\", false\n", "\t\t\tl.trouble(err)\n\t\t\treturn false, is, true\n", "TestAbsenceCountsOnlyInTheHostsRoot"),
     ("a-hanging-root-has-an-end", LOOKS, "\tcase <-timer.C:\n\t\tl.trouble(noAnswer)\n", "", "TestARootThatDoesNotAnswerIsAProblem"),
     ("a-change-is-reported-once", LOOKS, "\tif there && known && reflect.DeepEqual(now, told) || ", "\tif there && known && false && reflect.DeepEqual(now, told) || ", "TestAChangeIsReportedOnce"),
     ("a-look-that-hangs-has-an-end", LOOKS, "\tlookWait = 10 * time.Second\n", "\tlookWait = 10 * time.Hour\n", "TestALookThatHangsKeepsNothingElse"),
@@ -155,7 +204,9 @@ MUTANTS = [
     ("the-database-that-is-left-stays", STEPS, "stage == store.Missing && !there && !whole {", "stage == store.Missing {", LOST),
     ("a-part-of-a-division-is-not-taken", STEPS, "\tif !whole {\n\t\treturn remove(unfinished)\n\t}\n", "\tif _, err := os.Stat(unfinished); err != nil {\n\t\treturn nil\n\t}\n", LOST),
     ("a-damaged-part-is-not-thrown-away", STEPS, "(stage == store.IsDivided || !errors.Is(err, agentstore.ErrDamaged))", "!errors.Is(err, agentstore.ErrDamaged)", "TestADamagedPartOfTheAgentStopsTheStart"),
-    ("no-import-without-the-root", STEPS, "\tif !known.Is(seen) {\n", "\tif false && !known.Is(seen) {\n", "TestAStartWithoutTheHostsRootConcludesNothing"),
+    ("no-import-without-the-root", STEPS, "\tif !known.Is(opened) && !opened.Accepted() {\n", "\tif false && !known.Is(opened) && !opened.Accepted() {\n", "TestAStartWithoutTheHostsRootConcludesNothing"),
+    ("an-import-compares-the-root-after-each-read", STEPS, "\t\tif now.Identity() != is {\n", "\t\tif false && now.Identity() != is {\n", "TestTheRootCanGoAtEachStepOfAnImport"),
+    ("an-unread-definition-leaves-the-selection-to-the-binding", STEPS, "n.Current && (unread != nil || def.Block != nil && n.Name == def.ContainerName)", "n.Current && unread == nil && def.Block != nil && n.Name == def.ContainerName", "TestADeclaredSelectionIsTakenOrWaitsForTheBinding"),
     ("a-new-database-lacks-the-selections", STEPS, "\t\t\t\tif bound[name] {\n", "\t\t\t\tif false && bound[name] {\n", "TestALostControllerDatabaseTakesTheConfiguredRepository"),
     # The name of the controller's own host.
     ("a-name-is-kept-while-docker-is-away", ROLES, "\t\tif err := held.SetName(ctx, name); err != nil {\n", "\t\tif err := error(nil); err != nil {\n", "TestAHostIsNamedAsDockerNamesIt"),
