@@ -66,7 +66,7 @@ func TestAbandonedHostChecksEndOnTheAgent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+				c := hostController(t, &fixture{server: &Server{}}, nil)
 				started := make(chan time.Time, 1)
 				type completion struct {
 					at  time.Time
@@ -145,10 +145,10 @@ func TestTemplateCheckDeadlinesNameTheWaitInTheHTTPRefusal(t *testing.T) {
 				if _, err := data.RegisterTemplate(t.Context(), store.Template{
 					Name: "Kit", Source: "earlier-source", Address: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CheckedAt: time.Now(),
 					Versions: []store.Version{{Version: "1.1.0", Tag: "1.1.0", Commit: commitOf("1.1.0")}},
-				}, nil); err != nil {
+				}); err != nil {
 					t.Fatal(err)
 				}
-				c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+				c := hostController(t, &fixture{server: &Server{}}, nil)
 				connectHost(t, c, "local", agent.HostRequests{
 					Credentials: offeredCredentials{apps: []gitcreds.App{{Name: "kit-app"}}},
 					Templates:   templatecheck.Checks{Templates: tc.service, Credentials: acceptAll{}},

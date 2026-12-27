@@ -51,7 +51,7 @@ func TestAnEarlierCreateLeavesTheNameToALaterOne(t *testing.T) {
 // TestAStartIsAnsweredWhenItsJobEndedUnseen has the agent say that the job ended,
 // and end itself before the job's events came.
 func TestAStartIsAnsweredWhenItsJobEndedUnseen(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		asked := r.ask("rebuild", "other")
 		start, _ := next[agentprotocol.StartJob](p)
@@ -86,7 +86,7 @@ func TestAJobThatStartedOnRetryIsWatched(t *testing.T) {
 func TestARunningTimeIsOfOneClock(t *testing.T) {
 	for name, clock := range map[string]time.Duration{"behind": -time.Hour, "ahead": time.Hour} {
 		t.Run(name, func(t *testing.T) {
-			inBubbleWith(t, 10*time.Minute, func(r *rig) {
+			amongPeersWith(t, 10*time.Minute, func(r *rig) {
 				p := r.peerOn(otherHost)
 				p.clock = clock
 				asked := r.ask("rebuild", "other")
@@ -106,7 +106,7 @@ func TestARunningTimeIsOfOneClock(t *testing.T) {
 // TestACancelIsAnsweredAsItsJobEnds loses the end of a job that the agent said it
 // cancelled, with the agent's process.
 func TestACancelIsAnsweredAsItsJobEnds(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		asked := r.ask("create", "other")
 		start, a := next[agentprotocol.StartJob](p)
@@ -160,7 +160,7 @@ func TestASelectionStaysQueuedWithoutItsManager(t *testing.T) {
 // TestTheJobThatKeepsAWorkspaceBusyCanBeOpened delays the events of the job that a
 // refusal names.
 func TestTheJobThatKeepsAWorkspaceBusyCanBeOpened(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		old := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: "other-old", Operation: "start", LastEventID: 2, Ended: true}
 		p.returns(old)
@@ -214,30 +214,33 @@ func (r *rig) repositories(names ...string) (out []store.BackupRepository) {
 	return out
 }
 
+// backsUp has the controller record that a workspace backs up to a repository.
+func (r *rig) backsUp(workspace string, to store.BackupRepository) {
+	r.Helper()
+	if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.SetWorkspaceBackupRepository(workspace, to.ID) }); err != nil {
+		r.Fatal(err)
+	}
+}
+
 // TestARepeatedCommandHasThePresentAssignment loses a commit's first start-job, and
 // moves the workspace's backups before it is sent again.
 func TestARepeatedCommandHasThePresentAssignment(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		repositories := r.repositories("old", "new")
-		if err := r.data.SetWorkspaceBackupRepository(r.Context(), mine, repositories[0].ID); err != nil {
-			r.Fatal(err)
-		}
+		r.has(mine)
+		r.backsUp(mine, repositories[0])
 		asked := r.ask("commit", mine)
 		first, _ := next[agentprotocol.StartJob](p)
 		p.cut()
-		if err := r.data.SwitchWorkspaceBackupRepository(r.Context(), mine, repositories[1].ID, repositories[1].URL); err != nil {
-			r.Fatal(err)
-		}
+		r.backsUp(mine, repositories[1])
 		p.returns()
 		again, a := next[agentprotocol.StartJob](p)
 		if got := again.Assignment.BackupRepository; again.JobID != first.JobID || got == nil || got.ID != repositories[1].ID {
 			r.Errorf("the commit is sent again with %+v", got)
 		}
 		// This one was on its way when they moved back.
-		if err := r.data.SwitchWorkspaceBackupRepository(r.Context(), mine, repositories[0].ID, repositories[0].URL); err != nil {
-			r.Fatal(err)
-		}
+		r.backsUp(mine, repositories[0])
 		a.with(nil, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
 		again, a = next[agentprotocol.StartJob](p)
 		if got := again.Assignment.BackupRepository; again.JobID != first.JobID || got == nil || got.ID != repositories[0].ID {
@@ -254,7 +257,7 @@ func TestARepeatedCommandHasThePresentAssignment(t *testing.T) {
 // TestAnInterviewThatEndedByItselfIsNotCancelled has an interview end before the agent
 // refuses to cancel it.
 func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		id := agentprotocol.NewID()
 		p.tells(id, mine, "create", 1, "state", waiting)
@@ -278,7 +281,7 @@ func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
 // not sent before do not wait for it.
 func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 	const failed = "failed rebuild other k"
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet = true
 		id := agentprotocol.NewID()
@@ -290,13 +293,15 @@ func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 		p.network.Reach(r.hosts)
 		p.returns(agentprotocol.Job{JobID: id, Workspace: mine, Operation: "rebuild", LastEventID: 2, Ended: true})
 		p.tells(id, mine, "rebuild", 1, "state", running)
-		over := r.locked()
-		p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
 		later := agentprotocol.NewID()
 		p.tells(later, mine, "rebuild", 1, "state", running)
+		over := r.locked()
+		p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
 		p.tells(later, mine, "rebuild", 2, "result", result("failed", "later"))
+		r.hears(failed, "failed rebuild other later")
+		// Whose a job is that the controller does not know waits for the data.
 		p.fails(3)
-		r.hears(failed, "failed rebuild other later", "failed rebuild other 3")
+		r.hears(failed, "failed rebuild other later")
 		over()
 		r.hears(failed, "failed rebuild other later", "failed rebuild other 3")
 	})
@@ -308,7 +313,7 @@ func TestARecordEndsWithTheTimeItIsGiven(t *testing.T) {
 	const failed = "failed rebuild other k"
 	for name, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
+			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
 				p.quiet, r.unrecorded = true, true
 				id := agentprotocol.NewID()
@@ -396,7 +401,7 @@ func (p *peer) again(jobs ...agentprotocol.Job) {
 // whose alert was sent, and the agent replaced, while the webhook's address does not
 // answer.
 func TestAReplacedAgentsReplaySendsNoAlertTwice(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet = true
 		old := p.fails(0)[0]
@@ -419,7 +424,7 @@ func TestAReplacedAgentsHeldResultSendsNoAlertTwice(t *testing.T) {
 	const failed = "failed create other k"
 	for name, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
+			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
 				p.quiet = true
 				job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "create", LastEventID: 2, Ended: true}
@@ -449,7 +454,7 @@ func TestAReplacedAgentsHeldResultSendsNoAlertTwice(t *testing.T) {
 // TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext has the attempt of an
 // alert end after the hello of an agent that does not know the job.
 func TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet, r.unrecorded = true, true
 		id := p.fails(0)[0].JobID
@@ -507,7 +512,7 @@ func TestQueuedPoliciesAreAppliedByTheLastOfThreeAgents(t *testing.T) {
 	for name, replaced := range cases {
 		for database, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
 			t.Run(name+"/"+database, func(t *testing.T) {
-				inBubble(t, func(r *rig) {
+				amongPeers(t, func(r *rig) {
 					p := r.peerOn(otherHost)
 					p.quiet = true
 					for _, workspace := range []string{mine, second} {
@@ -619,8 +624,9 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 			return got, queued, over
 		},
 		"a policy change in an open session": func(r *rig, _ *peer) (func() string, string, func()) {
-			over := r.occupied()
-			return policies(r), queued, over
+			var got func() string
+			over := r.unread(func() { got = policies(r) })
+			return got, queued, over
 		},
 		"a create": func(r *rig, p *peer) (func() string, string, func()) {
 			s := &scene{peer: p}
@@ -631,7 +637,7 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 		for last, connects := range map[string]func(p *peer){"another process": (*peer).restarts, "the same process": func(p *peer) { p.returns() }} {
 			for when, ends := range early {
 				t.Run(strings.Join([]string{name, last, when}, "/"), func(t *testing.T) {
-					inBubble(t, func(r *rig) {
+					amongPeers(t, func(r *rig) {
 						p := r.peerOn(otherHost)
 						got, want, over := begins(r, p)
 						over = sync.OnceFunc(over)
@@ -673,7 +679,7 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 func TestACommandIsForTheSessionThatIsOpenThen(t *testing.T) {
 	for name, returns := range map[string]bool{"away": false, "back": true} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
+			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
 				var looks atomic.Int32
 				over := r.lingers(func(string) bool { return looks.Add(1) == 1 })
@@ -802,7 +808,7 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 			}
 			run := func(when string, test func(r *rig, p *peer, begin func() (got func() string))) {
 				t.Run(fmt.Sprintf("%s/%s/restarts %v", name, when, restarts), func(t *testing.T) {
-					inBubble(t, func(r *rig) {
+					amongPeers(t, func(r *rig) {
 						p := r.peerOn(otherHost)
 						for _, job := range c.knows {
 							p.tells(job.JobID, mine, job.Operation, 1, "state", waiting)
@@ -881,7 +887,7 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 // TestACommandWaitsForItsAssignment has a command sent again while the database is busy
 // for longer than one look at it waits.
 func TestACommandWaitsForItsAssignment(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		asked := r.ask("rebuild", mine)
 		first, _ := p.any()
@@ -907,7 +913,7 @@ func TestACommandWaitsForItsAssignment(t *testing.T) {
 // meanwhile. The database is in use.
 func TestAlertsSentBeforeTakeNoPlaceInTheQueue(t *testing.T) {
 	const before = alerts.QueueSize + 1
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet = true
 		sent := p.fails(numbers(0, before)...)
@@ -928,7 +934,7 @@ func TestAlertsSentBeforeTakeNoPlaceInTheQueue(t *testing.T) {
 func TestAlertsThatFoundTheQueueFullAreSentByTheNextController(t *testing.T) {
 	// One is being delivered, and the others wait.
 	const raised, sent = alerts.QueueSize + 10, alerts.QueueSize + 1
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet, r.holds = true, make(chan struct{})
 		failed := p.fails(numbers(0, raised)...)
@@ -962,7 +968,7 @@ func TestAControllerThatCannotReadItsDataDoesNotStart(t *testing.T) {
 		defer over()
 		ctx, stop := context.WithCancel(r.Context())
 		defer stop()
-		if _, err := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: r.hostOf, Data: r.data}); err == nil {
+		if _, err := controller.New(ctx, controller.Options{Version: "1.0.0", Data: r.data}); err == nil {
 			r.Error("it starts")
 		}
 	})

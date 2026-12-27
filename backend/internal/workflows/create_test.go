@@ -278,9 +278,10 @@ func TestACreateWhoseInterviewWaitsStaysInMenageriesData(t *testing.T) {
 // listed as no-folder: a create of its name is refused and a delete runs.
 func TestAWorkspaceWithNoFolderIsRefusedACreateAndTakesADelete(t *testing.T) {
 	w := newWorld(t)
-	if err := w.data.HoldName(context.Background(), "gone", "container-gone", "sample-host", true); err != nil {
+	if err := w.own.HoldName(context.Background(), "gone", "container-gone", "sample-host", true); err != nil {
 		t.Fatal(err)
 	}
+	w.look(t)
 	status, body := w.do(t, http.MethodGet, "/api/workspaces", "")
 	if status != http.StatusOK || !strings.Contains(body, `"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gone","state":"no-folder","containerId":null,"activeJob":null}`) {
 		t.Fatalf("list: %d %s", status, body)
@@ -309,6 +310,7 @@ func TestAWorkspaceWithNoFolderIsRefusedACreateAndTakesADelete(t *testing.T) {
 func TestCreateAndUpgradeRequestsAreCheckedBeforeAnyJob(t *testing.T) {
 	w := newWorld(t)
 	writeFile(t, w.root, "existing/file", "x")
+	w.look(t)
 	cases := []struct {
 		body, kind string
 		status     int

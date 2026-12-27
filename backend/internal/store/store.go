@@ -4,19 +4,22 @@
 //   references: menagerie-data-loss
 // ---
 
-// Package store keeps Menagerie's own data in one SQLite database that only
-// the workspace service opens: the registered templates and backup
-// repositories, the workspaces with their templates and backup
-// repositories, each container name Menagerie bound and each Xolotl key it
-// issued, the policy settings and selections, each template's found
-// versions and last version check, each workspace's applied version, and the
-// marks of the first-start imports. Every change is one transaction and
-// foreign keys are enforced, so a constraint, not a scan of files, keeps a
-// container name or a key with one workspace at a time, one registration per
-// template source, and a template that a workspace uses in place. The
-// schema's version is the database's user_version: an open upgrades an older
-// schema in one transaction and refuses a newer one. The database holds no
-// secret.
+// Package store keeps the controller's data in one SQLite database that only the
+// controller opens: the hosts with their last reports, the registered templates with
+// their versions and checks, the backup repositories, the policy settings, and each
+// workspace with its host, template, backup repository, policy selection, values, the
+// name of its Xolotl key and the version last applied. What a host holds is in its
+// agent's own database, and the controller has only what the agent reports of it.
+//
+// Every change is one transaction and foreign keys are enforced, so a constraint, not a
+// scan of files, keeps a name with one workspace on one host, one registration per
+// template source, and a template that a workspace uses in place. The schema's version
+// is the database's user_version: an open upgrades an older schema in one transaction
+// and refuses a newer one. The database holds no secret.
+//
+// Up to schema version 9 the database also held what the agent's has now. Such a
+// database is an Undivided one: the imports of earlier releases run on it, and then it
+// is divided, which this package does and the package firststart drives.
 package store
 
 import (
@@ -26,6 +29,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -164,7 +168,85 @@ var migrations = []string{
 		event TEXT NOT NULL CHECK (event != ''),
 		PRIMARY KEY (host, job, event)
 	);`,
+	// 10: what the agent of the host holds goes to its own database, which is written
+	// before this commits. The hosts, of which own is that of the agent in this
+	// process; each workspace's host, the applied record its applied version was read
+	// from, and the agent's process that its create was for; what each host last
+	// reported of a workspace; and what became of the jobs that asked for another
+	// backup repository. A host's name is changed in one place. It runs with foreign
+	// keys off, because it replaces a table that others refer to.
+	`CREATE TABLE hosts (
+		name TEXT PRIMARY KEY CHECK (name != ''),
+		own INTEGER NOT NULL DEFAULT 0 CHECK (own IN (0, 1)),
+		assignment_revision INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE UNIQUE INDEX hosts_own ON hosts(own) WHERE own = 1;
+	INSERT INTO hosts (name, own) SELECT 'local', 1 WHERE EXISTS (SELECT 1 FROM workspaces);
+	DROP TABLE container_names;
+	DROP TABLE xolotl_keys;
+	DROP TRIGGER workspace_required_policies;
+	CREATE TABLE divided_workspaces (
+		name TEXT PRIMARY KEY CHECK (name != ''),
+		host TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE,
+		creating INTEGER NOT NULL DEFAULT 0 CHECK (creating IN (0, 1)),
+		created_by TEXT CHECK (created_by != ''),
+		created_process TEXT CHECK (created_process != ''),
+		template TEXT REFERENCES templates(id),
+		backup_repository TEXT REFERENCES backup_repositories(id),
+		selection_revision INTEGER NOT NULL DEFAULT 0,
+		selection_imported INTEGER NOT NULL DEFAULT 1 CHECK (selection_imported IN (0, 1)),
+		policy_values TEXT NOT NULL DEFAULT '{}',
+		xolotl_key TEXT CHECK (xolotl_key != ''),
+		applied_version TEXT CHECK (applied_version != ''),
+		applied_commit TEXT CHECK (applied_commit != ''),
+		record_source TEXT CHECK (record_source != ''),
+		record_ref TEXT,
+		record_commit TEXT
+	);
+	INSERT INTO divided_workspaces (name, host, creating, created_by, template, backup_repository, selection_revision,
+			selection_imported, policy_values, xolotl_key, applied_version, applied_commit)
+		SELECT name, 'local', creating, created_by, template, backup_repository, selection_revision,
+			selection_imported, policy_values,
+			json_extract(xolotl_identity, '$.Policy') || '/' || json_extract(xolotl_identity, '$.Name'), applied_version, applied_commit
+		FROM workspaces;
+	DROP TABLE workspaces;
+	ALTER TABLE divided_workspaces RENAME TO workspaces;
+	CREATE INDEX workspaces_host ON workspaces(host);
+	CREATE INDEX workspaces_template ON workspaces(template);
+	CREATE INDEX workspaces_backup_repository ON workspaces(backup_repository);
+	CREATE TRIGGER workspace_required_policies AFTER INSERT ON workspaces BEGIN
+		INSERT INTO workspace_policies (workspace, policy)
+		SELECT NEW.name, value FROM policy_settings, json_each(document, '$.required');
+		UPDATE workspaces SET selection_revision = 1 WHERE name = NEW.name
+		AND EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = NEW.name);
+	END;
+	CREATE TABLE reports (
+		host TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+		workspace TEXT NOT NULL CHECK (workspace != ''),
+		document TEXT NOT NULL,
+		PRIMARY KEY (host, workspace)
+	);
+	CREATE INDEX reports_workspace ON reports(workspace);
+	CREATE TABLE recorded_jobs (
+		host TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+		job TEXT NOT NULL CHECK (job != ''),
+		workspace TEXT NOT NULL CHECK (workspace != ''),
+		refusal TEXT,
+		PRIMARY KEY (host, job)
+	);
+	ALTER TABLE job_alerts RENAME TO undivided_alerts;
+	CREATE TABLE job_alerts (
+		host TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+		job TEXT NOT NULL CHECK (job != ''),
+		event TEXT NOT NULL CHECK (event != ''),
+		PRIMARY KEY (host, job, event)
+	);
+	INSERT INTO job_alerts SELECT host, job, event FROM undivided_alerts WHERE host IN (SELECT name FROM hosts);
+	DROP TABLE undivided_alerts;`,
 }
+
+// undividedVersion is the last version of the schema that held the agent's data too.
+const undividedVersion = 9
 
 // SchemaVersion is the version of the schema this Menagerie reads and writes.
 var SchemaVersion = len(migrations)
@@ -172,73 +254,62 @@ var SchemaVersion = len(migrations)
 // ErrNewer means the database was written by a newer Menagerie.
 var ErrNewer = errors.New("Menagerie's data is newer than this Menagerie")
 
-// ErrTaken means a container name or a Xolotl key belongs to another
-// workspace. A *TakenError carries it.
-var ErrTaken = errors.New("taken by another workspace")
-
-// ErrAgentDiffers means a container name is recorded on another Wyrwood agent.
-// An *AgentError carries it.
-var ErrAgentDiffers = errors.New("recorded on another Wyrwood agent")
-
-// AgentError says that a container name's binding is recorded on another
-// agent than the one a change names. The recorded binding has to be confirmed
-// gone, and the name forgotten, before the name can be recorded on another
-// agent.
-type AgentError struct {
-	Name string
-	// Recorded is the agent the name's binding is recorded on.
-	Recorded string
-	// Agent is the agent the change named, "" for none.
-	Agent string
-}
-
-func (e *AgentError) Error() string {
-	return fmt.Sprintf("the binding of container name %s is recorded on Wyrwood agent %s, not %q", e.Name, e.Recorded, e.Agent)
-}
-
-// Is makes errors.Is match ErrAgentDiffers.
-func (e *AgentError) Is(target error) bool { return target == ErrAgentDiffers }
+// ErrUndivided means that the database still holds what the agent's own database has
+// now, so that it has to be divided before the controller opens it.
+var ErrUndivided = errors.New("Menagerie's data is that of an earlier release and is not divided between the controller and its agent yet")
 
 // ErrExists means the data holds a workspace of that name.
 var ErrExists = errors.New("the workspace exists in Menagerie's data")
-
-// TakenError says which workspace holds a container name or a key.
-type TakenError struct {
-	// What is "container name <name>" or "Xolotl key <policy>/<name>".
-	What string
-	// Holder is the workspace that holds it.
-	Holder string
-}
-
-func (e *TakenError) Error() string {
-	return fmt.Sprintf("%s belongs to workspace %s in Menagerie's data", e.What, e.Holder)
-}
-
-// Is makes errors.Is match ErrTaken.
-func (e *TakenError) Is(target error) bool { return target == ErrTaken }
 
 // Store is Menagerie's data.
 type Store struct {
 	db   *sql.DB
 	path string
+
+	mu sync.Mutex
+	// changes counts the rows the last change left changed, and changed is called
+	// after each change of them.
+	changes int64
+	changed func()
 }
 
-// Open opens the database at path, creating it and its folder when missing,
-// and upgrades an older schema before it returns. It refuses a database whose
-// schema is newer than SchemaVersion.
+// Open opens the database at path, and creates it with its folder when there
+// is none. It upgrades an older schema in one transaction, refuses one written by
+// a newer Menagerie, and returns ErrUndivided for one that is to be divided first.
 func Open(path string) (*Store, error) {
+	version, err := versionOf(path)
+	if err != nil {
+		return nil, err
+	}
+	if version > 0 && version <= undividedVersion {
+		return nil, fmt.Errorf("%w: %s", ErrUndivided, path)
+	}
+	return openAt(path, len(migrations), version == 0)
+}
+
+// openAt opens the database and brings its schema to a version. The division of a
+// database replaces a table that others refer to, so a new one, which goes through it
+// with nothing in it, does so with the foreign keys off.
+func openAt(path string, to int, fresh bool) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("Menagerie's data: %w", err)
 	}
-	// One connection: every change is serialized, and foreign keys, which
-	// SQLite sets per connection, hold for all of them.
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_txlock=immediate")
-	if err != nil {
-		return nil, fmt.Errorf("Menagerie's data %s: %w", path, err)
+	if fresh && to > undividedVersion {
+		db, err := connect(path, false)
+		if err != nil {
+			return nil, err
+		}
+		err = (&Store{db: db, path: path}).migrate(to)
+		if err := errors.Join(err, db.Close()); err != nil {
+			return nil, err
+		}
 	}
-	db.SetMaxOpenConns(1)
+	db, err := connect(path, true)
+	if err != nil {
+		return nil, err
+	}
 	s := &Store{db: db, path: path}
-	if err := s.migrate(); err != nil {
+	if err := s.migrate(to); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -253,41 +324,90 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// connect opens a connection to the database. There is one: every change is
+// serialized, and foreign keys, which SQLite sets per connection, hold for all of them.
+func connect(path string, foreignKeys bool) (*sql.DB, error) {
+	keys := 0
+	if foreignKeys {
+		keys = 1
+	}
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=foreign_keys(%d)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_txlock=immediate", path, keys))
+	if err != nil {
+		return nil, fmt.Errorf("Menagerie's data %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+// versionOf is the schema's version of the database at path, 0 for none. It refuses one
+// that a newer Menagerie wrote.
+func versionOf(path string) (version int, err error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	} else if err != nil {
+		return 0, fmt.Errorf("Menagerie's data: %w", err)
+	}
+	db, err := connect(path, true)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	return (&Store{db: db, path: path}).version()
+}
+
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
 // Path is the database's file.
 func (s *Store) Path() string { return s.path }
 
-func (s *Store) migrate() error {
-	var version int
+func (s *Store) version() (version int, err error) {
 	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return fmt.Errorf("Menagerie's data %s: read the schema version: %w", s.path, err)
+		return 0, fmt.Errorf("Menagerie's data %s: read the schema version: %w", s.path, err)
 	}
 	if version > SchemaVersion {
-		return fmt.Errorf("%w: %s has schema version %d, and this Menagerie reads up to %d; run the newer Menagerie, or restore the data volume from a backup this release wrote", ErrNewer, s.path, version, SchemaVersion)
+		return 0, fmt.Errorf("%w: %s has schema version %d, and this Menagerie reads up to %d; run the newer Menagerie, or restore the data volume from a backup this release wrote", ErrNewer, s.path, version, SchemaVersion)
 	}
-	if version == SchemaVersion {
-		return nil
+	return version, nil
+}
+
+// migrate brings the schema to a version in one transaction.
+func (s *Store) migrate(to int) error {
+	version, err := s.version()
+	if err != nil || version >= to {
+		return err
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("Menagerie's data %s: %w", s.path, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	for v := version; v < SchemaVersion; v++ {
-		if _, err := tx.Exec(migrations[v]); err != nil {
-			return fmt.Errorf("Menagerie's data %s: upgrade the schema to version %d: %w", s.path, v+1, err)
-		}
-	}
-	// PRAGMA takes no parameter; the version is this package's own number.
-	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
+	if err := upgrade(tx, version, to); err != nil {
 		return fmt.Errorf("Menagerie's data %s: %w", s.path, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("Menagerie's data %s: upgrade the schema: %w", s.path, err)
 	}
 	return nil
+}
+
+func upgrade(tx *sql.Tx, from, to int) error {
+	for v := from; v < to; v++ {
+		if _, err := tx.Exec(migrations[v]); err != nil {
+			return fmt.Errorf("upgrade the schema to version %d: %w", v+1, err)
+		}
+	}
+	// PRAGMA takes no parameter; the version is this package's own number.
+	_, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, to))
+	return err
+}
+
+// Watch has changed called after each transaction that changed something, by whoever
+// made it, so it must not wait. It replaces an earlier call's.
+func (s *Store) Watch(changed func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changed = changed
 }
 
 // Tx is one transaction on the data.
@@ -308,8 +428,23 @@ func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 	if err := fn(&Tx{ctx: ctx, tx: tx}); err != nil {
 		return err
 	}
+	// The connection counts the rows of all its transactions, also of those that were
+	// rolled back since: then this one is taken for a change without being one.
+	var changes int64
+	if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&changes); err != nil {
+		return fmt.Errorf("Menagerie's data: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("Menagerie's data: %w", err)
+	}
+	s.mu.Lock()
+	var changed func()
+	if changes != s.changes {
+		s.changes, changed = changes, s.changed
+	}
+	s.mu.Unlock()
+	if changed != nil {
+		changed()
 	}
 	return nil
 }

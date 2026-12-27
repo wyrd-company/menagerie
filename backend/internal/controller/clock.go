@@ -21,6 +21,8 @@ type presence struct {
 	said, heard time.Time
 	// named are the last events of the jobs the hello named.
 	named map[string]int64
+	// assigner sends the session the host's assignments.
+	assigner *assigner
 }
 
 // on returns what a host is known to be from its session, nil while there is none. That

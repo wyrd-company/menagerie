@@ -33,7 +33,7 @@ func TestAppsUseHelloAndKeysWaitForTheLiveList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+				c := hostController(t, &fixture{server: &Server{}}, nil)
 				key := gitcreds.Key{Name: "workspace", PublicKey: sampleTemplateKey}
 				reads := make(chan struct{}, 3)
 				source := credentialLookup{
@@ -104,7 +104,7 @@ func TestSSHSelectionWaitsOnlyForEarlierHosts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+				c := hostController(t, &fixture{server: &Server{}}, nil)
 				release := make(chan struct{})
 				defer close(release)
 				connectHost(t, c, tc.stalled, agent.HostRequests{Credentials: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
@@ -135,7 +135,7 @@ func TestSSHSelectionWaitsOnlyForEarlierHosts(t *testing.T) {
 
 func TestAnUnansweredHostDoesNotRefuseAsAMissingKey(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+		c := hostController(t, &fixture{server: &Server{}}, nil)
 		release := make(chan struct{})
 		defer close(release)
 		connectHost(t, c, "local", agent.HostRequests{Credentials: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
@@ -209,7 +209,7 @@ func TestSSHCredentialFailureMessagesAndRoundLogs(t *testing.T) {
 			for _, mode := range []string{"single", "scheduled"} {
 				t.Run(mode, func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
-						c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+						c := hostController(t, &fixture{server: &Server{}}, nil)
 						source := tc.source
 						dial := c.Pipe("local")
 						if tc.disconnect {
@@ -245,7 +245,7 @@ func TestSSHCredentialFailureMessagesAndRoundLogs(t *testing.T) {
 							if _, err := data.RegisterTemplate(t.Context(), store.Template{
 								Name: name, Address: kitAddress, Source: name, Credential: store.Credential{Key: sampleTemplateKey},
 								CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CheckedAt: checkedAt,
-							}, nil); err != nil {
+							}); err != nil {
 								t.Fatal(err)
 							}
 						}

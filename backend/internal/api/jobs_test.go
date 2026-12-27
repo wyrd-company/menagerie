@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -30,18 +32,20 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 	versions := []store.Version{{Version: "1.0.0", Tag: "1.0.0", Commit: strings.Repeat("a", 40)}, {Version: "1.1.0", Tag: "v1.1.0", Commit: strings.Repeat("b", 40)}}
 	if err := errors.Join(
 		f.data.Update(ctx, func(tx *store.Tx) error {
-			if err := tx.SetWorkspaceTemplate("alpha", "sample"); err != nil {
-				return err
-			}
-			return tx.SetAppliedVersion("alpha", store.AppliedVersion{Version: "0.9.0", Commit: strings.Repeat("9", 40)})
+			return errors.Join(
+				tx.ReadRecord("alpha", applied.Record{Source: "github.com/example-org/sample"}),
+				tx.SetAppliedVersion("alpha", store.AppliedVersion{Version: "0.9.0", Commit: strings.Repeat("9", 40)}),
+				tx.SetWorkspaceBackupRepository("alpha", "backups"))
 		}),
-		f.data.SetWorkspaceBackupRepository(ctx, "alpha", "backups"),
-		second(f.data.Identity(ctx, "alpha", []string{"team"}, &store.Key{Policy: "workspaces", Name: "alpha"})),
+		f.own.Update(ctx, func(tx *agentstore.Tx) error {
+			return tx.SetNamed("alpha", agentstore.Named{Values: map[string]string{"team": "alpha"}, Key: "workspaces/alpha"})
+		}),
 		second(f.data.SaveSelection(ctx, "alpha", []string{"ssh"}, 0, []string{"ssh"})),
 		second(f.data.RecordCheck(ctx, "sample", 0, versions, time.Now())),
 	); err != nil {
 		t.Fatal(err)
 	}
+	f.look(t)
 	commands := make(chan agentprotocol.StartJob, 1)
 	for name := range operations {
 		f.operations[name] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
@@ -112,7 +116,7 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 			return nil, errors.New("asked twice")
 		}
 		asked++
-		if claimed, err := f.data.Claimed(ctx, "new"); err != nil || !claimed {
+		if creates, err := f.data.Creates(ctx); err != nil || len(creates) != 1 || creates[0].Workspace != "new" {
 			t.Errorf("the agent is asked before the name is taken: %v", err)
 		}
 		second = true
@@ -133,10 +137,11 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 	if asked != 2 {
 		t.Errorf("the agent was asked %d times", asked)
 	}
-	// A folder Menagerie's data does not have yet has the name too.
+	// A folder that someone else made has the name too.
 	if err := os.Mkdir(filepath.Join(f.root, "new"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	f.look(t)
 	if resp, data := f.do(t, "POST", "/api/jobs", request); resp.StatusCode != http.StatusConflict || asked != 2 {
 		t.Errorf("a name a folder has: %d %s", resp.StatusCode, data)
 	}
@@ -253,7 +258,9 @@ func TestACancelledCreateIsGoneWhenTheBrowserHearsIt(t *testing.T) {
 		t.Errorf("a job that does not wait: %d %s", resp.StatusCode, data)
 	}
 	job := f.waiting(t, "new")
-	if err := f.data.BeginCreateFrom(t.Context(), "new", job, "", ""); err != nil {
+	if err := f.data.Update(t.Context(), func(tx *store.Tx) error {
+		return tx.BeginCreate(store.Create{Workspace: "new", Host: "local", Job: job, Process: "process"}, "", "")
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if resp, data := f.do(t, "POST", "/api/jobs/"+job+"/cancel", ""); resp.StatusCode != http.StatusNoContent {

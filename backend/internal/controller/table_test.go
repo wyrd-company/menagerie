@@ -801,15 +801,17 @@ func (r *rig) begin(first row, bring func(*scene), owner bool) *scene {
 	}
 	// What the job reserved is as it left it, unless it was given back: then
 	// nothing may give it back once more.
-	of := s.id
+	of := store.Create{Workspace: mine, Host: otherHost, Job: s.id, Process: s.process}
 	if !owner {
-		of = agentprotocol.NewID()
+		of.Job, of.Process = agentprotocol.NewID(), agentprotocol.NewID()
 	}
-	err := r.data.AbandonCreate(r.Context(), mine, s.id)
-	if first.happens != "is asked for" {
-		err = errors.Join(err, r.data.BeginCreateFrom(r.Context(), mine, of, "", ""))
-	}
-	if err != nil {
+	if err := r.data.Update(r.Context(), func(tx *store.Tx) error {
+		err := tx.RemoveWorkspace(mine)
+		if err != nil || first.happens == "is asked for" {
+			return err
+		}
+		return tx.BeginCreate(of, "", "")
+	}); err != nil {
 		r.Fatal(err)
 	}
 	if strings.HasSuffix(first.happens, ", host away") {
@@ -871,7 +873,7 @@ func TestWhatHappensToAJob(t *testing.T) {
 						continue // It is in use already.
 					}
 					t.Run(strings.Join([]string{row.happens, row.in, origin.name, name, database}, "/"), func(t *testing.T) {
-						inBubbleWith(t, tooLong, func(r *rig) {
+						amongPeersWith(t, tooLong, func(r *rig) {
 							s := r.begin(row, origin.bring, owner)
 							want := &expected{}
 							if strings.HasPrefix(row.happens, "starts, ") {
@@ -879,12 +881,16 @@ func TestWhatHappensToAJob(t *testing.T) {
 								s.started = true
 							}
 							over := begins(r)
+							if strings.HasPrefix(row.happens, "starts, ") && database != "" {
+								// The host is away until the data says whose its jobs are.
+								over = later(time.Minute, over)
+							}
 							row := row
-							if row.happens == "is asked for" && database == "while busy" {
+							if commanded := row.happens == "is asked for"; (commanded || row.happens == "is asked for, host away") && database == "while busy" {
 								// The manager is told that it cannot be prepared, and nothing
 								// is reserved.
 								row = cannotBePrepared(t)
-								want.released = true
+								want.released = commanded
 							}
 							if !s.happens(row, want) {
 								r.Fatal("it did not happen")
@@ -906,6 +912,17 @@ func TestWhatHappensToAJob(t *testing.T) {
 			}
 		}
 	}
+}
+
+// later calls over after a while, beside the test. It returns what waits for that.
+func later(after time.Duration, over func()) (wait func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(after)
+		over()
+	}()
+	return func() { <-done }
 }
 
 // cannotBePrepared is the row of a command whose data cannot be stored, which happens
@@ -1021,7 +1038,7 @@ func TestWhatHappensToAJobInTurn(t *testing.T) {
 				}
 				origin := origins[first.in][0]
 				t.Run(strings.Join([]string{first.happens, first.in, second.happens, database}, "/"), func(t *testing.T) {
-					inBubbleWith(t, tooLong, func(r *rig) {
+					amongPeersWith(t, tooLong, func(r *rig) {
 						s := r.begin(first, origin.bring, true)
 						want := &expected{}
 						over := begins(r)
@@ -1129,7 +1146,7 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 		}
 		for name, leaves := range map[string]bool{"its manager waits": false, "its manager left": true} {
 			t.Run(row.happens+"/"+row.in+"/"+name, func(t *testing.T) {
-				inBubble(t, func(r *rig) {
+				amongPeers(t, func(r *rig) {
 					p := r.peerOn(otherHost)
 					if row.happens == "is asked for, host away" {
 						p.cut()
@@ -1151,7 +1168,8 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 								return tx.SetCreateSelection(mine, policies, policies)
 							})
 						}
-						err := errors.Join(r.data.BeginCreateFrom(r.Context(), mine, agentprotocol.NewID(), "", ""), selects("\xff"))
+						r.has(mine)
+						err := selects("\xff")
 						manager, _ := apply(r)
 						if got := got(manager, ""); got != "a refusal" {
 							r.Errorf("the manager got %s", got)
@@ -1166,8 +1184,9 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 					}
 					if row.in == "chosen" {
 						// The assignment cannot be read.
-						over := r.occupied()
-						manager, leave := apply(r)
+						var manager chan answer
+						var leave context.CancelFunc
+						over := r.unread(func() { manager, leave = apply(r) })
 						p.idle()
 						want := "queued"
 						if leaves {
@@ -1213,7 +1232,7 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 		}
 	}
 	t.Run("the slot is free before the refusal arrived", func(t *testing.T) {
-		inBubble(t, func(r *rig) {
+		amongPeers(t, func(r *rig) {
 			p := r.peerOn(otherHost)
 			_, a, _, _ := ask(r, p)
 			if again(p) {
@@ -1225,7 +1244,7 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 		})
 	})
 	t.Run("the slot is free as the job starts", func(t *testing.T) {
-		inBubble(t, func(r *rig) {
+		amongPeers(t, func(r *rig) {
 			p := r.peerOn(otherHost)
 			start, a, _, _ := ask(r, p)
 			again(p)
@@ -1235,7 +1254,7 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 		})
 	})
 	t.Run("the selection changes as the job starts", func(t *testing.T) {
-		inBubble(t, func(r *rig) {
+		amongPeers(t, func(r *rig) {
 			p := r.peerOn(otherHost)
 			start, a, _, _ := ask(r, p)
 			second := make(chan answer, 1)
@@ -1291,7 +1310,7 @@ func TestAnAlertIsRecordedOnceItWasAttempted(t *testing.T) {
 		"stopped before it was recorded": {late: true, never: true, want: []string{failed, failed}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
+			amongPeers(t, func(r *rig) {
 				r.deaf, r.unrecorded = c.deaf, c.late
 				p, id := fail(r)
 				r.deaf, r.unrecorded = false, false
@@ -1311,7 +1330,7 @@ func TestAnAlertIsRecordedOnceItWasAttempted(t *testing.T) {
 		})
 	}
 	t.Run("forgotten with the agent's process", func(t *testing.T) {
-		inBubble(t, func(r *rig) {
+		amongPeers(t, func(r *rig) {
 			p, id := fail(r)
 			sent := func(want bool) {
 				r.Helper()
@@ -1337,7 +1356,7 @@ func TestTheTimeOfAnOpenIntervalIsOneClocks(t *testing.T) {
 	for name, clock := range map[string]time.Duration{"right": 0, "behind": -time.Hour, "ahead": time.Hour} {
 		t.Run(name, func(t *testing.T) {
 			t.Run("replayed", func(t *testing.T) {
-				inBubbleWith(t, 10*time.Minute, func(r *rig) {
+				amongPeersWith(t, 10*time.Minute, func(r *rig) {
 					p := r.peerOn(otherHost)
 					p.clock = clock
 					id, began := agentprotocol.NewID(), time.Now().Add(clock)
@@ -1359,7 +1378,7 @@ func TestTheTimeOfAnOpenIntervalIsOneClocks(t *testing.T) {
 				})
 			})
 			t.Run("quiet across a cut", func(t *testing.T) {
-				inBubbleWith(t, 10*time.Minute, func(r *rig) {
+				amongPeersWith(t, 10*time.Minute, func(r *rig) {
 					p := r.peerOn(otherHost)
 					p.clock = clock
 					id := agentprotocol.NewID()
@@ -1374,7 +1393,7 @@ func TestTheTimeOfAnOpenIntervalIsOneClocks(t *testing.T) {
 				})
 			})
 			t.Run("lost with the agent", func(t *testing.T) {
-				inBubbleWith(t, 10*time.Minute, func(r *rig) {
+				amongPeersWith(t, 10*time.Minute, func(r *rig) {
 					p := r.peerOn(otherHost)
 					p.clock = clock
 					p.tells(agentprotocol.NewID(), mine, "rebuild", 1, "state", running)
@@ -1384,7 +1403,7 @@ func TestTheTimeOfAnOpenIntervalIsOneClocks(t *testing.T) {
 				})
 			})
 			t.Run("over", func(t *testing.T) {
-				inBubbleWith(t, 10*time.Minute, func(r *rig) {
+				amongPeersWith(t, 10*time.Minute, func(r *rig) {
 					p := r.peerOn(otherHost)
 					p.clock = clock
 					id := agentprotocol.NewID()
@@ -1407,15 +1426,15 @@ func TestTheTimeOfAnOpenIntervalIsOneClocks(t *testing.T) {
 // TestAnAgentThatRestartsWhileItsCommandIsPreparedGetsNone has the agent's process
 // change between the choice of the session and the command.
 func TestAnAgentThatRestartsWhileItsCommandIsPreparedGetsNone(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		command := r.command("rebuild", mine)
 		prepare := command.Prepare
 		preparing, restarted := make(chan struct{}), make(chan struct{})
-		command.Prepare = func(tx *store.Tx, job string) (agentprotocol.Parameters, error) {
+		command.Prepare = func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
 			close(preparing)
 			<-restarted
-			return prepare(tx, job)
+			return prepare(tx, asked)
 		}
 		started := make(chan answer, 1)
 		go func() { job, err := r.hosts.Start(r.Context(), command); started <- answer{job, err} }()
@@ -1440,7 +1459,7 @@ func TestAnAgentThatRestartsWhileItsCommandIsPreparedGetsNone(t *testing.T) {
 // TestTheNewestUnfinishedJobIsTheActiveOne has a workspace's next job come before
 // the end of the one before it, as a replay can bring them.
 func TestTheNewestUnfinishedJobIsTheActiveOne(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		at := time.Now()
 		old, newer := agentprotocol.NewID(), agentprotocol.NewID()

@@ -14,9 +14,9 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // Delete removes a workspace from the host. It reads what the workspace holds
@@ -85,7 +85,7 @@ func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progre
 // reaches fails a delete, as KindUnavailable and with nothing changed, when the
 // workspace holds a name or a key and configuration lacks the section that
 // reaches it.
-func (s *Steps) reaches(held store.Held) error {
+func (s *Steps) reaches(held agentstore.Held) error {
 	for _, name := range held.Names {
 		if err := s.reachesBinding(name); err != nil {
 			var failure *jobs.Failure

@@ -44,10 +44,10 @@ type Job struct {
 	// forgotten says that the controller has left the job: another with its ID
 	// is another one.
 	forgotten bool
-	// held is what happened to the job since its name began to be released, nil
-	// while it is not being released. released says that it was.
-	held     []happened
-	released bool
+	// held is what happened to the job since something of it began to wait for the data,
+	// nil while nothing does. settled says that its end waits for nothing any more.
+	held    []happened
+	settled bool
 	// canceller gets what the request to cancel the job came to.
 	canceller chan<- error
 	events    []jobs.Event

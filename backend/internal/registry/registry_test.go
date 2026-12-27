@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // fakeService plays the template service: each address's reading, its
@@ -103,7 +101,7 @@ var kitVersions = []store.Version{
 
 func ref(s string) *string { return &s }
 
-func world(t *testing.T) (*Registry, *fakeService, string) {
+func world(t *testing.T) (*Registry, *fakeService) {
 	t.Helper()
 	dir := t.TempDir()
 	data, err := store.Open(filepath.Join(dir, "state", "menagerie.db"))
@@ -111,14 +109,6 @@ func world(t *testing.T) (*Registry, *fakeService, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })
-	rootDir := filepath.Join(dir, "workspaces")
-	if err := os.MkdirAll(rootDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	root, err := workspace.NewRoot(rootDir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	f := &fakeService{
 		read: map[string]templates.Address{
 			kit:             {Source: kit, Base: kit, URL: kit},
@@ -137,7 +127,7 @@ func world(t *testing.T) (*Registry, *fakeService, string) {
 		},
 		refuse: map[string]error{},
 	}
-	return &Registry{Data: data, Hosts: newTestHosts(t, f), Root: root, Now: func() time.Time { return testNow }}, f, rootDir
+	return &Registry{Data: data, Hosts: newTestHosts(t, f), Now: func() time.Time { return testNow }}, f
 }
 
 func checkOf(t *testing.T, err error) *templatecheck.CheckError {
@@ -153,7 +143,7 @@ func checkOf(t *testing.T, err error) *templatecheck.CheckError {
 }
 
 func TestRegistrationTakesTheNewestVersionOrTheAddressTag(t *testing.T) {
-	r, _, _ := world(t)
+	r, _ := world(t)
 	ctx := context.Background()
 	newest, err := r.Register(ctx, "Sample kit", kit, "", store.Credential{}, false)
 	if err != nil {
@@ -214,7 +204,7 @@ func TestEachCheckRefusesInOrderAndNamesItself(t *testing.T) {
 		// A check alone refuses exactly as a registration does.
 		for _, checkOnly := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/check=%t", c.name, checkOnly), func(t *testing.T) {
-				r, f, _ := world(t)
+				r, f := world(t)
 				if c.setup != nil {
 					c.setup(f)
 				}
@@ -236,19 +226,9 @@ func TestEachCheckRefusesInOrderAndNamesItself(t *testing.T) {
 // stores nothing; it refuses a registered source as a registration does.
 // A registration after a passing check runs every check again.
 func TestACheckAloneStoresNothingAndARegistrationChecksAgain(t *testing.T) {
-	r, f, rootDir := world(t)
+	r, f := world(t)
 	ctx := context.Background()
-	folder := filepath.Join(rootDir, "alpha")
-	if err := os.MkdirAll(folder, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"applications":[{"target":".","template":"` + kit + `@1.0.0","source":"` + kit + `","commit":null}]}`
-	if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Data.Discover(ctx, []string{"alpha"}); err != nil {
-		t.Fatal(err)
-	}
+	reportedRecords(t, r, map[string]applied.Record{"alpha": {Source: kit, Ref: "1.0.0"}})
 	checked, err := r.Register(ctx, "Sample kit", kit, "alpine:3.22", store.Credential{}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -262,8 +242,8 @@ func TestACheckAloneStoresNothingAndARegistrationChecksAgain(t *testing.T) {
 	if list, _ := r.Data.Templates(ctx); len(list) != 0 {
 		t.Fatalf("a check stored %+v", list)
 	}
-	if names, _ := r.Data.Untemplated(ctx); !reflect.DeepEqual(names, []string{"alpha"}) {
-		t.Fatalf("a check joined a workspace: %v", names)
+	if id, _ := r.Data.WorkspaceTemplate(ctx, "alpha"); id != "" {
+		t.Fatalf("a check joined a workspace to %s", id)
 	}
 	// A registration trusts no earlier check: the definition is gone now.
 	calls := len(f.calls)
@@ -298,7 +278,7 @@ func TestACheckAloneStoresNothingAndARegistrationChecksAgain(t *testing.T) {
 }
 
 func TestAnUnreachableTemplateServiceIsNoCheck(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	f.refuse["address "+kit] = &templates.UnavailableError{Err: errors.New("no socket")}
 	var unavailable *templates.UnavailableError
 	if _, err := r.Register(context.Background(), "Sample kit", kit, "", store.Credential{}, false); !errors.As(err, &unavailable) {
@@ -307,7 +287,7 @@ func TestAnUnreachableTemplateServiceIsNoCheck(t *testing.T) {
 }
 
 func TestNamesAndRunnerImagesAreChecked(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	for _, name := range []string{"", "  ", "two\nlines", "tab\there", strings.Repeat("n", 101), "line\u2028separator"} {
 		var invalid *InvalidError
@@ -338,7 +318,7 @@ func TestIDsComeFromTheNameAndStayPermanent(t *testing.T) {
 			t.Errorf("%q: %q", name, got)
 		}
 	}
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	other := "https://git.example.invalid/example-org/other"
 	f.read[other] = templates.Address{Source: other, Base: other}
@@ -378,21 +358,9 @@ func TestIDsComeFromTheNameAndStayPermanent(t *testing.T) {
 }
 
 func TestRegistrationJoinsTheWorkspacesOfItsSource(t *testing.T) {
-	r, _, rootDir := world(t)
+	r, _ := world(t)
 	ctx := context.Background()
-	for name, source := range map[string]string{"alpha": kit, "beta": "gh:example-org/elsewhere"} {
-		folder := filepath.Join(rootDir, name)
-		if err := os.MkdirAll(folder, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		record := `{"applications":[{"target":".","template":"` + source + `@v1","source":"` + source + `","commit":null}]}`
-		if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := r.Data.Discover(ctx, []string{"alpha", "beta"}); err != nil {
-		t.Fatal(err)
-	}
+	reportedRecords(t, r, map[string]applied.Record{"alpha": {Source: kit, Ref: "v1"}, "beta": {Source: "gh:example-org/elsewhere", Ref: "v1"}})
 	tpl, err := r.Register(ctx, "Kit", kit, "", store.Credential{}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -410,7 +378,7 @@ func TestRegistrationJoinsTheWorkspacesOfItsSource(t *testing.T) {
 }
 
 func TestATemplateMovesOnlyForwardToACheckedVersion(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	if _, err := r.Register(ctx, "Kit", kit+"@v1.1.0", "", store.Credential{}, false); err != nil {
 		t.Fatal(err)
@@ -443,7 +411,7 @@ func errOf(_ store.Template, err error) error { return err }
 // the template at that version, storing nothing; the upgrade after it runs
 // its checks again.
 func TestACheckOfAnUpgradeStoresNothingAndTheUpgradeChecksAgain(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	if _, err := r.Register(ctx, "Kit", kit+"@v1.1.0", "", store.Credential{}, false); err != nil {
 		t.Fatal(err)
@@ -485,7 +453,7 @@ func TestATemplateServiceFaultIsNoFailedCheck(t *testing.T) {
 	ctx := context.Background()
 	for _, checkOnly := range []bool{false, true} {
 		for _, route := range []string{"versions " + kit, "check " + kit + "@1.2.0"} {
-			r, f, _ := world(t)
+			r, f := world(t)
 			f.refuse[route] = &templates.Error{Status: 500, Kind: "io-failed", Message: "reading https://sample-user:sample-password@git.example.invalid failed"}
 			var unavailable *templates.UnavailableError
 			_, err := r.Register(ctx, "Sample kit", kit, "", store.Credential{}, checkOnly)
@@ -493,7 +461,7 @@ func TestATemplateServiceFaultIsNoFailedCheck(t *testing.T) {
 				t.Fatalf("%s check=%t: %v", route, checkOnly, err)
 			}
 		}
-		r, f, _ := world(t)
+		r, f := world(t)
 		if _, err := r.Register(ctx, "Kit", kit+"@v1.1.0", "", store.Credential{}, false); err != nil {
 			t.Fatal(err)
 		}
@@ -508,7 +476,7 @@ func TestATemplateServiceFaultIsNoFailedCheck(t *testing.T) {
 // A registered source is refused before any fetch, so a repository that
 // cannot be listed now still gives template-exists.
 func TestARegisteredSourceIsRefusedBeforeAnyFetch(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	if _, err := r.Register(ctx, "Sample kit", kit, "", store.Credential{}, false); err != nil {
 		t.Fatal(err)
@@ -527,7 +495,7 @@ func TestARegisteredSourceIsRefusedBeforeAnyFetch(t *testing.T) {
 // A template upgrade refuses a version that is not newer, or that the
 // repository does not list, before it checks or fetches it.
 func TestAnUpgradeRefusesAnOlderVersionBeforeAnyCheck(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	if _, err := r.Register(ctx, "Kit", kit+"@v1.1.0", "", store.Credential{}, false); err != nil {
 		t.Fatal(err)
@@ -579,7 +547,7 @@ const sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBHK2Ry9R6NHMnm7k0aS9sH1c
 // refused fetch names it.
 func TestATemplateFetchesWithItsCredential(t *testing.T) {
 	ctx := context.Background()
-	r, f, _ := world(t)
+	r, f := world(t)
 	fit := &fakeFit{refuse: map[store.Credential]string{{App: "sample-other"}: "GitHub App sample-other does not serve the URL"}}
 	r.Hosts.(*testHosts).agent.Credentials = fit
 	app := store.Credential{App: "sample-org"}
@@ -650,7 +618,7 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 // at the commit its listing finds, and stores it only without check.
 func TestATemplatesCredentialChangesOnceItsChecksPass(t *testing.T) {
 	ctx := context.Background()
-	r, f, _ := world(t)
+	r, f := world(t)
 	r.Hosts.(*testHosts).agent.Credentials = &fakeFit{}
 	tpl, err := r.Register(ctx, "Kit", kit+"@v1.1.0", "", store.Credential{App: "sample-org"}, false)
 	if err != nil {
@@ -692,4 +660,34 @@ func TestATemplatesCredentialChangesOnceItsChecksPass(t *testing.T) {
 	if _, err := r.SetCredential(ctx, "absent", key, false); !errors.Is(err, store.ErrNoTemplate) {
 		t.Fatalf("absent: %v", err)
 	}
+}
+
+// reportedRecords gives each workspace its data with the applied record that its host reported.
+func reportedRecords(t *testing.T, r *Registry, records map[string]applied.Record) {
+	t.Helper()
+	if err := r.Data.AddHost(t.Context(), "host-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Data.Update(t.Context(), func(tx *store.Tx) (err error) {
+		for name, record := range records {
+			err = errors.Join(err, tx.AddWorkspace(name, "host-a"), tx.ReadRecord(name, record))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// versionsOf are the versions last applied to the workspaces.
+func versionsOf(t *testing.T, r *Registry, names ...string) map[string]store.AppliedVersion {
+	t.Helper()
+	out := map[string]store.AppliedVersion{}
+	for _, name := range names {
+		version, err := r.Data.AppliedVersion(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[name] = version
+	}
+	return out
 }

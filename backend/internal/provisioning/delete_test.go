@@ -12,8 +12,8 @@ import (
 
 	"github.com/wyrd-company/wyrwood/operator"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // wholeDelete is the calls of one whole delete of the provisioned sample
@@ -48,8 +48,9 @@ func sampleAt(t *testing.T, h *host, repository bool) string {
 // wantGone checks that the workspace has no data left.
 func (h *host) wantGone(t *testing.T, workspace string) {
 	t.Helper()
-	if exists, err := h.data.Exists(context.Background(), workspace); err != nil || exists {
-		t.Fatalf("the data of %s stays: %t %v", workspace, exists, err)
+	holding, err := h.data.Holding(context.Background(), workspace)
+	if err != nil || !holding.Held.Empty() || holding.Named.Key != "" || holding.Removing {
+		t.Fatalf("the data of %s stays: %+v %v", workspace, holding, err)
 	}
 }
 
@@ -208,7 +209,7 @@ func TestADeleteRefusedByAHiddenBindingKeepsItsRecord(t *testing.T) {
 	}
 	h.wantCalls(t, "stop", "save", "unbind container-hidden")
 	held := h.held("sample")
-	if !slices.ContainsFunc(held.Names, func(n store.Name) bool { return n.Name == "container-hidden" }) || len(held.Keys) != 1 {
+	if !slices.ContainsFunc(held.Names, func(n agentstore.Name) bool { return n.Name == "container-hidden" }) || len(held.Keys) != 1 {
 		t.Fatalf("held %+v", held)
 	}
 }

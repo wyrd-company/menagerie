@@ -21,26 +21,27 @@ import (
 )
 
 // delete checks a delete. It changes nothing. A workspace whose folder is gone
-// and that still holds a name or a key in Menagerie's data, listed as no-folder,
+// and for which this host still holds a name or a key, listed as no-folder,
 // is deleted too.
 func (w *Workflows) delete(ctx context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
 	name := command.Assignment.Workspace
 	folder, err := agent.ExistingFolder(w.opts.Root, name)
 	var missing *agentprotocol.Error
 	if errors.As(err, &missing) && missing.Kind == agent.KindWorkspaceNotFound {
-		held, heldErr := w.opts.Data.Held(ctx, name)
-		if heldErr != nil {
-			return nil, heldErr
+		holds, holdsErr := w.opts.Holds(ctx, name)
+		if holdsErr != nil {
+			return nil, holdsErr
 		}
-		if !held.Empty() {
+		if holds {
 			folder, err = w.opts.Root.FolderPath(name)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
+	runtime := w.opts.Runtime(command.Assignment)
 	return func(ctx context.Context, run *jobs.Run) error {
-		err := w.opts.Runtime.Delete(ctx, folder, run, func(ctx context.Context) error {
+		err := runtime.Delete(ctx, folder, run, func(ctx context.Context) error {
 			return w.saveBeforeDelete(ctx, run, folder, name, w.backups(command.Assignment))
 		})
 		if err != nil && !nothingRemoved(err) {

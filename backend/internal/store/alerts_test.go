@@ -31,7 +31,7 @@ func TestAnAlertIsKnownForItsHostsJobAndKind(t *testing.T) {
 	sent("host-b", "j1", "job-failed", false)
 	record("host-a", "j2", "job-failed")
 	record("host-b", "j1", "job-failed")
-	if err := s.KeepAlerts(ctx, "host-a", []string{"j2", "j3"}); err != nil {
+	if err := s.KeepJobs(ctx, "host-a", []string{"j2", "j3"}); err != nil {
 		t.Fatal(err)
 	}
 	sent("host-a", "j1", "job-failed", false)

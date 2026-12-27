@@ -36,11 +36,14 @@ var errOver = errors.New("the job has ended")
 type Command struct {
 	Workspace string
 	Operation string
+	// Host is where a create is to make the workspace, "" for the only host. The data
+	// say where any other workspace is.
+	Host string
 	// Prepare checks the request against the data, records what has to stand
 	// before the host is asked, and returns the operation's parameters. What it
-	// records belongs to the job. Its error is Start's. It is nil for a command
-	// with no parameters that needs none of this.
-	Prepare func(tx *store.Tx, job string) (agentprotocol.Parameters, error)
+	// records belongs to the job: asked names it as a create would. Its error is
+	// Start's. It is nil for a command with no parameters that needs none of this.
+	Prepare func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error)
 }
 
 // Start has the agent of the workspace's host run a job, and returns it when it
@@ -89,7 +92,10 @@ func wait[T any](ctx context.Context, c *Controller, done <-chan T) (T, error) {
 
 // ask makes a job of a command, which is the controller's from then on.
 func (c *Controller) ask(ctx context.Context, command Command) *Job {
-	host, err := c.opts.WorkspaceHost(ctx, command.Workspace)
+	host, err := command.Host, error(nil)
+	if host == "" {
+		host, err = c.WorkspaceHost(ctx, command.Workspace)
+	}
 	job := c.newJob(agentprotocol.NewID(), command.Workspace, host, "")
 	job.operation = command.Operation
 	if err != nil {
@@ -104,7 +110,7 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 	job.process, job.session, job.parameters = s.Hello().ProcessID, s, agentprotocol.NoParameters{}
 	if command.Prepare != nil {
 		if err := c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
-			job.parameters, err = command.Prepare(tx, job.id)
+			job.parameters, err = command.Prepare(tx, store.Create{Workspace: job.workspace, Host: host, Job: job.id, Process: job.process})
 			return err
 		}); err != nil {
 			c.happen(job, happened{h: cannotBeSent, refusal: err})
@@ -170,7 +176,7 @@ func (c *Controller) openable(ctx context.Context, job *Job, refusal error) erro
 	if !errors.As(refusal, &busy) || busy.ActiveJobID == "" {
 		return refusal
 	}
-	if holder := c.tell(job.host, job.process, busy.ActiveJobID, job.workspace, happened{h: isNamed}); holder != nil {
+	if holder := c.tell(c.ctx, job.host, job.process, busy.ActiveJobID, job.workspace, happened{h: isNamed}); holder != nil {
 		if err := c.settled(ctx, holder); err != nil {
 			return err
 		}

@@ -38,6 +38,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
@@ -192,6 +194,10 @@ type acceptOptions struct {
 	credentials http.Handler
 	authorities []string
 	env         []string
+	// own is the agent's data, nil for new one, and runtimeOf the runtime of a job, nil for
+	// the same one for each.
+	own       *agentstore.Store
+	runtimeOf func(agentprotocol.Assignment) Runtime
 }
 
 // lockedText collects text from several goroutines.
@@ -258,7 +264,7 @@ func (a *accept) register(t *testing.T, id, address, version, ref string) {
 	// Its source is the repository's formal name, which names no user.
 	source := strings.Replace(address, "https://sample@", "https://", 1)
 	_, err := a.data.RegisterTemplate(context.Background(), store.Template{ID: id, Name: id, Address: address, Source: source,
-		CurrentVersion: version, CurrentTag: ref, CurrentCommit: commit}, nil)
+		CurrentVersion: version, CurrentTag: ref, CurrentCommit: commit})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,12 +440,20 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 		t.Fatal(err)
 	}
 	service := templates.New(socket)
+	own, runtimeOf, records := opts.own, opts.runtimeOf, agent.NewRecords()
+	if own == nil {
+		own = controllertest.AgentData(t)
+	}
+	if runtimeOf == nil {
+		runtimeOf = func(agentprotocol.Assignment) Runtime { return runtime }
+	}
 	flows := New(Options{
 		Root:      root,
-		Data:      data,
+		Holds:     func(context.Context, string) (bool, error) { return false, nil },
+		Record:    records.BackupRepository,
 		Templates: service,
 		Remotes:   &backups.Repositories{Credentials: &gitcreds.Source{Socket: a.host.AgentPath}},
-		Runtime:   runtime,
+		Runtime:   runtimeOf,
 		Hooks:     hooks,
 		RunnerImage: func(context.Context, string) (string, error) {
 			return opts.image, nil
@@ -447,11 +461,11 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 	})
 	a.flows = flows
 	credentials := &gitcreds.Source{Socket: a.host.AgentPath}
-	a.hosts = controllertest.Connect(t, ctx, data, agent.Options{Jobs: a.manager, Operations: flows.Operations(), Interviews: flows, HostRequests: agent.HostRequests{
-		Root: root, Credentials: credentials, Templates: templatecheck.Checks{Templates: service, Credentials: credentials},
+	a.hosts = controllertest.Connect(t, ctx, data, agent.Options{Data: own, Records: records, Jobs: a.manager, Operations: flows.Operations(), Interviews: flows, HostRequests: agent.HostRequests{
+		Root: root, Status: runtime, Credentials: credentials, Templates: templatecheck.Checks{Templates: service, Credentials: credentials},
 	}})
-	a.registry = &registry.Registry{Data: data, Hosts: a.hosts, Root: root}
-	a.http = httptest.NewServer(api.New(api.Options{Root: root, Data: data, Status: runtime, Hosts: a.hosts, Registry: a.registry, AppliedRecord: registry.Join}))
+	a.registry = &registry.Registry{Data: data, Hosts: a.hosts}
+	a.http = httptest.NewServer(api.New(api.Options{Data: data, Hosts: a.hosts, Registry: a.registry}))
 	t.Cleanup(a.http.Close)
 	t.Cleanup(a.manager.Wait)
 	t.Cleanup(cancel)

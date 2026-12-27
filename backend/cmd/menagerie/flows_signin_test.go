@@ -71,7 +71,7 @@ func TestSignedInManagersAnswerInterviewsOfAnySize(t *testing.T) {
 		OIDC:            config.OIDC{Issuer: issuer.URL(), ClientID: clientID, RedirectURL: srv.URL + auth.CallbackPath},
 	}
 	// The composition run serves.
-	h, err = signedIn(composeServer(t, composition{cfg: cfg, root: root, data: sampleData(t), runtime: devcontainer.New(nil, devcontainer.Options{}), jobs: manager}), cfg.OIDC)
+	h, err = signedIn(composeServer(t, composition{cfg: cfg, root: root, data: sampleData(t), runtime: devcontainer.New(nil, devcontainer.Options{}), ctx: ctx, jobs: manager}), cfg.OIDC)
 	if err != nil {
 		t.Fatal(err)
 	}

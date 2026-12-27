@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -538,8 +539,7 @@ func TestPhasesAreThePublishedPhases(t *testing.T) {
 
 // A final step's effect and the job's outcome agree: a limit that passed
 // before the step times the job out and the step never runs; one that
-// passes as a step finishes that succeeds, or before the runner returns,
-// times nothing out.
+// passes while the step runs, or before the runner returns, times nothing out.
 func TestAFinalStepDecidesTheOutcome(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -591,28 +591,70 @@ func TestAFinalStepDecidesTheOutcome(t *testing.T) {
 	}
 }
 
-// A limit keeps counting while a final step runs, so a step that waits on
-// the job's context, as a transaction waits for its connection, is
-// cancelled at the limit and the job times out.
-func TestAFinalStepThatWaitsIsCancelledAtTheLimit(t *testing.T) {
+// No limit counts while a final step waits for its answer: the step decides the
+// outcome, whenever it comes. The job shows no deadline meanwhile.
+func TestAFinalStepThatWaitsOutlivesTheLimit(t *testing.T) {
+	refused := errors.New("the controller refused it")
+	for answer, want := range map[error]State{nil: Succeeded, refused: Failed} {
+		clock := newFakeClock()
+		m := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 10 * time.Minute, Phases: map[string]time.Duration{"switch": time.Minute}}})
+		waiting, answered := make(chan struct{}), make(chan struct{})
+		job, err := m.Start("alpha", "move-backup", func(ctx context.Context, run *Run) error {
+			run.Phase("switch")
+			return run.Final(func() error {
+				close(waiting)
+				select {
+				case <-answered:
+					return answer
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-waiting
+		if snap := job.Snapshot(); snap.Deadline != nil || snap.Limit != nil {
+			t.Errorf("the job waits with the deadline %v of %+v", snap.Deadline, snap.Limit)
+		}
+		var last StateData
+		events, _, _ := job.EventsAfter(0)
+		if err := json.Unmarshal(events[len(events)-1].Data, &last); err != nil || last.Deadline != nil || last.Phase != "switch" {
+			t.Errorf("who watches the job was told %+v, %v", last, err)
+		}
+		clock.Advance(20 * time.Minute)
+		close(answered)
+		if snap := awaitEnd(t, job); snap.State != want || snap.Error != nil && snap.Error.Message != refused.Error() {
+			t.Fatalf("answered %v: %+v %+v", answer, snap, snap.Error)
+		}
+	}
+}
+
+// A job keeps its workspace's slot until what is called at its end returned, and how it
+// ends is decided before that.
+func TestAJobKeepsItsSlotWhileItsEndIsReported(t *testing.T) {
 	clock := newFakeClock()
 	m := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 10 * time.Minute}})
-	waiting := make(chan struct{})
-	job, err := m.Start("alpha", "move-backup", func(ctx context.Context, run *Run) error {
-		run.Phase("switch")
-		return run.Final(func() error {
-			close(waiting)
-			<-ctx.Done()
-			return ctx.Err()
-		})
+	ending, reported := make(chan string), make(chan struct{})
+	m.Watch(func(*Job) {}, func(workspace string) {
+		ending <- workspace
+		<-reported
 	})
+	job, err := m.Start("alpha", "start", func(context.Context, *Run) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-waiting
+	if got := <-ending; got != "alpha" {
+		t.Fatalf("the end of a job on %s", got)
+	}
 	clock.Advance(20 * time.Minute)
-	snap := awaitEnd(t, job)
-	if snap.State != Failed || snap.Error == nil || snap.Error.Kind != KindTimedOut {
-		t.Fatalf("%+v %+v", snap, snap.Error)
+	var busy *BusyError
+	if _, err := m.Start("alpha", "stop", func(context.Context, *Run) error { return nil }); !errors.As(err, &busy) || m.Ended("alpha") != 0 || job.Snapshot().State != Running {
+		t.Fatalf("while the end is reported: %v, %d ended, %+v", err, m.Ended("alpha"), job.Snapshot())
+	}
+	close(reported)
+	if snap := awaitEnd(t, job); snap.State != Succeeded || m.Ended("alpha") != 1 {
+		t.Fatalf("%+v %+v, %d ended", snap, snap.Error, m.Ended("alpha"))
 	}
 }

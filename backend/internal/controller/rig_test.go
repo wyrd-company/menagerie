@@ -19,11 +19,14 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
+	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // rig is a controller and an agent on a network that a test cuts. Each can be
@@ -36,6 +39,14 @@ type rig struct {
 	network *controllertest.Network
 	watch   time.Duration
 	limits  jobs.Limits
+
+	// own is the data of the agent, root where its workspaces are and records what its
+	// jobs have the controller record. They are nil in a rig of peers alone.
+	own     *agentstore.Store
+	root    *workspace.Root
+	records *agent.Records
+	// several says that the data has more hosts than one, so that a create names its own.
+	several bool
 
 	hosts         *controller.Controller
 	stopping      context.CancelFunc
@@ -51,10 +62,10 @@ type rig struct {
 	mu sync.Mutex
 	// heard is what a webhook would hear, "event job".
 	heard []string
+	// context is that of the job that began last.
+	context context.Context
 	// begun are the jobs whose runner began, by any process of the agent.
 	begun []string
-	// folders are the workspaces a create has made the folder of.
-	folders map[string]bool
 	// scripts has a workspace's running job do what the test says.
 	scripts map[string]chan func(*jobs.Run) (ended bool, err error)
 	refusal error
@@ -71,12 +82,16 @@ type rig struct {
 	// unrecorded keeps back that an alert was attempted, in attempts.
 	unrecorded bool
 	attempts   []func(context.Context)
+	// backups is the backup repository of each create, "" for none.
+	backups string
 	// commit is that of the template of each create, nil for none.
 	commit *string
 	// prepares is called while a command is prepared, nil for nothing.
 	prepares func(job string)
 	// looks is called before the host of a workspace is told, nil for nothing.
 	looks func(workspace string)
+	// found is called once, when the next one is told, nil for nothing.
+	found func()
 	// unlocated is why the host of a workspace cannot be told, nil when it can.
 	unlocated error
 	// stopPeers disconnect the peers of the test.
@@ -86,7 +101,8 @@ type rig struct {
 // otherHost is where the workspaces whose names begin with "other" are.
 const otherHost = "host-b"
 
-func (r *rig) hostOf(_ context.Context, workspace string) (string, error) {
+// looking is called before the data is asked for the host of a workspace.
+func (r *rig) looking(workspace string) (func(), error) {
 	r.mu.Lock()
 	looks := r.looks
 	r.mu.Unlock()
@@ -95,13 +111,50 @@ func (r *rig) hostOf(_ context.Context, workspace string) (string, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.unlocated != nil {
-		return "", r.unlocated
+	found := r.found
+	if r.found = nil; found == nil {
+		found = func() {}
 	}
+	return found, r.unlocated
+}
+
+func hostOf(workspace string) string {
 	if strings.HasPrefix(workspace, "other") {
-		return otherHost, nil
+		return otherHost
 	}
-	return controllertest.Host, nil
+	return controllertest.Host
+}
+
+// has gives a workspace its data on its host, as one that is there. The folder of one of
+// the agent's host is there too.
+func (r *rig) has(workspaces ...string) {
+	r.Helper()
+	for _, name := range workspaces {
+		if hostOf(name) == controllertest.Host && r.root != nil {
+			r.makes(name)
+		}
+		if err := errors.Join(r.data.AddHost(r.Context(), hostOf(name)), r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(name, hostOf(name)) })); err != nil {
+			r.Fatal(err)
+		}
+	}
+}
+
+// makes makes the folder of a workspace on the agent's host.
+func (r *rig) makes(workspace string) {
+	r.Helper()
+	if err := os.MkdirAll(filepath.Join(r.root.Path(), workspace), 0o755); err != nil {
+		r.Fatal(err)
+	}
+}
+
+// exists says whether the data has a workspace of that name.
+func (r *rig) exists(workspace string) bool {
+	r.Helper()
+	exists, err := r.data.Exists(r.Context(), workspace)
+	if err != nil {
+		r.Fatal(err)
+	}
+	return exists
 }
 
 // locate has the host of every workspace unknown for a reason, or known again.
@@ -126,22 +179,31 @@ func (r *rig) lingers(of func(workspace string) bool) (over func()) {
 	return func() { close(held) }
 }
 
-// empty is a database with nothing in it. To make one takes longer than most tests.
-var empty = sync.OnceValues(func() ([]byte, error) {
+// empty are the databases of a controller and of an agent with nothing in them. To make
+// them takes longer than most tests.
+var empty = sync.OnceValues(func() (out [2][]byte, err error) {
 	folder, err := os.MkdirTemp("", "menagerie")
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer os.RemoveAll(folder)
-	path := filepath.Join(folder, "menagerie.db")
-	data, err := store.Open(path)
-	if err != nil {
-		return nil, err
+	for i, open := range []func(path string) (interface{ Close() error }, error){
+		func(path string) (interface{ Close() error }, error) { return store.Open(path) },
+		func(path string) (interface{ Close() error }, error) { return agentstore.Open(path) },
+	} {
+		path := filepath.Join(folder, fmt.Sprint(i))
+		data, err := open(path)
+		if err != nil {
+			return out, err
+		}
+		if err := data.Close(); err != nil {
+			return out, err
+		}
+		if out[i], err = os.ReadFile(path); err != nil {
+			return out, err
+		}
 	}
-	if err := data.Close(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(path)
+	return out, nil
 })
 
 // inBubble runs a test on a rig whose controller and agent are connected.
@@ -150,21 +212,37 @@ func inBubble(t *testing.T, test func(r *rig)) { inBubbleWith(t, 0, test) }
 // inBubbleWith is inBubble with alerts of jobs that ran for watch.
 func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 	t.Helper()
+	inRig(t, watch, true, test)
+}
+
+// amongPeers runs a test on a rig with a controller and no agent but the peers that the
+// test connects.
+func amongPeers(t *testing.T, test func(r *rig)) { amongPeersWith(t, 0, test) }
+
+// amongPeersWith is amongPeers with alerts of jobs that ran for watch.
+func amongPeersWith(t *testing.T, watch time.Duration, test func(r *rig)) {
+	t.Helper()
+	inRig(t, watch, false, test)
+}
+
+func inRig(t *testing.T, watch time.Duration, withAgent bool, test func(r *rig)) {
+	t.Helper()
 	t.Parallel()
-	database, err := empty()
+	databases, err := empty()
 	if err != nil {
 		t.Fatal(err)
 	}
 	synctest.Test(t, func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "menagerie.db")
-		if err := os.WriteFile(path, database, 0o600); err != nil {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "menagerie.db")
+		if err := os.WriteFile(path, databases[0], 0o600); err != nil {
 			t.Fatal(err)
 		}
 		data, err := store.Open(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &rig{T: t, data: data, network: &controllertest.Network{}, watch: watch, folders: map[string]bool{}, scripts: map[string]chan func(*jobs.Run) (bool, error){}}
+		r := &rig{T: t, data: data, network: &controllertest.Network{}, watch: watch, scripts: map[string]chan func(*jobs.Run) (bool, error){}, stopAgent: func() {}}
 		if r.webhook, err = alerts.New(alerts.Options{URL: "https://hook.example.test", Origin: "https://menagerie.example.test", Logf: r.logs, Transport: hearing{r}}); err != nil {
 			t.Fatal(err)
 		}
@@ -178,9 +256,27 @@ func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 			if err := data.Close(); err != nil {
 				t.Error(err)
 			}
+			if r.own != nil {
+				synctest.Wait()
+				_ = r.own.Close()
+			}
 		}()
+		if withAgent {
+			root := filepath.Join(dir, "workspaces")
+			if err := errors.Join(data.AddHost(t.Context(), controllertest.Host), os.Mkdir(root, 0o755), os.WriteFile(filepath.Join(dir, "agent.db"), databases[1], 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			if r.root, err = workspace.NewRoot(root); err != nil {
+				t.Fatal(err)
+			}
+			if r.own, err = agentstore.Open(filepath.Join(dir, "agent.db")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		r.startController()
-		r.startAgent()
+		if withAgent {
+			r.startAgent()
+		}
 		synctest.Wait()
 		test(r)
 	})
@@ -189,12 +285,13 @@ func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 func (r *rig) startController() {
 	ctx, cancel := context.WithCancel(context.Background())
 	hosts, err := controller.New(ctx, controller.Options{
-		Version: "1.0.0", WorkspaceHost: r.hostOf, Data: r.data,
+		Version: "1.0.0", Data: r.data,
 		Alerts: hearing{r}, LongRunning: r.watch, Logf: r.logs,
 	})
 	if err != nil {
 		r.Fatal(err)
 	}
+	controller.Looking(hosts, r.looking)
 	r.hosts, r.stopping, r.controllerOff = hosts, cancel, false
 	r.network.Reach(r.hosts)
 }
@@ -220,20 +317,27 @@ func (r *rig) startAgent() {
 	process, end := context.WithCancel(context.Background())
 	r.jobs = jobs.NewManager(process, jobs.Options{Limits: r.limits})
 	operations := agent.Operations{}
-	for _, name := range []string{"create", "start", "rebuild", "upgrade", "commit", "apply-policies"} {
+	for _, name := range []string{"create", "start", "rebuild", "upgrade", "commit", "apply-policies", "move-backup"} {
 		operations[name] = r.operation
 	}
+	r.records = agent.NewRecords()
 	a := agent.New(process, agent.Options{
 		Host: func() agentprotocol.Host {
 			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
 		},
-		Assigned: controllertest.Assigned(r.data),
-		Jobs:     r.jobs, Operations: operations, Interviews: interviews{r}, Logf: r.Logf,
+		HostRequests: agent.HostRequests{Root: r.root, Status: noContainers{}}, Data: r.own, Records: r.records,
+		Jobs: r.jobs, Operations: operations, Interviews: interviews{r}, Logf: r.Logf,
 	})
 	ended := make(chan struct{})
 	go func() { defer close(ended); a.Run(process, r.network.Dial) }()
 	manager := r.jobs
 	r.stopAgent = func() { end(); <-ended; manager.Wait(); r.stopAgent = func() {} }
+}
+
+type noContainers struct{}
+
+func (noContainers) Status(context.Context, string) (devcontainer.Status, error) {
+	return devcontainer.Status{State: devcontainer.StateNoContainer}, nil
 }
 
 // restartAgent ends the agent's process, with its jobs, and starts another,
@@ -271,7 +375,7 @@ func (r *rig) operation(_ context.Context, command agentprotocol.StartJob) (jobs
 	return func(ctx context.Context, run *jobs.Run) error {
 		script := make(chan func(*jobs.Run) (bool, error))
 		r.mu.Lock()
-		r.begun = append(r.begun, run.JobID())
+		r.begun, r.context = append(r.begun, run.JobID()), ctx
 		r.scripts[workspace] = script
 		r.mu.Unlock()
 		for {
@@ -353,13 +457,19 @@ func (r *rig) ask(operation, workspace string) <-chan started {
 }
 
 func (r *rig) command(operation, workspace string) controller.Command {
-	return controller.Command{Workspace: workspace, Operation: operation, Prepare: func(tx *store.Tx, job string) (agentprotocol.Parameters, error) {
+	host := ""
+	if r.several {
+		host = hostOf(workspace)
+	}
+	return controller.Command{Workspace: workspace, Operation: operation, Host: host, Prepare: func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
 		if r.prepares != nil {
-			r.prepares(job)
+			r.prepares(asked.Job)
 		}
 		switch operation {
 		case "create":
-			return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0", Commit: r.commit}}, tx.BeginCreateFrom(workspace, job, "", "")
+			return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0", Commit: r.commit}}, tx.BeginCreate(asked, "", r.backups)
+		case "move-backup":
+			return agentprotocol.MoveBackupParameters{Destination: agentprotocol.BackupRepository{ID: "new", Name: "new", URL: "https://git.example.test/new.git"}}, nil
 		case "commit":
 			return agentprotocol.CommitParameters{Message: "docs: note"}, nil
 		}
@@ -591,11 +701,18 @@ func (r *rig) speak(host string, hello agentprotocol.Hello) func(agentprotocol.R
 	r.Helper()
 	hello.Host = agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
 	hello.ProcessID = agentprotocol.NewID()
+	if err := r.data.AddHost(r.Context(), host); err != nil {
+		r.Fatal(err)
+	}
+	r.several = true
 	ctx, end := context.WithCancel(context.Background())
 	sessions, ended := make(chan *agentsession.Session, 1), make(chan struct{})
 	requests := agentsession.Requests{}
 	agentsession.Answers(requests, func(_ context.Context, _ *agentsession.Session, p agentprotocol.JobEvents) (agentprotocol.JobEventsResult, error) {
 		return agentprotocol.JobEventsResult{LastEventID: p.After}, nil
+	})
+	agentsession.Answers(requests, func(_ context.Context, _ *agentsession.Session, p agentprotocol.Assign) (agentprotocol.AssignResult, error) {
+		return agentprotocol.AssignResult{Revision: p.Revision}, nil
 	})
 	go func() {
 		defer close(ended)
@@ -627,14 +744,24 @@ func (r *rig) locked() (over func()) {
 	if err != nil {
 		r.Fatal(err)
 	}
-	return func() {
+	return sync.OnceFunc(func() {
 		if err := errors.Join(tx.Rollback(), db.Close()); err != nil {
 			r.Error(err)
 		}
 		// Whatever is tried again has been.
 		time.Sleep(11 * time.Second)
 		synctest.Wait()
-	}
+	})
+}
+
+// unread has the data used by something else from the moment in which what ask begins has
+// found the host of its workspace, until over is called.
+func (r *rig) unread(ask func()) (over func()) {
+	r.Helper()
+	r.found = func() { over = r.occupied() }
+	ask()
+	synctest.Wait()
+	return over
 }
 
 // occupied has something of this process use the database, so that everything else
@@ -646,10 +773,13 @@ func (r *rig) occupied() (over func()) {
 		ended <- r.data.Update(context.Background(), func(*store.Tx) error { close(began); <-release; return nil })
 	}()
 	<-began
-	return func() {
+	over = sync.OnceFunc(func() {
 		close(release)
 		if err := <-ended; err != nil {
 			r.Error(err)
 		}
-	}
+	})
+	// A test that ends before gives it back too.
+	r.stopPeers = append([]func(){over}, r.stopPeers...)
+	return over
 }

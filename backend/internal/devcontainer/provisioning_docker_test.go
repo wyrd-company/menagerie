@@ -18,6 +18,8 @@ import (
 
 	"github.com/wyrd-company/wyrwood/operator"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
@@ -36,13 +38,10 @@ func testData(t *testing.T) *store.Store {
 	t.Cleanup(func() { _ = data.Close() })
 	return data
 }
-func testPolicyData(t *testing.T) *store.Store {
-	t.Helper()
-	data := testData(t)
-	if _, err := data.SavePolicySettings(context.Background(), store.PolicySettings{Required: []string{"sample-policy"}}, []string{"sample-policy"}); err != nil {
-		t.Fatal(err)
-	}
-	return data
+
+// assigned is what the controller says of a workspace whose bindings get these policies.
+func assigned(workspace string, policies ...string) agentprotocol.Assignment {
+	return agentprotocol.Assignment{Workspace: workspace, Role: agentprotocol.RoleActive, SelectionImported: true, SelectionRevision: 1, Policies: policies, Values: map[string]string{}}
 }
 
 // reportingAgent answers as Wyrwood does for one name binding: before the
@@ -165,9 +164,9 @@ func TestProvisionedStartCreatesThenWaitsThenStarts(t *testing.T) {
 	steps := provisioning.New(provisioning.Options{
 		Clients: provisioning.Clients{Bindings: agent, Agent: "sample-host", Wait: 30 * time.Second},
 		Runtime: provisioning.Adapt(h.rt),
-		Data:    testPolicyData(t),
+		Data:    controllertest.AgentData(t),
 		Poll:    100 * time.Millisecond,
-	})
+	}).For(assigned("provisioned", "sample-policy"))
 
 	p := &logProgress{t: t}
 	var issued error
@@ -250,13 +249,13 @@ func TestADeleteAfterTheDefinitionStopsParsingRemovesTheBindingAndTheKey(t *test
 	folder := h.workspace("unparsed", map[string]string{".devcontainer/devcontainer.json": keyed})
 	agent := &reportingAgent{h: h, name: name}
 	keys := &keyRegister{live: map[string]bool{}}
-	data := testPolicyData(t)
+	data := controllertest.AgentData(t)
 	steps := provisioning.New(provisioning.Options{
 		Clients: provisioning.Clients{Bindings: agent, Agent: "sample-host", Keys: keys, KeyPolicy: "host-sample", Wait: 30 * time.Second},
 		Runtime: provisioning.Adapt(h.rt),
 		Data:    data,
 		Poll:    100 * time.Millisecond,
-	})
+	}).For(assigned("unparsed", "sample-policy"))
 	nothing := func(context.Context) error { return nil }
 	if err := steps.Create(h.ctx, folder, &logProgress{t: t}, nothing); err != nil {
 		t.Fatal(err)
@@ -285,8 +284,8 @@ func TestADeleteAfterTheDefinitionStopsParsingRemovesTheBindingAndTheKey(t *test
 	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the folder stays: %v", err)
 	}
-	if exists, err := data.Exists(h.ctx, "unparsed"); err != nil || exists {
-		t.Errorf("the workspace's data stays: %t %v", exists, err)
+	if held, err := data.Holding(h.ctx, "unparsed"); err != nil || !held.Held.Empty() || held.Removing {
+		t.Errorf("the workspace's data stays: %+v %v", held, err)
 	}
 }
 
@@ -320,8 +319,8 @@ func TestAContainerNameAnotherContainerHoldsIsRefused(t *testing.T) {
 	agent := &reportingAgent{h: h, name: name}
 	steps := provisioning.New(provisioning.Options{
 		Clients: provisioning.Clients{Bindings: agent, Agent: "sample-host", Wait: time.Second},
-		Runtime: provisioning.Adapt(h.rt), Data: testPolicyData(t),
-	})
+		Runtime: provisioning.Adapt(h.rt), Data: controllertest.AgentData(t),
+	}).For(assigned("wanting", "sample-policy"))
 	err = steps.Start(h.ctx, other, &logProgress{t: t})
 	var failure *jobs.Failure
 	if !errors.As(err, &failure) || failure.Kind != provisioning.KindInvalid || !strings.Contains(err.Error(), "the container of holding") {
@@ -346,8 +345,8 @@ func TestAStartReplacesAContainerWithAnOldName(t *testing.T) {
 	h.write(folder, map[string]string{".devcontainer/devcontainer.json": provisioned(name)})
 	steps := provisioning.New(provisioning.Options{
 		Clients: provisioning.Clients{Bindings: &reportingAgent{h: h, name: name}, Agent: "sample-host", Wait: 30 * time.Second},
-		Runtime: provisioning.Adapt(h.rt), Data: testPolicyData(t), Poll: 100 * time.Millisecond,
-	})
+		Runtime: provisioning.Adapt(h.rt), Data: controllertest.AgentData(t), Poll: 100 * time.Millisecond,
+	}).For(assigned(filepath.Base(folder), "sample-policy"))
 	if err := steps.Start(h.ctx, folder, &logProgress{t: t}); err != nil {
 		t.Fatal(err)
 	}

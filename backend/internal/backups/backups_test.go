@@ -1,7 +1,6 @@
 package backups
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,7 +19,7 @@ type keyless struct{ Credentials }
 func (keyless) Auth(credential.Credential) backup.Auth { return nil }
 
 // A workspace backs up to the repository its assignment names, and one with
-// none fails before any transfer. A command's assignment decides over the stored one.
+// none fails before any transfer.
 func TestAWorkspaceIsBackedUpToTheRepositoryOfItsAssignment(t *testing.T) {
 	base := t.TempDir()
 	repository := func(name string) *agentprotocol.BackupRepository {
@@ -30,7 +29,7 @@ func TestAWorkspaceIsBackedUpToTheRepositoryOfItsAssignment(t *testing.T) {
 		}
 		return &agentprotocol.BackupRepository{ID: name, Name: name, URL: path}
 	}
-	stored, commanded := repository("stored"), repository("commanded")
+	one, other := repository("one"), repository("other")
 	folder := filepath.Join(base, "alpha")
 	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
@@ -44,13 +43,7 @@ func TestAWorkspaceIsBackedUpToTheRepositoryOfItsAssignment(t *testing.T) {
 	if _, err := backup.CommitRoot(folder, "alpha", backup.Output{Record: backup.RecordName}, "a commit", t.Output()); err != nil {
 		t.Fatal(err)
 	}
-	r := &Repositories{Credentials: keyless{}, Assigned: func(_ context.Context, workspace string) (agentprotocol.Assignment, error) {
-		out := agentprotocol.Assignment{Workspace: workspace}
-		if workspace == "alpha" {
-			out.BackupRepository = stored
-		}
-		return out, nil
-	}}
+	r := &Repositories{Credentials: keyless{}}
 	has := func(repo *agentprotocol.BackupRepository) bool {
 		_, found, err := r.Remote(*repo).BranchCommit(t.Context(), "alpha")
 		if err != nil {
@@ -58,13 +51,10 @@ func TestAWorkspaceIsBackedUpToTheRepositoryOfItsAssignment(t *testing.T) {
 		}
 		return found
 	}
-	if _, err := r.For(agentprotocol.Assignment{Workspace: "alpha", BackupRepository: commanded}).Push(t.Context(), folder, "alpha", t.Output()); err != nil || has(stored) || !has(commanded) {
-		t.Fatalf("a command's backup: %v", err)
+	if _, err := r.For(agentprotocol.Assignment{Workspace: "alpha", BackupRepository: one}).Push(t.Context(), folder, "alpha", t.Output()); err != nil || !has(one) || has(other) {
+		t.Fatalf("the backup: %v", err)
 	}
-	if _, err := r.Push(t.Context(), folder, "alpha", t.Output()); err != nil || !has(stored) {
-		t.Fatalf("the agent's own backup: %v", err)
-	}
-	_, err := r.Push(t.Context(), t.TempDir(), "beta", t.Output())
+	_, err := r.For(agentprotocol.Assignment{Workspace: "beta"}).Push(t.Context(), folder, "beta", t.Output())
 	var none *NoRepositoryError
 	if !errors.As(err, &none) || none.Workspace != "beta" {
 		t.Fatalf("%v", err)

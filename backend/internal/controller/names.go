@@ -1,0 +1,285 @@
+// ---
+// relationships:
+//   implements: [controller-and-agents, workspace-api]
+//   references: agent-protocol
+// ---
+
+package controller
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
+)
+
+// nameState is where a workspace's name is, by its name in the table of the package
+// documentation. The tests make their cases from that table.
+type nameState string
+
+const (
+	free     nameState = "free"
+	creating nameState = "creating"
+	held     nameState = "held"
+)
+
+// nameHappening is what can happen to a name, by its name in the table.
+type nameHappening string
+
+const (
+	createNeverBegan nameHappening = "its create never began"
+	createEnded      nameHappening = "its create ended"
+	isReported       nameHappening = "its host reports"
+	isReportedLater  nameHappening = "a later process of its host reports"
+	isElsewhere      nameHappening = "another host reports"
+)
+
+// presenceOf is what a host has of a name, by its last report.
+type presenceOf string
+
+const (
+	nothing presenceOf = "nothing"
+	// something is a folder, or a name or a key that is still held for one.
+	something presenceOf = "something"
+	// unsaid is a folder whose container Docker Engine says nothing of.
+	unsaid presenceOf = "a folder, Docker away"
+)
+
+func has(r store.Report, found bool) presenceOf {
+	switch {
+	case !found:
+		return nothing
+	case r.Silent:
+		return unsaid
+	}
+	return something
+}
+
+// after is the table of the package documentation: who has a name after something
+// happened to it, where its host has what there says.
+func (s nameState) after(h nameHappening, there presenceOf) nameState {
+	switch {
+	case s == creating && h == createNeverBegan:
+		return free
+	case s == creating && (h == createEnded || h == isReportedLater), s == held && (h == isReported || h == isReportedLater):
+		if there == nothing {
+			return free
+		}
+		return held
+	}
+	return s
+}
+
+// nameEvent is one happening with whose it is.
+type nameEvent struct {
+	// job is the create that never began or ended.
+	job   string
+	never bool
+	// host and process are those of a report. host is "" for the others.
+	host, process string
+}
+
+// of names what happens to a name that a host has, or that is being created there.
+func (x nameEvent) of(on string, create store.Create) nameHappening {
+	switch {
+	case x.host == "" && create.Job != x.job:
+		// It is another create's end.
+		return ""
+	case x.host == "" && x.never:
+		return createNeverBegan
+	case x.host == "":
+		return createEnded
+	case x.host != on:
+		return isElsewhere
+	case create.Workspace != "" && create.Process != x.process:
+		return isReportedLater
+	}
+	return isReported
+}
+
+// settled is what followed for a name.
+type settled struct {
+	// discovered is the host on which a workspace was found, "" for none, and taken says
+	// that the controller took its selection from its binding.
+	discovered string
+	taken      bool
+}
+
+// settle has something happen to a name, in the transaction in which it does. It is
+// the one place where a workspace gets its data but by a create, and the one where it
+// loses them.
+func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
+	on, err := tx.Host(name)
+	if err != nil {
+		return out, err
+	}
+	create, isBeingCreated, err := tx.Creating(name)
+	if err != nil {
+		return out, err
+	}
+	from := held
+	switch {
+	case on == "":
+		from = free
+	case isBeingCreated:
+		from = creating
+	}
+	if from != free {
+		report, found, err := tx.Report(on, name)
+		if err != nil {
+			return out, err
+		}
+		switch to := from.after(x.of(on, create), has(report, found)); {
+		case to == free:
+			if err := tx.RemoveWorkspace(name); err != nil {
+				return out, err
+			}
+			from = free
+		case to == held && from == creating:
+			if err := tx.EndCreate(name); err != nil {
+				return out, err
+			}
+		}
+		if from != free && x.host == on && found {
+			out.taken, err = take(tx, name, report)
+			return out, err
+		}
+	}
+	if from != free {
+		return out, nil
+	}
+	// A name that is free is the workspace's of the first host that has something of
+	// it: also when another host's workspace had it until now.
+	reports, err := tx.ReportsOf(name)
+	if err != nil {
+		return out, err
+	}
+	i := slices.IndexFunc(reports, func(r store.HostReport) bool { return has(r.Report, true) == something })
+	if i < 0 {
+		return out, nil
+	}
+	found := reports[i]
+	if err := tx.AddWorkspace(name, found.Host); err != nil {
+		return out, err
+	}
+	if len(found.BoundNames) > 0 {
+		// Its binding has policies that no selection here has.
+		if err := tx.LackSelection(name); err != nil {
+			return out, err
+		}
+	}
+	out.discovered = found.Host
+	out.taken, err = take(tx, name, found.Report)
+	return out, err
+}
+
+// take has a workspace's data take what its host reports of it and the controller owns:
+// the template and version its applied record gives, the key and the values that its
+// agent named, and a selection that the controller does not have.
+func take(tx *store.Tx, name string, r store.Report) (taken bool, err error) {
+	if r.Record != nil {
+		if err := tx.ReadRecord(name, *r.Record); err != nil {
+			return false, err
+		}
+	}
+	if r.HasFolder() {
+		if err := tx.SetNamed(name, r.XolotlKey, r.Values); err != nil {
+			return false, err
+		}
+	}
+	if r.Binding == nil {
+		return false, nil
+	}
+	return tx.TakeSelection(name, r.Binding.Policies, r.Binding.Values)
+}
+
+// reported is a report as the data keep it. While Docker Engine does not answer, the
+// container's state is what it said before.
+func reported(r agentprotocol.ReportedWorkspace, before store.Report) store.Report {
+	out := store.Report{State: r.State, ContainerID: value(r.ContainerID), BoundNames: r.BoundNames, XolotlKey: value(r.XolotlKey), Values: maps.Clone(r.Values),
+		AppliedRevision: r.AppliedRevision, FailedRevision: r.FailedRevision, Removing: r.Removing, HeldFor: value(r.HeldFor)}
+	if r.State == agentprotocol.StateUnknown {
+		out.State, out.ContainerID, out.Silent = "", "", true
+		if before.HasFolder() {
+			out.State, out.ContainerID = before.State, before.ContainerID
+		}
+	}
+	if r.AppliedRecord != nil {
+		out.Record = &applied.Record{Source: r.AppliedRecord.Source, Ref: value(r.AppliedRecord.Ref), Commit: r.AppliedRecord.Commit}
+	}
+	if r.ApplyFailure != nil {
+		out.Failure = &store.ApplyFailure{Kind: r.ApplyFailure.Kind, Message: r.ApplyFailure.Message}
+	}
+	if r.Binding != nil {
+		out.Binding = &store.Binding{Policies: r.Binding.Policies, Values: r.Binding.Values}
+	}
+	return out
+}
+
+// isGone says that a report is of a workspace that is no longer on its host.
+func isGone(r agentprotocol.ReportedWorkspace) bool {
+	return r.State == agentprotocol.StateNoFolder && len(r.BoundNames) == 0 && r.XolotlKey == nil
+}
+
+// record records what a process of a host's agent reports of one workspace.
+func record(tx *store.Tx, host, process string, r agentprotocol.ReportedWorkspace) (settled, error) {
+	if isGone(r) {
+		return recordGone(tx, host, process, r.Workspace)
+	}
+	before, _, err := tx.Report(host, r.Workspace)
+	if err != nil {
+		return settled{}, err
+	}
+	if err := tx.SetReport(host, r.Workspace, reported(r, before)); err != nil {
+		return settled{}, err
+	}
+	return settle(tx, r.Workspace, nameEvent{host: host, process: process})
+}
+
+func recordGone(tx *store.Tx, host, process, workspace string) (settled, error) {
+	if err := tx.RemoveReport(host, workspace); err != nil {
+		return settled{}, err
+	}
+	return settle(tx, workspace, nameEvent{host: host, process: process})
+}
+
+// recordAll records the whole inventory of a host. What it leaves out is not there.
+func recordAll(tx *store.Tx, host, process string, inventory []agentprotocol.ReportedWorkspace) (map[string]settled, error) {
+	out := map[string]settled{}
+	missing := map[string]bool{}
+	names, err := tx.WorkspacesOf(host)
+	if err != nil {
+		return nil, err
+	}
+	before, err := tx.ReportsBy(host)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		missing[name] = true
+	}
+	for _, r := range before {
+		missing[r.Workspace] = true
+	}
+	for _, r := range inventory {
+		delete(missing, r.Workspace)
+		if out[r.Workspace], err = record(tx, host, process, r); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(missing)) {
+		if out[name], err = recordGone(tx, host, process, name); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func value(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

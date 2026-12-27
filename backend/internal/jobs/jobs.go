@@ -125,9 +125,11 @@ type Manager struct {
 	ended map[string]int
 	byID  map[string]*Job
 	all   []*Job
-	// watch is told of each job once it is listed.
-	watch func(*Job)
-	wg    sync.WaitGroup
+	// watch is told of each job once it is listed, and ending of its workspace when what
+	// it did is done.
+	watch  func(*Job)
+	ending func(workspace string)
+	wg     sync.WaitGroup
 }
 
 // NewManager returns a Manager whose jobs run with a context derived from
@@ -145,11 +147,13 @@ func NewManager(ctx context.Context, opts Options) *Manager {
 }
 
 // Watch has started called with each job that starts from here on, after All
-// has it. It replaces an earlier call's.
-func (m *Manager) Watch(started func(*Job)) {
+// has it, and ending with the workspace of each whose runner has returned. How the
+// job ends is decided by then. It keeps the workspace's slot until ending returns.
+// It replaces an earlier call's.
+func (m *Manager) Watch(started func(*Job), ending func(workspace string)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.watch = started
+	m.watch, m.ending = started, ending
 }
 
 // Start acquires the workspace's job slot and runs runner as a job with a new
@@ -235,7 +239,14 @@ func (m *Manager) run(ctx context.Context, job *Job, runner Runner) {
 		err = runner(ctx, run)
 	}()
 	run.flush()
-	job.finish(err)
+	outcome := job.decide(err)
+	m.mu.Lock()
+	ending := m.ending
+	m.mu.Unlock()
+	if ending != nil {
+		ending(job.workspace)
+	}
+	job.finish(outcome)
 }
 
 func toError(err error) *Error {
@@ -434,35 +445,38 @@ func (j *Job) appendStateLocked(now time.Time) {
 	j.appendLocked(now, EventState, raw)
 }
 
-// finish ends the job once, with the outcome of its runner's error. The
-// outcome is chosen under the job lock that timers take, after settling
-// what the running time passed, so a limit that passed before the end
-// always wins. The workspace slot is released and the result event
-// published under the manager lock, so no observer can see the result
+// decide chooses how the job ends from its runner's error, under the job lock that
+// timers take, after settling what the running time passed, so a limit that passed
+// before the end always wins. No limit counts from then on.
+func (j *Job) decide(runErr error) ResultData {
+	now := j.manager.now()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.settleLocked(now)
+	state, jobErr := j.outcomeLocked(runErr)
+	j.final = true
+	j.stopTimerLocked()
+	return ResultData{State: state, Error: jobErr, Apply: j.apply}
+}
+
+// finish ends the job with its outcome. The workspace slot is released and the result
+// event published under the manager lock, so no observer can see the result
 // while the workspace still looks busy.
-func (j *Job) finish(runErr error) {
+func (j *Job) finish(outcome ResultData) {
 	m := j.manager
 	now := m.now()
 	m.mu.Lock()
 	j.mu.Lock()
-	if j.state.Terminal() {
-		j.mu.Unlock()
-		m.mu.Unlock()
-		return
-	}
-	j.settleLocked(now)
-	state, jobErr := j.outcomeLocked(runErr)
-	j.stopTimerLocked()
 	j.deadline, j.limit = nil, nil
-	raw, err := marshalCompact(ResultData{State: state, Error: jobErr, Apply: j.apply})
+	raw, err := marshalCompact(outcome)
 	if err != nil || len(raw) > agentprotocol.MaxValue {
-		raw, _ = json.Marshal(ResultData{State: state, Error: jobErr})
+		raw, _ = json.Marshal(ResultData{State: outcome.State, Error: outcome.Error})
 	}
 	if m.active[j.workspace] == j {
 		delete(m.active, j.workspace)
 		m.ended[j.workspace]++
 	}
-	j.state, j.err, j.finished = state, jobErr, &now
+	j.state, j.err, j.finished = outcome.State, outcome.Error, &now
 	j.appendLocked(now, EventResult, raw)
 	close(j.done)
 	j.mu.Unlock()

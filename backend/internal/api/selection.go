@@ -10,23 +10,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 	"slices"
 
-	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
-
-// PolicyApplication imports a workspace's policy selection, which its host
-// applies.
-type PolicyApplication interface {
-	EnsureImported(context.Context, string) error
-}
 
 func selectionError(err error) *RequestError {
 	var policy *store.PolicyError
@@ -83,8 +76,14 @@ func (s *Server) createPolicies(ctx context.Context, req JobRequest) ([]string, 
 
 func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	folder, err := agent.ExistingFolder(s.opts.Root, name)
-	if err != nil {
+	if err := workspace.ValidName(name); err != nil {
+		s.writeRequestError(w, refuse(http.StatusBadRequest, KindInvalidWorkspaceName, "%v", err))
+		return
+	}
+	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
+		_, err := existing(noParameters)(tx, jobRequest{JobRequest: JobRequest{Workspace: name}})
+		return err
+	}); err != nil {
 		s.writeRequestError(w, err)
 		return
 	}
@@ -94,16 +93,12 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody))
 	dec.DisallowUnknownFields()
-	if err = dec.Decode(&req); err != nil {
+	if err := dec.Decode(&req); err != nil {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: err.Error()})
 		return
 	}
-	if err = dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) || req.Policies == nil || req.Revision == nil || *req.Revision < 0 || !validPolicies(*req.Policies) {
+	if err := dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) || req.Policies == nil || req.Revision == nil || *req.Revision < 0 || !validPolicies(*req.Policies) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send unique policies and a non-negative revision in one JSON document."})
-		return
-	}
-	if s.opts.PolicyApplication == nil {
-		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
 		return
 	}
 	allowed, granted, err := s.workspacePolicyNames(r.Context(), name)
@@ -115,13 +110,14 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
 		return
 	}
-	if err = s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(r.PathValue("name")) }); err != nil {
+	// A selection that is still to be read from the workspace's binding cannot be
+	// changed. Its host reads it as soon as Wyrwood answers. An edit that was made
+	// before that is stale then.
+	if selection, err := s.opts.Data.Selection(r.Context(), name); err != nil {
 		s.writeRequestError(w, err)
 		return
-	}
-	// Import before any revision check, so a read before import cannot overwrite it.
-	if err = s.opts.PolicyApplication.EnsureImported(r.Context(), folder); err != nil {
-		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: err.Error()})
+	} else if !selection.Imported {
+		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: "The workspace's policy selection is still to be imported from Wyrwood. Try again."})
 		return
 	}
 	current, err := s.opts.Data.SaveSelection(r.Context(), name, *req.Policies, *req.Revision, allowed)
@@ -167,31 +163,10 @@ func (s *Server) workspacePolicyNames(ctx context.Context, name string) (names [
 // workspace's job has ended. A workspace without a folder has nothing to apply it
 // to. No job is returned for these two.
 func (s *Server) applyPolicies(ctx context.Context, name string) (*controller.Job, error) {
-	if s.opts.PolicyApplication == nil {
-		return nil, nil
-	}
 	job, err := s.opts.Hosts.ApplyPolicies(ctx, name)
 	var refused *agentprotocol.Error
-	if errors.As(err, &refused) && refused.Kind == KindWorkspaceNotFound {
+	if errors.As(err, &refused) && refused.Kind == KindWorkspaceNotFound || errors.Is(err, workspace.ErrNotFound) {
 		return nil, nil
 	}
 	return job, err
-}
-
-// ApplyPending starts each imported workspace whose binding lacks its selection.
-// Failed attempts run once at start-up and are not repeated on a timer.
-func (s *Server) ApplyPending(ctx context.Context) error {
-	_, selections, err := s.opts.Data.Policies(ctx)
-	if err != nil {
-		return err
-	}
-	var failed []error
-	for name, selection := range selections {
-		if !selection.Imported || selection.AppliedRevision == nil || *selection.AppliedRevision != selection.Revision {
-			if _, err := s.applyPolicies(ctx, name); err != nil {
-				failed = append(failed, fmt.Errorf("workspace %s: %w", name, err))
-			}
-		}
-	}
-	return errors.Join(failed...)
 }

@@ -220,16 +220,20 @@ func sampleKey(t *testing.T, keyring agent.Agent) ssh.PublicKey {
 func TestImportTakesOverTheConfiguredRepositoryOnce(t *testing.T) {
 	ctx := context.Background()
 	data := open(t)
-	if err := data.BeginCreate(ctx, "alpha"); err != nil {
+	add := func(name string) {
+		t.Helper()
+		if err := data.Update(ctx, func(tx *store.Tx) error { return tx.AddWorkspace(name, "host-a") }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := data.AddHost(ctx, "host-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := data.Created(ctx, "alpha", ""); err != nil {
-		t.Fatal(err)
-	}
+	add("alpha")
 	var logged []string
 	logf := func(format string, args ...any) { logged = append(logged, format) }
 	url := "ssh://git@git.example.invalid/example-org/workspace-backups.git"
-	if err := Import(ctx, data, url, logf); err != nil {
+	if err := importInto(data, url, logf); err != nil {
 		t.Fatal(err)
 	}
 	list, err := data.BackupRepositories(ctx)
@@ -242,10 +246,8 @@ func TestImportTakesOverTheConfiguredRepositoryOnce(t *testing.T) {
 	if len(logged) != 1 {
 		t.Fatalf("%q", logged)
 	}
-	if err := data.BeginCreate(ctx, "beta"); err != nil {
-		t.Fatal(err)
-	}
-	if err := Import(ctx, data, "ssh://git@git.example.invalid/example-org/other.git", logf); err != nil {
+	add("beta")
+	if err := importInto(data, "ssh://git@git.example.invalid/example-org/other.git", logf); err != nil {
 		t.Fatal(err)
 	}
 	if list, _ := data.BackupRepositories(ctx); len(list) != 1 {
@@ -256,7 +258,7 @@ func TestImportTakesOverTheConfiguredRepositoryOnce(t *testing.T) {
 	}
 
 	fresh := open(t)
-	if err := Import(ctx, fresh, "", logf); err != nil {
+	if err := importInto(fresh, "", logf); err != nil {
 		t.Fatal(err)
 	}
 	if done, _ := fresh.Imported(ctx, ImportID); !done {
@@ -265,6 +267,10 @@ func TestImportTakesOverTheConfiguredRepositoryOnce(t *testing.T) {
 	if list, _ := fresh.BackupRepositories(ctx); len(list) != 0 {
 		t.Fatalf("%+v", list)
 	}
+}
+
+func importInto(data *store.Store, url string, logf func(string, ...any)) error {
+	return Import(func(id int, fn func(*store.Tx) error) (bool, error) { return data.Import(context.Background(), id, fn) }, url, logf)
 }
 
 func TestImportName(t *testing.T) {

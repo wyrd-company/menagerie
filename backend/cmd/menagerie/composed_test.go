@@ -6,11 +6,13 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
@@ -20,39 +22,63 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
-// composition is what a test composes the service from, as run does. The host
-// has no provisioning services.
+// composition is what a test composes the service from, as run does.
 type composition struct {
-	cfg     *config.Config
-	root    *workspace.Root
+	cfg  *config.Config
+	root *workspace.Root
+	// data is the controller's, and held the agent's, nil for an empty one.
 	data    *store.Store
+	held    *agentstore.Store
+	clients provisioning.Clients
 	runtime *devcontainer.Runtime
+	// ctx is that of jobs, nil for one that does not end.
+	ctx     context.Context
 	jobs    *jobs.Manager
 	hooks   *throwaway.HookRunner
 	images  *throwaway.Images
 	webhook *alerts.Webhook
 }
 
+// noContainers is a host without Docker Engine, whose workspaces have no container.
+type noContainers struct{}
+
+func (noContainers) Status(context.Context, string) (devcontainer.Status, error) {
+	return devcontainer.Status{State: devcontainer.StateNoContainer}, nil
+}
+
 // compose returns the workspace API with the agent of this process, which are
 // connected until the test ends.
 func compose(t *testing.T, c composition) (*api.Server, *controller.Controller) {
 	t.Helper()
-	credentials := gitCredentials(c.cfg, nil)
-	steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(c.runtime), Data: c.data})
-	commitJobs := newCommits(c.root, &backups.Repositories{Credentials: credentials, Assigned: func(ctx context.Context, workspace string) (agentprotocol.Assignment, error) {
-		return controller.Assignment(ctx, c.data, workspace)
-	}}, c.jobs)
-	operations, interviews := hostOperations(c.cfg, c.root, c.data, credentials, steps, commitJobs, c.hooks, c.images)
-	hosts, disconnect, err := connectAgent(context.Background(), controllerOptions(c.cfg, c.data, c.webhook), agent.Options{
-		Host: func() agentprotocol.Host { return host(c.cfg, c.root) }, HostRequests: hostRequests(c.cfg, c.root, c.runtime, provisioning.Clients{}, credentials),
+	if c.ctx == nil {
+		c.ctx = context.Background()
+	}
+	if c.held == nil {
+		c.held = controllertest.AgentData(t)
+	}
+	name, err := c.data.NameOwnHost(t.Context(), "sample-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, records := gitCredentials(c.cfg, nil), agent.NewRecords()
+	steps := provisioning.New(provisioning.Options{Clients: c.clients, Runtime: provisioning.Adapt(c.runtime), Data: c.held})
+	commitJobs := newCommits(c.root, c.held, &backups.Repositories{Credentials: credentials}, c.jobs)
+	operations, interviews := hostOperations(c.cfg, c.root, c.held, records, credentials, steps, commitJobs, c.hooks, c.images)
+	requests := hostRequests(c.cfg, c.root, c.runtime, c.clients, credentials)
+	if c.runtime.Docker() == nil {
+		requests.Status = noContainers{}
+	}
+	hosts, disconnect, err := connectAgent(c.ctx, name, controllerOptions(c.cfg, c.data, c.webhook), agent.Options{
+		Host: func() agentprotocol.Host { return host(c.cfg, c.root) }, HostRequests: requests,
+		Data: c.held, Records: records, Binding: steps.Binding,
 		Jobs: c.jobs, Operations: operations, Interviews: interviews, Logf: t.Logf,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(disconnect)
-	versions := &registry.Registry{Data: c.data, Hosts: hosts, Root: c.root}
-	return newServer(c.cfg, c.root, c.data, c.runtime, steps, hosts, versions), hosts
+	versions := &registry.Registry{Data: c.data, Hosts: hosts}
+	return newServer(c.cfg, c.data, hosts, versions), hosts
 }
 
 // composeServer is compose's API alone.

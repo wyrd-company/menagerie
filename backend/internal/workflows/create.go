@@ -27,9 +27,8 @@ import (
 )
 
 // creation is one create job, of the template version its command pins for its
-// whole run. The workspace's data stands already, marked as being created: it
-// keeps the name from another create and from discovery while the interview
-// waits.
+// whole run. The controller has the workspace's data already, marked as being
+// created: it keeps the name from another create and from discovery until this ends.
 type creation struct {
 	w          *Workflows
 	name       string
@@ -65,11 +64,6 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 		}
 		return fmt.Errorf("create workspace folder: %w", err)
 	}
-	// Also when the job is cancelled by now: the mark says that the folder
-	// exists, and without it the end of the job gives the name back.
-	if err := c.w.opts.Data.Created(context.WithoutCancel(ctx), c.name, run.JobID()); err != nil {
-		return fmt.Errorf("%w; %s", err, c.recovery("holds nothing yet"))
-	}
 	if err := backup.Init(c.folder, c.name); err != nil {
 		return fmt.Errorf("%w; %s", err, c.recovery("holds what the repository initialization left"))
 	}
@@ -94,9 +88,8 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 	if applied.Outcome != templates.Written {
 		return &jobs.Failure{Kind: KindNotApplied, Err: fmt.Errorf("generation reported %s and wrote nothing; %s", applied.Outcome, c.recovery("holds only the initialized repository"))}
 	}
-	c.w.recordApplied(ctx, run, c.name, c.folder, tpl)
 
-	saving := &saving{w: c.w, name: c.name, folder: c.folder, remote: c.remote,
+	saving := &saving{runtime: c.w.opts.Runtime(c.assignment), name: c.name, folder: c.folder, remote: c.remote,
 		output:  output(applied),
 		message: fmt.Sprintf("Create workspace %s from %s %s", c.name, tpl.ID, tpl.Version.Version),
 	}
@@ -107,7 +100,7 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 // backup, and the start. A start of a workspace whose create failed after
 // generation runs it too.
 type saving struct {
-	w       *Workflows
+	runtime Runtime
 	name    string
 	folder  string
 	remote  backupOf
@@ -122,7 +115,7 @@ type saving struct {
 // finish returns the job's error. before names what stands when the job fails
 // ahead of the commit.
 func (s *saving) finish(ctx context.Context, run *jobs.Run, before string) error {
-	err := s.w.opts.Runtime.Create(ctx, s.folder, run, func(ctx context.Context) error { return s.save(ctx, run) })
+	err := s.runtime.Create(ctx, s.folder, run, func(ctx context.Context) error { return s.save(ctx, run) })
 	switch {
 	case err == nil:
 		return nil

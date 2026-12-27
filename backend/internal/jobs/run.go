@@ -33,34 +33,30 @@ func (r *Run) JobID() string { return r.job.id }
 func (r *Run) Phase(name string) { r.job.setState(Running, name, true) }
 
 // Final runs step as the job's final step, the one whose effect the job's
-// outcome must agree with, such as recording what the job did. It first
-// settles the job's time limits: a limit that already passed times the job
-// out, and Final returns the timeout's error without running step. The
-// limits keep counting while step runs: when a limit's timer runs it
-// cancels the job's context, which interrupts a step still waiting on it,
-// such as a database transaction waiting for its connection. Once step
-// succeeds no limit counts any more and the job's outcome is no longer a
-// timeout, even if a limit passed while step ran: step's effect decides. A step that fails
-// ends as a timeout if a limit passed, or with its error.
+// outcome must agree with, such as having the controller record what the job did. It
+// first settles the job's time limits: a limit that already passed times the job
+// out, and Final returns the timeout's error without running step. No limit
+// counts from then on, however long step has to wait for its answer, so step's
+// effect decides. A step that fails ends the job with its error.
 func (r *Run) Final(step func() error) error {
 	j := r.job
 	now := j.manager.now()
 	j.mu.Lock()
 	j.settleLocked(now)
-	timedOut := j.timedOut
-	j.mu.Unlock()
-	if timedOut != nil {
+	if timedOut := j.timedOut; timedOut != nil {
+		j.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrTimedOut, timedOut.Message)
 	}
-	if err := step(); err != nil {
-		return err
-	}
-	j.mu.Lock()
+	limited := j.limit != nil
 	j.final = true
 	j.stopTimerLocked()
 	j.deadline, j.limit = nil, nil
+	if limited {
+		// Who watches the job is not to wait for a deadline that is none any more.
+		j.appendStateLocked(now)
+	}
 	j.mu.Unlock()
-	return nil
+	return step()
 }
 
 // SetState records a nonterminal state, such as waiting-for-answers, with

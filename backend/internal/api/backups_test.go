@@ -39,7 +39,7 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 	if _, err := git.PlainInit(filepath.Join(host.Dir, "backups.git"), true); err != nil {
 		t.Fatal(err)
 	}
-	c := hostController(t, f, nil, nil)
+	c := hostController(t, f, nil)
 	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: c.CheckBackupRepository}
 	url := host.URL("backups.git")
 	publicKey := backuptest.AuthorizedKey(host.UserKey)
@@ -50,7 +50,7 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 		t.Fatalf("registration before a host offers its credential: %d %s", resp.StatusCode, data)
 	}
 	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}, Apps: githubapp.Apps{{Name: "a"}}}
-	connectHost(t, c, "local", agent.HostRequests{Backups: &backups.Repositories{Credentials: source}, Credentials: source}, nil, nil, nil)
+	connectHost(t, c, "local", agent.HostRequests{Root: f.hostOptions.Root, Status: f.rt, Backups: &backups.Repositories{Credentials: source}, Credentials: source}, nil, nil, nil)
 
 	resp, data = f.do(t, "POST", "/api/backup-repositories", `{"name":"Example backups","url":"`+url+`","credential":`+key+`,"check":true}`)
 	if checked := decode[backupBody](t, data); resp.StatusCode != http.StatusOK || checked.ID != "example-backups" {
@@ -88,9 +88,7 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 		assertRefusal(t, resp.StatusCode, data, 400, "invalid-request", "", tc.message)
 	}
 
-	if err := f.data.SetWorkspaceBackupRepository(context.Background(), "alpha", "example-backups"); err != nil {
-		t.Fatal(err)
-	}
+	f.backsUp(t, "alpha", "example-backups")
 	_, data = f.do(t, "GET", "/api/backup-repositories", "")
 	var list struct{ BackupRepositories []backupBody }
 	if err := json.Unmarshal(data, &list); err != nil || len(list.BackupRepositories) != 1 || strings.Join(list.BackupRepositories[0].Workspaces, ",") != "alpha" {
@@ -102,7 +100,7 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 	}
 	resp, data = f.do(t, "DELETE", "/api/backup-repositories/example-backups", "")
 	assertRefusal(t, resp.StatusCode, data, 409, KindBackupRepositoryInUse, "", "workspace alpha backs up to this repository; move those workspaces' backups to another repository first")
-	if err := f.data.RemoveWorkspace(context.Background(), "alpha"); err != nil {
+	if err := f.data.Update(t.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace("alpha") }); err != nil {
 		t.Fatal(err)
 	}
 	if resp, _ = f.do(t, "DELETE", "/api/backup-repositories/example-backups", ""); resp.StatusCode != http.StatusNoContent {
@@ -122,9 +120,7 @@ func TestRepliesNameNoBackupCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.data.SetWorkspaceBackupRepository(ctx, "alpha", r.ID); err != nil {
-		t.Fatal(err)
-	}
+	f.backsUp(t, "alpha", r.ID)
 	for _, path := range []string{"/api/backup-repositories", "/api/workspaces"} {
 		_, data := f.do(t, "GET", path, "")
 		if strings.Contains(string(data), "sentinel") || !strings.Contains(string(data), `"url":"https://git.example.invalid/example-org/backups.git"`) {

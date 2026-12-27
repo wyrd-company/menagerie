@@ -32,7 +32,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // Definition is the file a template's content folder must hold.
@@ -60,7 +59,6 @@ var ErrNotNewer = errors.New("the version is not a found version of the template
 type Registry struct {
 	Data  *store.Store
 	Hosts HostChecks
-	Root  *workspace.Root
 	// Now is the clock of the version checks; nil is time.Now.
 	Now func() time.Time
 	// CheckWait bounds one version check; zero is DefaultCheckWait.
@@ -113,7 +111,7 @@ func ValidRunnerImage(image string) error {
 // check. Every fetch uses the credential, and a refused fetch names it. A
 // template whose source is registered is a *store.TemplateExistsError. It
 // joins each workspace that has no template
-// and whose applied record names the template's source. With check, it runs
+// and whose applied record, as its host reported it, names the template's source. With check, it runs
 // the same checks and refuses the same way, and answers the template it
 // would record, storing nothing; without, it trusts no earlier check.
 func (r *Registry) Register(ctx context.Context, name, address, runnerImage string, credential store.Credential, check bool) (store.Template, error) {
@@ -171,15 +169,11 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 		CurrentVersion: current.Version, CurrentTag: current.Tag, CurrentCommit: checked.Commit,
 		Versions: found(versions.Versions), CheckedAt: r.now(),
 	}
-	joins, err := r.joins(ctx, tpl)
-	if err != nil {
-		return store.Template{}, err
-	}
 	record := r.Data.RegisterTemplate
 	if check {
 		record = r.Data.TryRegisterTemplate
 	}
-	return record(ctx, tpl, joins)
+	return record(ctx, tpl)
 }
 
 // found is the template service's versions as Menagerie's data keeps them.
@@ -189,17 +183,6 @@ func found(versions []templates.Version) []store.Version {
 		out = append(out, store.Version{Version: v.Version, Tag: v.Tag, Commit: v.Commit})
 	}
 	return out
-}
-
-// Join reads a workspace folder's applied record for a join: the source it
-// names, "" for a folder with no readable record, and the applied version
-// it gives a template of that source.
-func Join(folder string) (string, func(store.Template) store.AppliedVersion) {
-	record, err := applied.Read(folder)
-	if err != nil {
-		return "", nil
-	}
-	return record.Source, func(tpl store.Template) store.AppliedVersion { return applied.Reading(record, tpl.ForRecord()) }
 }
 
 func (r *Registry) now() time.Time {
@@ -225,26 +208,6 @@ func checkVersion(ctx context.Context, checks templates.RepositoryChecks, addres
 		return nil, &templatecheck.CheckError{Check: templatecheck.CheckDefinition, Message: fmt.Sprintf("the template's files at version %s have no %s", v.Version, Definition)}
 	}
 	return checked, nil
-}
-
-// joins maps the workspaces with no template whose applied record names
-// tpl's source to the applied version their record gives tpl.
-func (r *Registry) joins(ctx context.Context, tpl store.Template) (map[string]store.AppliedVersion, error) {
-	names, err := r.Data.Untemplated(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]store.AppliedVersion{}
-	for _, name := range names {
-		folder, err := r.Root.Folder(name)
-		if err != nil {
-			continue
-		}
-		if source, version := Join(folder); source == tpl.Source {
-			out[name] = version(tpl)
-		}
-	}
-	return out, nil
 }
 
 // Upgrade makes version, a found version of the template newer than its

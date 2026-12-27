@@ -48,10 +48,12 @@ func (r *fakeRemote) count() int {
 type fixture struct {
 	root   *workspace.Root
 	remote *fakeRemote
-	// assigned are the repositories an assignment can name, by ID.
-	assigned map[string]*fakeRemote
-	jobs     *jobs.Manager
-	commits  *Commits
+	// repositories are those an assignment can name, by ID. "own" is remote.
+	repositories map[string]*fakeRemote
+	// unassigned is why the host cannot say where a workspace is backed up, by its name.
+	unassigned map[string]error
+	jobs       *jobs.Manager
+	commits    *Commits
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -61,10 +63,22 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{root: root, remote: &fakeRemote{}, jobs: jobs.NewManager(context.Background(), jobs.Options{})}
-	f.assigned = map[string]*fakeRemote{"backups": {}}
-	f.commits = New(Options{Root: root, Remote: f.remote, Jobs: f.jobs, Assigned: func(a agentprotocol.Assignment) Remote { return f.assigned[a.BackupRepository.ID] }})
+	f.repositories = map[string]*fakeRemote{"backups": {}, "own": f.remote}
+	f.unassigned = map[string]error{}
+	f.commits = New(f.options(f.jobs))
 	t.Cleanup(f.jobs.Wait)
 	return f
+}
+
+// options back up to the repository of an assignment. This host has assigned each
+// workspace to "own".
+func (f *fixture) options(manager *jobs.Manager) Options {
+	return Options{Root: f.root, Jobs: manager,
+		Assigned: func(_ context.Context, name string) (agentprotocol.Assignment, error) {
+			return agentprotocol.Assignment{Workspace: name, BackupRepository: &agentprotocol.BackupRepository{ID: "own"}}, f.unassigned[name]
+		},
+		Remote: func(a agentprotocol.Assignment) Remote { return f.repositories[a.BackupRepository.ID] },
+	}
 }
 
 // workspace creates a workspace whose branch has a root commit.
@@ -239,8 +253,8 @@ func TestTheOperationCommitsAnExistingWorkspace(t *testing.T) {
 	if c.Message != "docs: note" {
 		t.Fatalf("message %q", c.Message)
 	}
-	if f.remote.count() != 0 || f.assigned["backups"].count() != 1 {
-		t.Fatalf("pushed %d times to the workspace's repository and %d to the assignment's", f.remote.count(), f.assigned["backups"].count())
+	if f.remote.count() != 0 || f.repositories["backups"].count() != 1 {
+		t.Fatalf("pushed %d times to the workspace's repository and %d to the assignment's", f.remote.count(), f.repositories["backups"].count())
 	}
 }
 
@@ -429,7 +443,7 @@ func TestAJobStartedAsMenagerieShutsDownWritesNothing(t *testing.T) {
 	cancel()
 	manager := jobs.NewManager(ctx, jobs.Options{})
 	t.Cleanup(manager.Wait)
-	c := New(Options{Root: f.root, Remote: f.remote, Jobs: manager})
+	c := New(f.options(manager))
 	job, outcome, err := c.Start("alpha", "chore: too late")
 	if err != nil {
 		t.Fatal(err)
@@ -440,5 +454,49 @@ func TestAJobStartedAsMenagerieShutsDownWritesNothing(t *testing.T) {
 	}
 	if commit, changed, _ := outcome.Result(); commit != "" || changed || tip(t, folder, "alpha") != before || f.remote.count() != 0 {
 		t.Fatalf("outcome %s %t, tip %s, pushes %v", commit, changed, tip(t, folder, "alpha"), f.remote.pushes)
+	}
+}
+
+// TestAWorkspaceWithoutAKnownRepositoryIsNotCommitted starts no commit of a folder that no
+// controller assigned to this host, nor of one whose repository is being recorded. A job
+// that finds so once it has the slot writes nothing.
+func TestAWorkspaceWithoutAKnownRepositoryIsNotCommitted(t *testing.T) {
+	f := newFixture(t)
+	unknown := errors.New("the controller has not assigned it")
+	for _, name := range []string{"alpha", "taken"} {
+		write(t, f.workspace(t, name), "new.txt", "new\n")
+	}
+	f.unassigned["taken"] = unknown
+	taken := filepath.Join(f.root.Path(), "taken")
+	before := tip(t, taken, "taken")
+	if _, _, err := f.commits.Start("taken", "a commit"); !errors.Is(err, ErrNotBackedUp) || !errors.Is(err, unknown) {
+		t.Errorf("a commit of it: %v", err)
+	}
+	var logged []string
+	if started := f.commits.Sweep(func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }); !slices.Equal(started, []string{"alpha"}) || len(logged) != 0 {
+		t.Errorf("a sweep commits %v and says %q", started, logged)
+	}
+	f.jobs.Wait()
+	delete(f.unassigned, "taken")
+	release := make(chan struct{})
+	options := f.options(f.jobs)
+	looks := 0
+	options.Assigned = func(context.Context, string) (agentprotocol.Assignment, error) {
+		if looks++; looks == 1 {
+			return agentprotocol.Assignment{BackupRepository: &agentprotocol.BackupRepository{ID: "own"}}, nil
+		}
+		<-release
+		return agentprotocol.Assignment{}, unknown
+	}
+	job, _, err := New(options).Start("taken", "a commit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if snap := wait(t, job); snap.State != jobs.Failed || snap.Error.Kind != KindCommitFailed {
+		t.Errorf("the job is %+v %+v", snap, snap.Error)
+	}
+	if got := tip(t, taken, "taken"); got != before || f.remote.count() != 1 {
+		t.Errorf("the branch moved from %s to %s, and %d backups were made", before, got, f.remote.count())
 	}
 }

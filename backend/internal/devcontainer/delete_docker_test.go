@@ -14,9 +14,9 @@ import (
 	"github.com/docker/docker/api/types/mount"
 	dockerclient "github.com/docker/docker/client"
 
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // A file only root can remove, a repository, and a link out of the folder: the
@@ -138,15 +138,7 @@ func TestDeleteWithAnExternalBindMount(t *testing.T) {
 				t.Fatalf("mounting %v, want %s: %v", got, id[:12], err)
 			}
 
-			data, err := store.Open(filepath.Join(h.root, "menagerie.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer data.Close()
-			if err := data.Update(h.ctx, func(tx *store.Tx) error { return tx.AddWorkspace(filepath.Base(folder)) }); err != nil {
-				t.Fatal(err)
-			}
-			steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(h.rt), Data: data})
+			steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(h.rt), Data: controllertest.AgentData(t)}).For(assigned(filepath.Base(folder)))
 			if err := steps.Delete(h.ctx, folder, &logProgress{t: t}, func(context.Context) error { return nil }); err != nil {
 				t.Fatal(err)
 			}

@@ -27,9 +27,10 @@ import (
 
 	"github.com/wyrd-company/wyrwood/operator"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/wyrwood"
 	"github.com/wyrd-company/menagerie/backend/internal/xolotl"
 )
@@ -137,15 +138,26 @@ type Clients struct {
 type Options struct {
 	Clients
 	Runtime Runtime
-	// Data is Menagerie's data, which holds what each workspace was given.
-	Data *store.Store
+	// Data is the agent's data, which holds what each workspace was given.
+	Data *agentstore.Store
 	// Poll is the time between two reads of a binding's status; zero is
 	// pollInterval.
 	Poll time.Duration
 }
 
 // Steps runs a job's container operations with their provisioning.
-type Steps struct{ opts Options }
+type Steps struct {
+	opts Options
+	// assignment is that of the job's workspace, whose selection, values and key its
+	// binding and container get.
+	assignment agentprotocol.Assignment
+}
+
+// For returns the steps of a job that works from assignment, which its command has.
+// Every job that can create a container or change a binding needs one.
+func (s *Steps) For(assignment agentprotocol.Assignment) *Steps {
+	return &Steps{opts: s.opts, assignment: assignment}
+}
 
 // New returns Steps.
 func New(opts Options) *Steps {
@@ -205,10 +217,10 @@ func (s *Steps) run(ctx context.Context, folder string, p devcontainer.Progress,
 	if err != nil {
 		return err
 	}
-	// A job without a declaration can retire the current binding too. Import
-	// its selection before either path can write or unbind anything.
-	if err := s.EnsureImported(ctx, folder); err != nil {
-		return fail(KindUnavailable, err.Error())
+	// A job without a declaration can retire the current binding too. Neither path
+	// may write or unbind anything before the controller has its selection.
+	if err := s.imported(ctx, filepath.Base(folder)); err != nil {
+		return err
 	}
 	if declaration != nil {
 		err = s.provision(ctx, folder, declaration, p, kind)
@@ -229,19 +241,14 @@ func (s *Steps) run(ctx context.Context, folder string, p devcontainer.Progress,
 	if held.Current() != "" {
 		return nil
 	}
-	selection, _, err := s.desired(ctx, workspace)
-	if err != nil {
+	if _, err := s.desired(ctx, workspace); err != nil {
 		var failure *jobs.Failure
 		if errors.As(err, &failure) && failure.Kind == KindPolicyOutsideGrant {
-			observed := store.ApplyFailure{Kind: failure.Kind, Message: wyrwood.OneLine(err.Error())}
-			if selection.ApplyFailure != nil && selection.ApplyFailure.Kind == failure.Kind {
-				observed = *selection.ApplyFailure
-			}
-			return s.opts.Data.ApplyFailed(ctx, workspace, selection.Revision, observed)
+			return s.opts.Data.ApplyFailed(ctx, workspace, s.assignment.SelectionRevision, agentstore.ApplyFailure{Kind: failure.Kind, Message: wyrwood.OneLine(err.Error())})
 		}
 		return nil
 	}
-	return s.opts.Data.AppliedWithoutName(ctx, workspace, selection.Revision)
+	return s.opts.Data.AppliedWithoutName(ctx, workspace, s.assignment.SelectionRevision)
 }
 
 // AfterStartError says that a job started the devcontainer and a later step
@@ -305,26 +312,26 @@ func (s *Steps) provision(ctx context.Context, folder string, d *Declaration, p 
 	if err := s.available(d); err != nil {
 		return err
 	}
-	current, err := s.opts.Data.Selection(ctx, filepath.Base(folder))
+	workspace := filepath.Base(folder)
+	named, err := s.opts.Data.Named(ctx, workspace)
 	if err != nil {
 		return err
 	}
-	key := current.Key
-	if key == nil && s.opts.Keys != nil {
+	key := ""
+	if named.With(s.assignment).XolotlKey == nil && s.opts.Keys != nil {
 		if s.opts.KeyPolicy == "" {
 			return fail(KindUnavailable, "provisioning.xolotl.key-policy is required to name a new workspace key.")
 		}
-		if !ValidWorkspaceIdentity(filepath.Base(folder)) {
+		if !ValidWorkspaceIdentity(workspace) {
 			return fail(KindInvalid, "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit.")
 		}
-		key = &Key{Policy: s.opts.KeyPolicy, Name: filepath.Base(folder)}
+		key = Key{Policy: s.opts.KeyPolicy, Name: workspace}.String()
 	}
-	identity, err := s.opts.Data.Identity(ctx, filepath.Base(folder), nil, key)
+	identity, err := s.opts.Data.NameFor(ctx, s.assignment, nil, key)
 	if err != nil {
 		return err
 	}
-	d.Xolotl = identity.Key
-	if d.Xolotl != nil && s.opts.Keys == nil {
+	if d.Xolotl = keyNamed(identity.XolotlKey); d.Xolotl != nil && s.opts.Keys == nil {
 		return fail(KindUnavailable, "The workspace has a Xolotl key, and the configuration has no provisioning.xolotl.")
 	}
 	if err := s.notTaken(ctx, folder, d); err != nil {
@@ -493,7 +500,7 @@ func (s *Steps) notTaken(ctx context.Context, folder string, d *Declaration) err
 // taken turns a name or key that another workspace took meanwhile into the
 // refusal read-definition gives it.
 func taken(err error) error {
-	var other *store.TakenError
+	var other *agentstore.TakenError
 	if errors.As(err, &other) {
 		return &jobs.Failure{Kind: KindInvalid, Err: fmt.Errorf("%s is already taken: Menagerie's data holds it for workspace %s", other.What, other.Holder)}
 	}
@@ -727,7 +734,7 @@ func (s *Steps) retire(ctx context.Context, folder string, d *Declaration, p dev
 	if err != nil {
 		return err
 	}
-	var names []store.Name
+	var names []agentstore.Name
 	for _, name := range held.Names {
 		if d == nil || d.ContainerName != name.Name {
 			names = append(names, name)
@@ -762,7 +769,7 @@ func (s *Steps) retire(ctx context.Context, folder string, d *Declaration, p dev
 // hides is not taken for a removed one. It removes the name from the data once
 // Wyrwood confirms the binding gone. One Wyrwood answers as outside the grant
 // keeps its name and fails as KindBindingOutsideGrant.
-func (s *Steps) removeBinding(ctx context.Context, workspace string, name store.Name, p devcontainer.Progress) error {
+func (s *Steps) removeBinding(ctx context.Context, workspace string, name agentstore.Name, p devcontainer.Progress) error {
 	if err := s.reachesBinding(name); err != nil {
 		return err
 	}
@@ -778,7 +785,7 @@ func (s *Steps) removeBinding(ctx context.Context, workspace string, name store.
 
 // reachesBinding fails, as KindUnavailable, a name no job can unbind: one
 // imported with no provisioning.wyrwood, or any with no such section now.
-func (s *Steps) reachesBinding(name store.Name) error {
+func (s *Steps) reachesBinding(name agentstore.Name) error {
 	if s.opts.Bindings == nil {
 		return &jobs.Failure{Kind: KindUnavailable, Err: fmt.Errorf("Menagerie's data holds the binding of %s, and the configuration has no provisioning.wyrwood", name.Name)}
 	}

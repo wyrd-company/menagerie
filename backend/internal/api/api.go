@@ -9,54 +9,33 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"net/http"
-	"slices"
-	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
-	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
-
-// StateNoFolder is the state of a workspace whose folder is gone and that
-// still holds a container name or a Xolotl key in Menagerie's data.
-const StateNoFolder = "no-folder"
-
-// StatusSource reports a workspace folder's container state.
-type StatusSource interface {
-	Status(ctx context.Context, folder string) (devcontainer.Status, error)
-}
 
 // Options compose a Server.
 type Options struct {
-	Root *workspace.Root
-	// Data is Menagerie's data, which the workspace list joins to the folders.
-	Data   *store.Store
-	Status StatusSource
+	// Data is the controller's data, with what the hosts last reported.
+	Data *store.Store
 	// Hosts runs every job, on the host of its workspace, has the jobs of every
 	// host, and answers what else needs a host.
-	Hosts             *controller.Controller
-	PolicyApplication PolicyApplication
-	Provisioned       bool
+	Hosts *controller.Controller
+	// Provisioned says that a create needs a name that Wyrwood and Xolotl take.
+	Provisioned bool
 	// Registry registers and changes templates.
 	Registry Registry
 	// Backups registers backup repositories. Nil registers none.
 	Backups BackupRegistry
-	// AppliedRecord is the source a workspace folder's applied record
-	// names, or "", and the applied version it gives a template of that
-	// source; a folder listed for the first time joins the registered
-	// template of that source with that applied version. Nil joins none.
-	AppliedRecord func(folder string) (string, func(store.Template) store.AppliedVersion)
 	// UI holds the built web UI (index.html and assets/). Nil serves no UI.
 	UI fs.FS
 }
@@ -209,122 +188,108 @@ type workspaceRow struct {
 	ActiveJob    *activeJob `json:"activeJob"`
 }
 
-// discover joins the workspace folders to Menagerie's data and returns them, and
-// the workspaces whose folder is gone that still hold a name or a key. A folder
-// found for the first time joins the registered template its applied record's
-// source names.
-func (s *Server) discover(ctx context.Context) (folders, noFolder []string, err error) {
-	folders, err = s.opts.Root.Names()
-	if err != nil {
-		return nil, nil, &RequestError{Status: http.StatusInternalServerError, Kind: "workspace-root-unreadable", Message: err.Error()}
-	}
-	unknown, err := s.opts.Data.Unknown(ctx, folders)
-	if err != nil {
-		return nil, nil, err
-	}
-	if noFolder, err = s.opts.Data.Discover(ctx, folders); err != nil {
-		return nil, nil, err
-	}
-	if s.opts.AppliedRecord == nil || len(unknown) == 0 {
-		return folders, noFolder, nil
-	}
-	_, err = s.opts.Data.JoinTemplates(ctx, unknown, func(name string) (string, func(store.Template) store.AppliedVersion) {
-		folder, err := s.opts.Root.Folder(name)
-		if err != nil {
-			return "", nil
-		}
-		return s.opts.AppliedRecord(folder)
-	})
-	return folders, noFolder, err
+// errDockerUnavailable says that a host's Docker Engine does not answer its agent, so
+// that the state of its containers is not known.
+func errDockerUnavailable(host string) error {
+	return refuse(http.StatusServiceUnavailable, "docker-unavailable", "Docker Engine on host %s does not answer", host)
 }
 
-// listWorkspaces lists the workspace folders, each joined to its container and
-// to its workspace in Menagerie's data, and the workspaces whose folder is gone
-// that still hold a name or a key, as no-folder.
+// listWorkspaces lists each workspace as its host last reported it: those with a
+// folder, joined to their container, and those whose folder is gone and for which the host
+// still holds a name or a key, as no-folder. A create that made no folder yet is not
+// one of them.
 func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
-	names, noFolder, err := s.discover(r.Context())
-	if err != nil {
+	rows := []workspaceRow{}
+	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
+		rows = rows[:0]
+		names, err := tx.Workspaces()
+		if err != nil {
+			return err
+		}
+		settings, err := tx.PolicySettings()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			row, there, err := rowOf(tx, name, settings)
+			if err != nil {
+				return err
+			}
+			if there {
+				rows = append(rows, row)
+			}
+		}
+		return nil
+	}); err != nil {
 		s.writeRequestError(w, err)
 		return
 	}
-	rows := make([]workspaceRow, 0, len(names)+len(noFolder))
-	for _, name := range names {
-		folder, err := s.opts.Root.FolderPath(name)
-		if err != nil {
-			continue
-		}
-		status, err := s.opts.Status.Status(r.Context(), folder)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, apiError{Kind: "docker-unavailable", Message: err.Error()})
-			return
-		}
-		row := workspaceRow{Name: name, State: status.State}
-		if status.ContainerID != "" {
-			id := status.ContainerID
-			row.ContainerID = &id
-		}
-		rows = append(rows, s.withJob(row))
-	}
-	for _, name := range noFolder {
-		rows = append(rows, s.withJob(workspaceRow{Name: name, State: StateNoFolder}))
-	}
-	settings, selections, err := s.opts.Data.Policies(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	used, err := s.opts.Data.WorkspaceTemplates(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	backups, err := s.opts.Data.WorkspaceBackupRepositories(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	last, err := s.opts.Data.AppliedVersions(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
 	for i := range rows {
-		a := last[rows[i].Name]
-		if a.Version != "" {
-			version := a.Version
-			rows[i].AppliedVersion = &version
-		}
-		if a.Commit != "" {
-			commit := a.Commit
-			rows[i].AppliedCommit = &commit
-		}
-		if b, ok := backups[rows[i].Name]; ok {
-			rows[i].BackupRepository = &backupRepositoryRef{ID: b.ID, Name: b.Name, URL: backuprepos.PublicURL(b.URL)}
-		}
-		if t, ok := used[rows[i].Name]; ok {
-			rows[i].Template = &templateRef{ID: t.ID, Name: t.Name}
-			rows[i].NeedsUpgrade = a.Version != "" && applied.Newer(t.CurrentVersion, a.Version)
-		}
-		selection := selections[rows[i].Name]
-		rows[i].Policies = selection.Policies
-		if rows[i].Policies == nil {
-			rows[i].Policies = []string{}
-		}
-		rows[i].NeedsChoice = []string{}
-		if selection.Imported {
-			rows[i].NeedsChoice = settings.NeedsChoice(selection.Policies)
-		}
-		rows[i].SelectionRevision = selection.Revision
-		rows[i].AppliedRevision = selection.AppliedRevision
-		rows[i].ApplyFailure = selection.ApplyFailure
-		rows[i].SelectionImported = selection.Imported
-		if selection.Key != nil {
-			key := selection.Key.String()
-			rows[i].XolotlKey = &key
-		}
+		rows[i] = s.withJob(rows[i])
 	}
-	slices.SortFunc(rows, func(a, b workspaceRow) int { return strings.Compare(a.Name, b.Name) })
 	writeJSON(w, http.StatusOK, map[string][]workspaceRow{"workspaces": rows})
+}
+
+// rowOf is a workspace of the list. It is false for one that its host has nothing of.
+func rowOf(tx *store.Tx, name string, settings store.PolicySettings) (row workspaceRow, there bool, err error) {
+	host, err := tx.Host(name)
+	if err != nil {
+		return row, false, err
+	}
+	report, there, err := tx.Report(host, name)
+	if err != nil || !there {
+		return row, false, err
+	}
+	if report.Silent {
+		return row, false, errDockerUnavailable(host)
+	}
+	row = workspaceRow{Name: name, State: report.State, ContainerID: optional(report.ContainerID)}
+	last, err := tx.AppliedVersion(name)
+	if err != nil {
+		return row, false, err
+	}
+	row.AppliedVersion, row.AppliedCommit = optional(last.Version), optional(last.Commit)
+	id, err := tx.WorkspaceTemplate(name)
+	if err != nil {
+		return row, false, err
+	}
+	if id != "" {
+		template, err := tx.Template(id)
+		if err != nil {
+			return row, false, err
+		}
+		row.Template = &templateRef{ID: template.ID, Name: template.Name}
+		row.NeedsUpgrade = last.Version != "" && applied.Newer(template.CurrentVersion, last.Version)
+	}
+	repository, ok, err := tx.WorkspaceBackupRepository(name)
+	if err != nil {
+		return row, false, err
+	}
+	if ok {
+		row.BackupRepository = &backupRepositoryRef{ID: repository.ID, Name: repository.Name, URL: backuprepos.PublicURL(repository.URL)}
+	}
+	selection, err := tx.Selection(name)
+	if err != nil {
+		return row, false, err
+	}
+	row.Policies, row.SelectionRevision, row.SelectionImported, row.XolotlKey = selection.Policies, selection.Revision, selection.Imported, optional(selection.Key)
+	row.NeedsChoice = []string{}
+	if selection.Imported {
+		row.NeedsChoice = settings.NeedsChoice(selection.Policies)
+	}
+	row.AppliedRevision = report.AppliedRevision
+	// The failure of an earlier selection says nothing of this one.
+	if report.FailedRevision != nil && *report.FailedRevision == selection.Revision {
+		row.ApplyFailure = report.Failure
+	}
+	return row, true, nil
+}
+
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // withJob names the workspace's unfinished job on its row.

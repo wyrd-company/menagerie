@@ -139,17 +139,17 @@ const ImportID = 6
 // the first start whose data has no backup repository import: url, when
 // it is not "", is registered under a name its path gives, unless a
 // registration has that URL already, and every workspace with no backup
-// repository then backs up to it. The caller lists the workspace folders
-// first, so a folder with no data has its workspace by then. No check
+// repository then backs up to it. No check
 // runs: the key was the repository every backup went to. With url "" it
-// records the mark and registers nothing.
-func Import(ctx context.Context, data *store.Store, url string, logf func(string, ...any)) error {
+// records the mark and registers nothing. once runs a change with the mark of its
+// number in one transaction, unless the data have the mark.
+func Import(once func(id int, fn func(*store.Tx) error) (bool, error), url string, logf func(string, ...any)) error {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
 	var registered store.BackupRepository
 	var adopted int64
-	ran, err := data.Import(ctx, ImportID, func(tx *store.Tx) error {
+	ran, err := once(ImportID, func(tx *store.Tx) error {
 		if url == "" {
 			return nil
 		}

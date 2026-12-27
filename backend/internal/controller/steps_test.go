@@ -19,8 +19,6 @@ import (
 // These tests are inside the package, because they are about what happens between two
 // steps, or what is not read, which nobody outside can arrange.
 
-func onHostA(context.Context, string) (string, error) { return "host-a", nil }
-
 // inside is a controller that host-a is present at, with a process and no session. A
 // process of no name is not there.
 func inside(t *testing.T, process string) *Controller {
@@ -29,13 +27,16 @@ func inside(t *testing.T, process string) *Controller {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := data.AddHost(t.Context(), "host-a"); err != nil {
+		t.Fatal(err)
+	}
 	ctx, stop := context.WithCancel(context.Background())
-	c, err := New(ctx, Options{Version: "1.0.0", WorkspaceHost: onHostA, Data: data})
+	c, err := New(ctx, Options{Version: "1.0.0", Data: data})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if process != "" {
-		c.hosts["host-a"] = &presence{process: process}
+		c.hosts["host-a"] = &presence{process: process, assigner: newAssigner()}
 	}
 	t.Cleanup(func() {
 		stop()
@@ -49,11 +50,11 @@ func inside(t *testing.T, process string) *Controller {
 
 // begins and succeeds are the two events of a job.
 func (c *Controller) begins(id, workspace string) {
-	c.tell("host-a", "process", id, workspace, happened{h: getsEvent, event: jobs.Event{ID: 1, At: time.Now(), Type: jobs.EventState, Data: []byte(`{"state":"running"}`)}})
+	c.tell(c.ctx, "host-a", "process", id, workspace, happened{h: getsEvent, event: jobs.Event{ID: 1, At: time.Now(), Type: jobs.EventState, Data: []byte(`{"state":"running"}`)}})
 }
 
 func (c *Controller) succeeds(id, workspace string) {
-	c.tell("host-a", "process", id, workspace, happened{h: getsResult, event: jobs.Event{ID: 2, At: time.Now(), Type: jobs.EventResult, Data: []byte(`{"state":"succeeded"}`)}})
+	c.tell(c.ctx, "host-a", "process", id, workspace, happened{h: getsResult, event: jobs.Event{ID: 2, At: time.Now(), Type: jobs.EventResult, Data: []byte(`{"state":"succeeded"}`)}})
 }
 
 // TestTheActiveJobIsUnfinished looks for a workspace's job without a pause while its
@@ -119,7 +120,7 @@ func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 		})
 	}
 	defer func() { close(stop); restarting.Wait() }()
-	parameters := func(*store.Tx, string) (agentprotocol.Parameters, error) {
+	parameters := func(*store.Tx, store.Create) (agentprotocol.Parameters, error) {
 		return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, nil
 	}
 	limit, stopped := context.WithTimeout(t.Context(), 20*time.Second)
@@ -236,7 +237,7 @@ func TestATimerThatComesAsTheHostGoesDecidesNothing(t *testing.T) {
 	if alerts.n != 0 {
 		t.Error("a job of a host that is away is told to run for long")
 	}
-	c.hosts["host-a"] = &presence{process: "process"}
+	c.hosts["host-a"] = &presence{process: "process", assigner: newAssigner()}
 	c.happen(job, happened{h: runsLong})
 	if alerts.n != 1 {
 		t.Errorf("%d alerts when the host is there", alerts.n)
@@ -305,8 +306,8 @@ func TestAnAgentIsReplacedWhileACreateIsAdmitted(t *testing.T) {
 		}
 		starting := make(chan started, 1)
 		go func() {
-			job, err := c.Start(limit, Command{Workspace: name, Operation: agentprotocol.OperationCreate, Prepare: func(tx *store.Tx, id string) (agentprotocol.Parameters, error) {
-				err := tx.BeginCreateFrom(name, id, "", "")
+			job, err := c.Start(limit, Command{Workspace: name, Operation: agentprotocol.OperationCreate, Prepare: func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
+				err := tx.BeginCreate(asked, "", "")
 				endFirst()
 				c.mu.Lock()
 				close(prepared)

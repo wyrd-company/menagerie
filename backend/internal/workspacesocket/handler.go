@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/commits"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -133,8 +134,13 @@ func (s *Sockets) handler(name string) http.Handler {
 		case errors.Is(err, errShuttingDown):
 			refuse(w, http.StatusServiceUnavailable, Error{Kind: KindShuttingDown})
 			return
-		case errors.Is(err, workspace.ErrNotFound):
+		case errors.Is(err, workspace.ErrNotFound), errors.Is(err, agentstore.ErrNotAssigned):
+			// A folder that is no workspace of this host has no backup to make.
 			refuse(w, http.StatusNotFound, Error{Kind: KindWorkspaceMissing})
+			return
+		case errors.Is(err, agentstore.ErrUndecided):
+			// It has a repository again once the controller has said which.
+			refuse(w, http.StatusConflict, Error{Kind: KindWorkspaceBusy})
 			return
 		case err != nil:
 			refuse(w, http.StatusInternalServerError, Error{Kind: KindInternal})

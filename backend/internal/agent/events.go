@@ -19,8 +19,10 @@ import (
 type connection struct {
 	session *agentsession.Session
 	logf    func(format string, args ...any)
-	ctx     context.Context
-	end     context.CancelFunc
+	// settle tells the session what the host has of a workspace by now.
+	settle func(workspace string)
+	ctx    context.Context
+	end    context.CancelFunc
 
 	mu sync.Mutex
 	// open says that the jobs the session found are being sent, so that each
@@ -32,8 +34,9 @@ type connection struct {
 }
 
 func (a *Agent) starting(s *agentsession.Session) {
-	c := &connection{session: s, logf: a.opts.Logf, senders: map[string]context.CancelFunc{}}
+	c := &connection{session: s, logf: a.opts.Logf, settle: a.looks.settle, senders: map[string]context.CancelFunc{}}
 	c.ctx, c.end = context.WithCancel(context.Background())
+	a.looks.starting(s)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.connection = c
@@ -44,12 +47,17 @@ func (a *Agent) ended(*agentsession.Session, error) {
 	c := a.connection
 	a.connection = nil
 	a.mu.Unlock()
+	a.looks.ended()
 	c.close()
 }
 
-// started sends what each job does from here on. The controller asks for what it
-// lacks of what came before.
-func (a *Agent) started(_ context.Context, s *agentsession.Session) {
+// started sends what the host has, and what each job does from here on. The controller
+// asks for what it lacks of what came before.
+func (a *Agent) started(ctx context.Context, s *agentsession.Session) {
+	go a.looks.inventory(ctx, s)
+	if a.opts.Records != nil {
+		a.opts.Records.started(s)
+	}
 	named := map[string]int64{}
 	for _, job := range s.Hello().Jobs {
 		named[job.JobID] = job.LastEventID
@@ -123,6 +131,10 @@ func (c *connection) sendFrom(ctx context.Context, job *jobs.Job, after int64) e
 	for {
 		events, ended, changed := job.EventsAfter(after)
 		for _, event := range events {
+			if event.Type == jobs.EventResult {
+				// The controller records what the job left before it hears of the end.
+				c.settle(snap.Workspace)
+			}
 			if err := c.session.Send(ctx, agentprotocol.JobEvent{JobID: snap.JobID, Workspace: snap.Workspace, Operation: snap.Operation, Event: agentprotocol.Event(event)}); err != nil {
 				return err
 			}

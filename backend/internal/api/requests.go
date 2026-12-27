@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
@@ -59,14 +58,11 @@ func refuse(status int, kind, format string, args ...any) error {
 	return &RequestError{Status: status, Kind: kind, Message: fmt.Sprintf(format, args...)}
 }
 
-// jobRequest is a request for a job with what the host's folders and grant say
-// about it.
+// jobRequest is a request for a job with what the host's grant says about it.
 type jobRequest struct {
 	JobRequest
-	// job is the ID of the job.
-	job string
-	// folders are the workspaces that have a folder.
-	folders []string
+	// asked is the job with its host, as a create begins it.
+	asked store.Create
 	// allowed are the policies a create can choose.
 	allowed []string
 }
@@ -119,10 +115,16 @@ func checkRequest(req JobRequest) error {
 	return nil
 }
 
-// existing refuses a request for a workspace that has no folder.
+// existing refuses a request for a workspace that has no folder on its host.
 func existing(then func(*store.Tx, jobRequest) (agentprotocol.Parameters, error)) func(*store.Tx, jobRequest) (agentprotocol.Parameters, error) {
 	return func(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
-		if !slices.Contains(req.folders, req.Workspace) {
+		host, err := tx.Host(req.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		if report, there, err := tx.Report(host, req.Workspace); err != nil {
+			return nil, err
+		} else if !there || !report.HasFolder() {
 			return nil, refuse(http.StatusNotFound, KindWorkspaceNotFound, "%v: %s", workspace.ErrNotFound, req.Workspace)
 		}
 		return then(tx, req)
@@ -137,8 +139,8 @@ func commit(*store.Tx, jobRequest) (agentprotocol.Parameters, error) {
 	return agentprotocol.CommitParameters{Message: CommitMessage}, nil
 }
 
-// deletion also takes a workspace whose folder is gone and that still holds a
-// name or a key in Menagerie's data, listed as no-folder.
+// deletion also takes a workspace whose folder is gone and for which its host still
+// holds a name or a key, listed as no-folder.
 func deletion(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 	exists, err := tx.Exists(req.Workspace)
 	if err != nil {
@@ -168,16 +170,22 @@ func create(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 	if err != nil {
 		return nil, err
 	}
-	exists, err := tx.Exists(req.Workspace)
+	on, err := tx.Host(req.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	report, there, err := tx.Report(req.asked.Host, req.Workspace)
 	switch {
 	case err != nil:
 		return nil, err
-	case slices.Contains(req.folders, req.Workspace):
+	case there && report.HasFolder() && (on == "" || on == req.asked.Host):
 		return nil, refuse(http.StatusConflict, KindWorkspaceExists, "workspace %s already exists", req.Workspace)
-	case exists:
+	case on == req.asked.Host:
 		return nil, refuse(http.StatusConflict, KindWorkspaceExists, "workspace %s already exists in Menagerie's data: it is being created, or its folder is gone and it still holds a binding or a key, which its delete removes", req.Workspace)
+	case on != "":
+		return nil, refuse(http.StatusConflict, KindWorkspaceExists, "workspace %s already exists on host %s", req.Workspace, on)
 	}
-	if err := tx.BeginCreateFrom(req.Workspace, req.job, template.ID, backups.ID); err != nil {
+	if err := tx.BeginCreate(req.asked, template.ID, backups.ID); err != nil {
 		return nil, err
 	}
 	if err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {
@@ -296,14 +304,9 @@ func (s *Server) start(ctx context.Context, req jobRequest) (*controller.Job, er
 	if err := checkRequest(req.JobRequest); err != nil {
 		return nil, err
 	}
-	folders, _, err := s.discover(ctx)
-	if err != nil {
-		return nil, err
-	}
-	req.folders = folders
 	return s.opts.Hosts.Start(ctx, controller.Command{Workspace: req.Workspace, Operation: req.Operation,
-		Prepare: func(tx *store.Tx, job string) (agentprotocol.Parameters, error) {
-			req.job = job
+		Prepare: func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
+			req.asked = asked
 			return operations[req.Operation](tx, req)
 		}})
 }

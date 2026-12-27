@@ -24,6 +24,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/backups"
@@ -39,12 +40,14 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
-func hostController(t *testing.T, f *fixture, locate func(context.Context, string) (string, error), logf func(string, ...any)) *controller.Controller {
+// dataOf has the data of each controller of hostController.
+var dataOf sync.Map
+
+// hostController is a controller on the fixture's data, or on some of its own when the
+// fixture has none.
+func hostController(t *testing.T, f *fixture, logf func(string, ...any)) *controller.Controller {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	if locate == nil {
-		locate = func(context.Context, string) (string, error) { return "local", nil }
-	}
 	data := f.data
 	if data == nil {
 		var err error
@@ -53,11 +56,12 @@ func hostController(t *testing.T, f *fixture, locate func(context.Context, strin
 		}
 		t.Cleanup(func() { _ = data.Close() })
 	}
-	c, err := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: locate, Data: data, Logf: logf})
+	c, err := controller.New(ctx, controller.Options{Version: "1.0.0", Data: data, Logf: logf})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cancel(); c.Wait() })
+	dataOf.Store(c, data)
+	t.Cleanup(func() { cancel(); c.Wait(); dataOf.Delete(c) })
 	f.server.opts.Hosts = c
 	return c
 }
@@ -65,21 +69,23 @@ func hostController(t *testing.T, f *fixture, locate func(context.Context, strin
 // connectHost connects an agent that runs no job.
 func connectHost(t *testing.T, c *controller.Controller, name string, opts agent.HostRequests, advertised []agentprotocol.Credential, dial agentsession.Dial, logf func(string, ...any)) func() {
 	t.Helper()
-	return connectAgent(t, c, name, agent.Options{HostRequests: opts, Jobs: jobs.NewManager(context.Background(), jobs.Options{}), Logf: logf, Host: func() agentprotocol.Host {
+	stop, _ := connectAgent(t, c, name, agent.Options{HostRequests: opts, Jobs: jobs.NewManager(context.Background(), jobs.Options{}), Logf: logf, Host: func() agentprotocol.Host {
 		return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces", Credentials: advertised}
 	}}, dial, logf)
+	return stop
 }
 
-func connectAgent(t *testing.T, c *controller.Controller, name string, opts agent.Options, dial agentsession.Dial, logf func(string, ...any)) func() {
+func connectAgent(t *testing.T, c *controller.Controller, name string, opts agent.Options, dial agentsession.Dial, logf func(string, ...any)) (func(), *agent.Agent) {
 	t.Helper()
 	if dial == nil {
 		dial = c.Pipe(name)
 	}
-	if opts.Host == nil {
-		opts.Host = func() agentprotocol.Host {
-			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
-		}
+	v, _ := dataOf.Load(c)
+	data := v.(*store.Store)
+	if err := data.AddHost(t.Context(), name); err != nil {
+		t.Fatal(err)
 	}
+	controllertest.Complete(t, &opts)
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan struct{})
 	a := agent.New(context.Background(), opts)
@@ -90,12 +96,13 @@ func connectAgent(t *testing.T, c *controller.Controller, name string, opts agen
 	if !await(connected) {
 		t.Fatalf("host %s did not connect", name)
 	}
+	controllertest.Recorded(t, data, name, a, opts.Data)
 	return func() {
 		stop()
 		if !await(func() bool { return !connected() }) {
 			t.Fatalf("host %s did not disconnect", name)
 		}
-	}
+	}, a
 }
 
 func await(ok func() bool) bool {
@@ -184,7 +191,7 @@ func pairingAudit(t *testing.T, f *fixture, logs *pairingLogs) func(...[]byte) {
 func TestPairingThroughSessionKeepsTheTokenOnlyInTheResponse(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	hostController(t, f, nil, logs.printf)
+	hostController(t, f, logs.printf)
 	stop := f.connect(t, "local", nil, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	resp, body := f.do(t, http.MethodPost, pairingURL("alpha"), "")
@@ -199,7 +206,7 @@ func TestPairingThroughSessionKeepsTheTokenOnlyInTheResponse(t *testing.T) {
 func TestPairingWithALostReplyReturnsHostOfflineWithoutMintingAgain(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	c := hostController(t, f, nil, logs.printf)
+	c := hostController(t, f, logs.printf)
 	var wire atomic.Pointer[io.ReadWriteCloser]
 	var connections, mints atomic.Int32
 	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -237,7 +244,7 @@ func TestPairingWithALostReplyReturnsHostOfflineWithoutMintingAgain(t *testing.T
 func TestPairingFailureDoesNotExposeTheToken(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	hostController(t, f, nil, logs.printf)
+	hostController(t, f, logs.printf)
 	f.hostOptions.PairingTokens = mintToken(func(context.Context, string) (t3code.PairingToken, error) {
 		return t3code.PairingToken{Token: sampleToken}, fmt.Errorf("%w: its command exited with code 7 (%s)", t3code.ErrFailed, sampleToken)
 	})
@@ -268,7 +275,7 @@ func (o pairingReplyObserver) Write(p []byte) (int, error) {
 func TestPairingDiscardsAReplyAfterTheHTTPClientLeaves(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	c := hostController(t, f, nil, logs.printf)
+	c := hostController(t, f, logs.printf)
 	entered, release, wrote := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	defer once.Do(func() { close(release) })
@@ -386,8 +393,8 @@ func (o offeredCredentials) Keys(context.Context) ([]gitcreds.Key, error) { retu
 
 func TestTemplateRequestsSelectTheFirstHostOfferingTheCredential(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, nil, nil)
-	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
+	c := hostController(t, f, nil)
+	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c}
 	a, b, z := agentTemplates("1.0.0"), agentTemplates("1.1.0"), agentTemplates("1.2.0")
 	connect := func(name string, svc *agentTemplateFixture, app string) {
 		connectHost(t, c, name, agent.HostRequests{Templates: templatecheck.Checks{Templates: svc, Credentials: acceptAll{}}, Credentials: offeredCredentials{apps: []gitcreds.App{{Name: app}}}}, nil, nil, nil)
@@ -419,8 +426,8 @@ func (unusedSigner) Sign(context.Context, []byte) ([]byte, error) {
 
 func TestNullTemplateCredentialDistinguishesNewAndEarlierRegistrations(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, nil, nil)
-	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
+	c := hostController(t, f, nil)
+	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c}
 	service := agentTemplates("1.1.0")
 	app, err := githubapp.New(githubapp.Options{Server: "https://git.example.invalid", AppID: 1, Signer: unusedSigner{}})
 	if err != nil {
@@ -433,7 +440,7 @@ func TestNullTemplateCredentialDistinguishesNewAndEarlierRegistrations(t *testin
 	if service.lists.Load() != 0 {
 		t.Fatal("the registration tried to list versions without a required credential")
 	}
-	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Earlier", Address: kitAddress, Source: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Earlier", Address: kitAddress, Source: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
 	resp, body = f.do(t, http.MethodPost, "/api/templates/earlier/version-checks", "")
@@ -448,8 +455,8 @@ func TestNullTemplateCredentialDistinguishesNewAndEarlierRegistrations(t *testin
 
 func TestTemplateVersionCheckRecordsTheAgentRefusalKind(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, nil, nil)
-	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
+	c := hostController(t, f, nil)
+	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c}
 	service := agentTemplates("1.1.0")
 	service.listErr = &templates.Error{Status: 422, Kind: "template-not-found", Message: "private Git URL"}
 	connectHost(t, c, "local", agent.HostRequests{Templates: templatecheck.Checks{Templates: service}}, nil, nil, nil)
@@ -457,7 +464,7 @@ func TestTemplateVersionCheckRecordsTheAgentRefusalKind(t *testing.T) {
 	if got := decode[checkBody](t, body).Error; resp.StatusCode != 422 || got.Kind != "template-check-failed" || got.Check != "fetch" || strings.Contains(got.Message, "private Git URL") {
 		t.Fatalf("registration refusal: %d %s", resp.StatusCode, body)
 	}
-	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Earlier", Address: kitAddress, Source: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Earlier", Address: kitAddress, Source: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
 	resp, body = f.do(t, http.MethodPost, "/api/templates/earlier/version-checks", "")
@@ -468,18 +475,14 @@ func TestTemplateVersionCheckRecordsTheAgentRefusalKind(t *testing.T) {
 
 func TestTemplateScheduleWaitsForAHostAndUsesTheWorkspaceHost(t *testing.T) {
 	f := newFixture(t, nil)
-	locate := func(_ context.Context, name string) (string, error) {
-		if name != "alpha" {
-			return "", errors.New("unexpected workspace")
-		}
-		return "z-host", nil
-	}
-	c := hostController(t, f, locate, nil)
-	r := &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
-	if err := f.data.Update(t.Context(), func(tx *store.Tx) error { return tx.AddWorkspace("alpha") }); err != nil {
+	f.stopLocal()
+	f.moves(t, "alpha", "z-host")
+	c := hostController(t, f, nil)
+	r := &registry.Registry{Data: f.data, Hosts: c}
+	if err := f.data.Update(t.Context(), func(tx *store.Tx) error { return tx.ReadRecord("alpha", applied.Record{Source: kitAddress}) }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Earlier", Address: kitAddress, Source: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, map[string]store.AppliedVersion{"alpha": {}}); err != nil {
+	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Earlier", Address: kitAddress, Source: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
 	f.server.opts.Registry = r
@@ -512,7 +515,7 @@ func TestTemplateScheduleWaitsForAHostAndUsesTheWorkspaceHost(t *testing.T) {
 		t.Fatalf("the schedule recorded a check with no host: %+v", tpl)
 	}
 	a, z := agentTemplates("1.1.0"), agentTemplates("1.2.0")
-	connectHost(t, c, "z-host", agent.HostRequests{Templates: templatecheck.Checks{Templates: z}}, nil, nil, nil)
+	connectHost(t, c, "z-host", agent.HostRequests{Root: f.hostOptions.Root, Status: f.rt, Templates: templatecheck.Checks{Templates: z}}, nil, nil, nil)
 	connectHost(t, c, "a-host", agent.HostRequests{Templates: templatecheck.Checks{Templates: a}}, nil, nil, nil)
 	tick()
 	if !await(func() bool { return read().Newest() == "1.2.0" }) || a.lists.Load() != 0 {
@@ -522,7 +525,7 @@ func TestTemplateScheduleWaitsForAHostAndUsesTheWorkspaceHost(t *testing.T) {
 
 func TestPolicyAndCredentialRequestsReadTheConnectedHosts(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, nil, nil)
+	c := hostController(t, f, nil)
 	policiesA := &policyFixture{policies: []operator.Policy{{Name: "alpha", ValueNames: []string{"identity"}}}}
 	policiesB := &policyFixture{policies: []operator.Policy{{Name: "beta"}}}
 	creds := &gitcreds.Source{Apps: githubapp.Apps{{Name: "git-app", Server: "https://git.example.invalid"}}, Socket: filepath.Join(t.TempDir(), "absent.sock")}
@@ -574,8 +577,8 @@ func (s credentialLookup) Keys(ctx context.Context) ([]gitcreds.Key, error) {
 
 func TestSSHOffersChangeDuringAnOpenSession(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, nil, nil)
-	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
+	c := hostController(t, f, nil)
+	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c}
 	service := agentTemplates("1.1.0")
 	choices := &liveChoices{}
 	wrongKey := "ssh-ed25519 OTHER-KEY"
@@ -618,7 +621,7 @@ func TestSSHOffersChangeDuringAnOpenSession(t *testing.T) {
 
 func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, nil, nil)
+	c := hostController(t, f, nil)
 	service := agentTemplates("1.1.0")
 	choices := &liveChoices{}
 	choices.list.Store(&[]gitcreds.Key{{PublicKey: sampleTemplateKey}})
@@ -636,11 +639,11 @@ func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 	}}}, nil, dial, nil)
 	connectHost(t, c, "z-host", agent.HostRequests{Credentials: choices, Templates: templatecheck.Checks{Templates: service}}, nil, nil, nil)
 	for _, name := range []string{"One", "Two"} {
-		if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: name, Address: kitAddress, Source: name, Credential: store.Credential{Key: sampleTemplateKey}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+		if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: name, Address: kitAddress, Source: name, Credential: store.Credential{Key: sampleTemplateKey}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	r := &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
+	r := &registry.Registry{Data: f.data, Hosts: c}
 	logs := &pairingLogs{}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -671,8 +674,8 @@ func TestStoredTemplateCredentialGoesToItsHostWithoutARegistrationFit(t *testing
 	for _, remote := range []bool{false, true} {
 		t.Run(map[bool]string{false: "public", true: "private"}[remote], func(t *testing.T) {
 			f := newFixture(t, nil)
-			c := hostController(t, f, nil, nil)
-			f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
+			c := hostController(t, f, nil)
+			f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c}
 			first := agentTemplates("2.0.0")
 			right := agentTemplates("1.1.0")
 			app, err := githubapp.New(githubapp.Options{Server: "https://git.example.invalid", AppID: 1, Signer: unusedSigner{}})
@@ -686,7 +689,7 @@ func TestStoredTemplateCredentialGoesToItsHostWithoutARegistrationFit(t *testing
 			}
 			connectHost(t, c, "a-host", agent.HostRequests{Templates: templatecheck.Checks{Templates: first}}, nil, nil, nil)
 			connectHost(t, c, "b-host", agent.HostRequests{Credentials: credentials, Templates: templatecheck.Checks{Templates: right, Credentials: credentials}}, nil, nil, nil)
-			if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Kit", Address: kitAddress, Source: kitAddress, Credential: store.Credential{App: "kit-app"}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CheckedAt: time.Now(), Versions: []store.Version{{Version: "1.1.0", Tag: "1.1.0", Commit: commitOf("1.1.0")}}}, nil); err != nil {
+			if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: "Kit", Address: kitAddress, Source: kitAddress, Credential: store.Credential{App: "kit-app"}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CheckedAt: time.Now(), Versions: []store.Version{{Version: "1.1.0", Tag: "1.1.0", Commit: commitOf("1.1.0")}}}); err != nil {
 				t.Fatal(err)
 			}
 			resp, body := f.do(t, http.MethodPost, "/api/templates/kit/version-checks", "")
@@ -766,16 +769,14 @@ func TestPolicyRoutesDistinguishAnOfflineHostFromNoGrant(t *testing.T) {
 
 func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, func(_ context.Context, name string) (string, error) {
-		return map[string]string{"alpha": "z-host", "new": "a-host"}[name], nil
-	}, nil)
-	others := jobs.NewManager(context.Background(), jobs.Options{})
-	connectAgent(t, c, "a-host", agent.Options{HostRequests: agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-a"}}}},
-		Jobs: others, Operations: f.operations, Assigned: controllertest.Assigned(f.data)}, nil, nil)
+	f.stopLocal()
+	f.moves(t, "alpha", "z-host")
+	c := hostController(t, f, nil)
+	connectHost(t, c, "a-host", agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-a"}}}}, nil, nil, nil)
 	f.hostOptions.Policies = &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}
 	f.connect(t, "z-host", nil, nil)
-	app := &selectionApplication{data: f.data, applied: make(chan string, 1)}
-	f.server.opts.PolicyApplication = app
+	app := &selectionApplication{applied: make(chan string, 1)}
+	f.application = app
 	resp, body := f.do(t, http.MethodPut, "/api/workspaces/alpha/policies", `{"policies":["only-a"],"revision":0}`)
 	assertRefusal(t, resp.StatusCode, body, 422, "policy-outside-grant", "", "Policies outside the operator key's grant or missing in Wyrwood: only-a")
 	resp, body = f.do(t, http.MethodPut, "/api/workspaces/alpha/policies", `{"policies":["only-z"],"revision":0}`)
@@ -791,14 +792,20 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	default:
 		t.Fatal("the policy edit did not start an apply job")
 	}
+}
 
+// TestACreatesPoliciesAreThoseOfItsHostsGrant creates a workspace with what the grant of its
+// host covers, and with what it does not.
+func TestACreatesPoliciesAreThoseOfItsHostsGrant(t *testing.T) {
+	f := newFixture(t, nil)
+	f.usePolicies(t, &policyFixture{policies: []operator.Policy{{Name: "only-a"}}})
 	f.register(t)
 	looked := make(chan struct{})
 	f.operations[agentprotocol.OperationCreate] = func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
 		return func(context.Context, *jobs.Run) error { <-looked; return nil }, nil
 	}
 	create := `{"operation":"create","workspace":"new","templateId":"sample","policies":["%s"]}`
-	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-z"))
+	resp, body := f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-z"))
 	assertRefusal(t, resp.StatusCode, body, 422, "policy-outside-grant", "", "Policies outside the operator key's grant or missing in Wyrwood: only-z")
 	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-a"))
 	if resp.StatusCode != 202 {
@@ -806,7 +813,7 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	}
 	selection, err := f.data.Selection(t.Context(), "new")
 	close(looked)
-	controllertest.Settle(t, c, others)
+	f.settle(t)
 	if err != nil || !slices.Equal(selection.Policies, []string{"only-a"}) {
 		t.Fatalf("the create's selection: %+v %v", selection, err)
 	}
@@ -842,7 +849,6 @@ func TestAPolicySelectionIsRefusedBeforeAnyJob(t *testing.T) {
 			t.Run(request.name+", "+tc.name, func(t *testing.T) {
 				f := newFixture(t, nil)
 				f.register(t)
-				f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
 				f.usePolicies(t, tc.source)
 				tc.arrange(f)
 				resp, body := f.do(t, request.method, request.path, request.body)
@@ -970,9 +976,11 @@ func (testBackupFit) Auth(store.Credential) backup.Auth { return nil }
 
 func TestEarlierBackupCheckPrefersItsWorkspaceHostThenTheFirstConnectedHost(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, func(context.Context, string) (string, error) { return "z-host", nil }, nil)
+	f.stopLocal()
+	f.moves(t, "alpha", "z-host")
+	c := hostController(t, f, nil)
 	connect := func(host string) func() {
-		return connectHost(t, c, host, agent.HostRequests{Backups: &backups.Repositories{Credentials: testBackupFit(host)}}, nil, nil, nil)
+		return connectHost(t, c, host, agent.HostRequests{Root: f.hostOptions.Root, Status: f.rt, Backups: &backups.Repositories{Credentials: testBackupFit(host)}}, nil, nil, nil)
 	}
 	stop := connect("z-host")
 	connect("a-host")
@@ -996,7 +1004,6 @@ func TestEarlierBackupCheckPrefersItsWorkspaceHostThenTheFirstConnectedHost(t *t
 func TestHostRequestRoutesPreserveInternalDatabaseRefusals(t *testing.T) {
 	f, _ := templateFixture(t)
 	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: f.server.opts.Hosts.CheckBackupRepository}
-	f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
 	f.usePolicies(t, &policyFixture{})
 	if err := f.data.Close(); err != nil {
 		t.Fatal(err)

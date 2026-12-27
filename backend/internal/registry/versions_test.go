@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
@@ -78,7 +80,7 @@ func (f *fakeService) called(route string) int {
 // time with no failure; a newer version found is the newest, and only a
 // found version newer than the current one is taken.
 func TestACheckFindsANewVersionThatTheTemplateCanTake(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
@@ -107,7 +109,7 @@ func TestACheckFindsANewVersionThatTheTemplateCanTake(t *testing.T) {
 // check, even when the repository has it: the upgrade takes found versions
 // only.
 func TestAnUpgradeTakesOnlyAFoundVersion(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "v1.1.0")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
@@ -129,7 +131,7 @@ func TestAnUpgradeTakesOnlyAFoundVersion(t *testing.T) {
 // template-service-unavailable, and keeps the versions found before; a
 // later check that succeeds clears the failure.
 func TestAFailedCheckKeepsTheFoundVersionsAndRecordsWhy(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	route := "versions " + kit
@@ -169,7 +171,7 @@ func TestAFailedCheckKeepsTheFoundVersionsAndRecordsWhy(t *testing.T) {
 // A template service that takes the listing and never answers fails the
 // check within its wait, recorded as template-service-unavailable.
 func TestACheckThatGetsNoAnswerFailsWithinItsWait(t *testing.T) {
-	r, _, _ := world(t)
+	r, _ := world(t)
 	registered(t, r, "")
 	r.Hosts.(*testHosts).agent.Templates = stalled{r.Hosts.(*testHosts).agent.Templates}
 	r.CheckWait = 50 * time.Millisecond
@@ -197,7 +199,7 @@ func (stalled) ListVersions(ctx context.Context, _ string, _ *templates.Credenti
 // current version as moved; the template's upgrade to that version again
 // runs its checks and records the new commit, and only while it has moved.
 func TestAMovedTagIsTakenAgainOnlyByUpgradingToIt(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	checks := f.called("check " + kit + "@1.2.0")
@@ -234,7 +236,7 @@ func TestAMovedTagIsTakenAgainOnlyByUpgradingToIt(t *testing.T) {
 // An older version found at the current version's moved tag is no way back:
 // only a newer found version, or the current one, is taken.
 func TestAMovedTagTakesNoOlderVersion(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	f.moved("1.2.0", "c12b000000000000000000000000000000000000")
@@ -256,10 +258,10 @@ func TestAMovedTagTakesNoOlderVersion(t *testing.T) {
 // which takes it, and the tag, from the found version that is its current
 // version.
 func TestTheFirstCheckOfAnImportedTemplateRecordsItsCommit(t *testing.T) {
-	r, _, _ := world(t)
+	r, _ := world(t)
 	ctx := context.Background()
 	if _, err := r.Data.RegisterTemplate(ctx, store.Template{ID: "kit", Name: "Kit", Address: kit, Source: kit,
-		CurrentVersion: "1.1.0", CurrentTag: "1.1.0"}, nil); err != nil {
+		CurrentVersion: "1.1.0", CurrentTag: "1.1.0"}); err != nil {
 		t.Fatal(err)
 	}
 	tpl, err := r.CheckVersions(ctx, "kit")
@@ -268,35 +270,43 @@ func TestTheFirstCheckOfAnImportedTemplateRecordsItsCommit(t *testing.T) {
 	}
 }
 
+// Full object ids of the kit's tags and of a commit no tag is at.
+const (
+	at100    = "c100000000000000000000000000000000000000"
+	at110    = "c110000000000000000000000000000000000000"
+	at120    = "c120000000000000000000000000000000000000"
+	untagged = "c999000000000000000000000000000000000000"
+)
+
 // A registration joins each workspace by the one rule: the version whose
 // tag is at the record's commit, the ref's when that is a version; any
 // other record leaves the version unknown with its commit, as a ref naming
 // a version no tag gives at that commit does, until a check finds a tag at
 // that commit.
 func TestARegistrationAndACheckGiveTheVersionAtTheRecordsCommit(t *testing.T) {
-	r, f, rootDir := world(t)
+	r, f := world(t)
 	ctx := context.Background()
-	folders(t, r, rootDir, map[string]string{
-		"alpha": toha(kit, "main", at110),
-		"beta":  toha(kit, "main", "c130000000000000000000000000000000000000"),
-		"gamma": toha(kit, "v1.0.0", untaged),
+	reportedRecords(t, r, map[string]applied.Record{
+		"alpha": {Source: kit, Ref: "main", Commit: at110},
+		"beta":  {Source: kit, Ref: "main", Commit: "c130000000000000000000000000000000000000"},
+		"gamma": {Source: kit, Ref: "v1.0.0", Commit: untagged},
 		// kit@8.0.0 at 1.0.0's commit.
-		"eight": toha(kit, "8.0.0", at100),
+		"eight": {Source: kit, Ref: "8.0.0", Commit: at100},
 		// A found tag at another commit.
-		"moved": toha(kit, "1.2.0", at110),
-		"other": toha("gh:example-org/other", "1.0.0", at100),
+		"moved": {Source: kit, Ref: "1.2.0", Commit: at110},
+		"other": {Source: "gh:example-org/other", Ref: "1.0.0", Commit: at100},
 	})
 	registered(t, r, "")
 	want := map[string]store.AppliedVersion{
 		"alpha": {Version: "1.1.0", Commit: at110},
 		"beta":  {Commit: "c130000000000000000000000000000000000000"},
-		"gamma": {Commit: untaged},
+		"gamma": {Commit: untagged},
 		"eight": {Commit: at100},
 		"moved": {Commit: at110},
 		"other": {},
 	}
-	if got, err := r.Data.AppliedVersions(ctx); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("%+v %v", got, err)
+	if got := versionsOf(t, r, slices.Collect(maps.Keys(want))...); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
 	}
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	if _, err := r.CheckVersions(ctx, "sample-kit"); err != nil {
@@ -305,8 +315,8 @@ func TestARegistrationAndACheckGiveTheVersionAtTheRecordsCommit(t *testing.T) {
 	want["beta"] = store.AppliedVersion{Version: "1.3.0", Commit: "c130000000000000000000000000000000000000"}
 	want["eight"] = store.AppliedVersion{Version: "1.0.0", Commit: at100}
 	want["moved"] = store.AppliedVersion{Version: "1.1.0", Commit: at110}
-	if got, err := r.Data.AppliedVersions(ctx); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("%+v %v", got, err)
+	if got := versionsOf(t, r, slices.Collect(maps.Keys(want))...); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
 	}
 }
 
@@ -334,7 +344,7 @@ func (h *heldService) ListVersions(ctx context.Context, address string, credenti
 // leaves does not end it for the other: the first caller's listing is
 // held until the second has joined its run and the first has left.
 func TestChecksOfOneTemplateAtOnceShareOneRun(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	registered(t, r, "")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	held := &heldService{TemplateService: r.Hosts.(*testHosts).agent.Templates, started: make(chan struct{}, 2), release: make(chan struct{})}
@@ -381,7 +391,7 @@ func TestChecksOfOneTemplateAtOnceShareOneRun(t *testing.T) {
 // tick, so a version released while Menagerie runs is found with no
 // restart; a failed check is logged by the template's id and kind.
 func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	registered(t, r, "")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
@@ -455,7 +465,7 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 		}
 	}
 	t.Run("registration", func(t *testing.T) {
-		r, f, _ := world(t)
+		r, f := world(t)
 		f.staleCheck("1.2.0", moved)
 		for _, checkOnly := range []bool{true, false} {
 			_, err := r.Register(ctx, "Sample kit", kit, "", store.Credential{}, checkOnly)
@@ -466,7 +476,7 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 		}
 	})
 	t.Run("upgrade", func(t *testing.T) {
-		r, f, _ := world(t)
+		r, f := world(t)
 		registered(t, r, "v1.1.0")
 		f.staleCheck("1.2.0", moved)
 		for _, checkOnly := range []bool{true, false} {
@@ -485,7 +495,7 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 		}
 	})
 	t.Run("update version", func(t *testing.T) {
-		r, f, _ := world(t)
+		r, f := world(t)
 		registered(t, r, "")
 		f.moved("1.2.0", moved)
 		if tpl, err := r.CheckVersions(ctx, "sample-kit"); err != nil || !tpl.CurrentMoved() {
@@ -513,7 +523,7 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 // answer: the check records template-service-unavailable, with its time,
 // and keeps the versions found before.
 func TestAMalformedListingIsRecordedAsUnavailable(t *testing.T) {
-	r, _, _ := world(t)
+	r, _ := world(t)
 	registered(t, r, "")
 	socket := filepath.Join(t.TempDir(), "template.sock")
 	l, err := net.Listen("unix", socket)

@@ -35,7 +35,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registrycreds"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -80,14 +79,19 @@ type Remotes interface {
 // Options compose the workflows.
 type Options struct {
 	Root *workspace.Root
-	// Data is Menagerie's data, where a job records what it did to the
-	// workspace. What the job works from is in its command.
-	Data      *store.Store
+	// Holds says whether this host holds a container name or a key for a workspace,
+	// which a delete then removes also when the folder is gone.
+	Holds func(ctx context.Context, workspace string) (bool, error)
+	// Record has the controller record the backup repository that a job moved a
+	// workspace's backups to, and returns once this host knows that it has. A refusal is
+	// an *agentprotocol.Error.
+	Record    func(ctx context.Context, job, workspace, url string) error
 	Templates Templates
 	// Remotes reaches the backup repository the workspace's backups go to and
 	// Apply branch fetches from.
 	Remotes Remotes
-	Runtime Runtime
+	// Runtime is that of a job, which works from the assignment of its command.
+	Runtime func(agentprotocol.Assignment) Runtime
 	// Hooks runs the template service's hooks in throwaway containers.
 	// Nil refuses every hook.
 	Hooks *throwaway.HookRunner
@@ -199,7 +203,7 @@ func (w *Workflows) upgrade(_ context.Context, command agentprotocol.StartJob) (
 	if command.Assignment.Template == nil {
 		return nil, fmt.Errorf("the upgrade of workspace %s names no template", name)
 	}
-	return (&upgrading{w: w, name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
+	return (&upgrading{w: w, runtime: w.opts.Runtime(command.Assignment), name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
 		remote: w.backups(command.Assignment), previous: appliedOf(command.Assignment), reanswer: parameters.Reanswer}).run, nil
 }
 
@@ -260,16 +264,17 @@ func (w *Workflows) start(_ context.Context, command agentprotocol.StartJob) (jo
 	if err != nil {
 		return nil, err
 	}
+	runtime := w.opts.Runtime(command.Assignment)
 	return func(ctx context.Context, run *jobs.Run) error {
 		pending, err := backup.CreatePending(folder, name)
 		if err != nil {
 			return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("reading the workspace repository failed: %w; the devcontainer was not started", err)}
 		}
 		if !pending {
-			return agent.ContainerFailure(w.opts.Runtime.Start(ctx, folder, run))
+			return agent.ContainerFailure(runtime.Start(ctx, folder, run))
 		}
 		fmt.Fprintf(run.Log(""), "the workspace's create did not finish; finishing it\n")
-		saving := &saving{w: w, name: name, folder: folder, remote: w.backups(command.Assignment),
+		saving := &saving{runtime: runtime, name: name, folder: folder, remote: w.backups(command.Assignment),
 			output:  backup.Output{Record: backup.RecordName},
 			message: fmt.Sprintf("Create workspace %s", name),
 		}

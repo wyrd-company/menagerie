@@ -16,8 +16,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // maxAccessGroup is the largest numeric group the block accepts. The next
@@ -47,7 +47,7 @@ type WyrwoodBlock struct {
 }
 
 // Key addresses a Xolotl client key.
-type Key = store.Key
+type Key = agentstore.Key
 
 // Parse reads the declaration of def. A definition with no block gives nil.
 // An error names the field and the rule, so a block that this Menagerie
@@ -134,9 +134,18 @@ func isObject(raw json.RawMessage) bool {
 	return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{"))
 }
 
-// declaredKey reads only the Xolotl key of a block, so that another
+// keyNamed is the key with a name of the form policy/name, nil for none.
+func keyNamed(name *string) *Key {
+	if name == nil {
+		return nil
+	}
+	policy, of, _ := strings.Cut(*name, "/")
+	return &Key{Policy: policy, Name: of}
+}
+
+// DeclaredKey reads only the Xolotl key of a block, so that another
 // workspace's invalid block still holds the key it names.
-func declaredKey(block json.RawMessage) (Key, bool) {
+func DeclaredKey(block json.RawMessage) (Key, bool) {
 	var doc struct {
 		Xolotl struct {
 			KeyPolicy string `json:"keyPolicy"`

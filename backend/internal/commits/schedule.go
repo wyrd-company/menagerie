@@ -38,6 +38,8 @@ func (c *Commits) Schedule(ctx context.Context, ticks <-chan time.Time, logf fun
 // workspace is skipped, never queued. Checking for changes changes
 // nothing. It returns the workspaces it started a job on.
 //
+// A workspace that is not to be committed now is left as it is.
+//
 // A failure is logged with the workspace's name and a fixed text: the
 // underlying error can quote the workspace's own files.
 func (c *Commits) Sweep(logf func(string, ...any)) []string {
@@ -66,7 +68,7 @@ func (c *Commits) Sweep(logf func(string, ...any)) []string {
 		_, _, err = c.Start(name, AutomaticMessage)
 		var busy *jobs.BusyError
 		switch {
-		case errors.As(err, &busy):
+		case errors.As(err, &busy), errors.Is(err, ErrNotBackedUp):
 		case err != nil:
 			logf("menagerie: automatic commit: workspace %s: the commit job could not start", name)
 		default:

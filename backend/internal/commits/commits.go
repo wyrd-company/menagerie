@@ -42,16 +42,20 @@ type Remote interface {
 	Push(ctx context.Context, folder, workspace string, progress io.Writer) (bool, error)
 }
 
+// ErrNotBackedUp means that a workspace is not committed now: this host does not know
+// where its backups go, or knows that they are not this folder's.
+var ErrNotBackedUp = errors.New("the workspace has no known place for its backups, so it is not committed")
+
 // Options compose the commit operation.
 type Options struct {
 	Root *workspace.Root
-	// Remote backs up the commits the agent starts itself, each to the
-	// repository its workspace has.
-	Remote Remote
-	// Assigned backs up a commit that a manager asks for, to the repository the
-	// command's assignment names.
-	Assigned func(agentprotocol.Assignment) Remote
-	Jobs     *jobs.Manager
+	// Assigned is the assignment that this host has of a workspace, by which it backs up
+	// the commits it starts itself. An error means that the workspace is not to be
+	// committed now.
+	Assigned func(ctx context.Context, workspace string) (agentprotocol.Assignment, error)
+	// Remote backs up to the repository that an assignment names.
+	Remote func(agentprotocol.Assignment) Remote
+	Jobs   *jobs.Manager
 }
 
 // Commits starts commit jobs.
@@ -89,20 +93,33 @@ func (c *Commits) Operation() agent.Operation {
 		if !ok {
 			return nil, errors.New("a commit with parameters of another operation")
 		}
-		return c.runner(folder, name, parameters.Message, c.opts.Assigned(command.Assignment), &Outcome{}), nil
+		return c.runner(folder, name, parameters.Message, func(context.Context) (Remote, error) { return c.opts.Remote(command.Assignment), nil }, &Outcome{}), nil
 	}
 }
 
 // Start starts a commit job on the workspace with message. It returns a
-// *jobs.BusyError when the workspace has an unfinished job, and an error
-// matching workspace.ErrNotFound when it has no folder.
+// *jobs.BusyError when the workspace has an unfinished job, an error
+// matching workspace.ErrNotFound when it has no folder, and one matching
+// ErrNotBackedUp when it is not to be committed. The job looks at that again, once
+// it has the workspace's slot, so the repository it finds is the workspace's until it
+// ends.
 func (c *Commits) Start(name, message string) (*jobs.Job, *Outcome, error) {
 	folder, err := c.opts.Root.Folder(name)
 	if err != nil {
 		return nil, nil, err
 	}
+	assigned := func(ctx context.Context) (Remote, error) {
+		assignment, err := c.opts.Assigned(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrNotBackedUp, err)
+		}
+		return c.opts.Remote(assignment), nil
+	}
+	if _, err := assigned(context.Background()); err != nil {
+		return nil, nil, err
+	}
 	outcome := &Outcome{}
-	job, err := c.opts.Jobs.Start(name, agentprotocol.OperationCommit, c.runner(folder, name, message, c.opts.Remote, outcome))
+	job, err := c.opts.Jobs.Start(name, agentprotocol.OperationCommit, c.runner(folder, name, message, assigned, outcome))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -112,7 +129,7 @@ func (c *Commits) Start(name, message string) (*jobs.Job, *Outcome, error) {
 // runner commits the workspace's changes, then force-pushes its branch.
 // The push runs even when nothing changed, so a backup that failed before
 // is retried.
-func (c *Commits) runner(folder, name, message string, remote Remote, outcome *Outcome) jobs.Runner {
+func (c *Commits) runner(folder, name, message string, remoteOf func(context.Context) (Remote, error), outcome *Outcome) jobs.Runner {
 	return func(ctx context.Context, run *jobs.Run) error {
 		// A job started as Menagerie shuts down, or cancelled before it
 		// ran, writes nothing.
@@ -120,6 +137,10 @@ func (c *Commits) runner(folder, name, message string, remote Remote, outcome *O
 			return &jobs.Failure{Kind: KindCommitFailed, Err: errors.New("the job was cancelled before its commit phase; nothing was committed or backed up")}
 		}
 		run.Phase("commit")
+		remote, err := remoteOf(ctx)
+		if err != nil {
+			return &jobs.Failure{Kind: KindCommitFailed, Err: fmt.Errorf("%w; nothing was committed or backed up", err)}
+		}
 		commit, err := backup.CommitAll(folder, name, message, run.Log("commit: "))
 		if err != nil {
 			return &jobs.Failure{Kind: KindCommitFailed, Err: fmt.Errorf("committing the workspace's changes failed: %w; nothing was backed up", err)}

@@ -13,11 +13,12 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // PairingToken asks the workspace's host to mint a token once.
 func (c *Controller) PairingToken(ctx context.Context, name string) (agentprotocol.PairingTokenResult, error) {
-	host, err := c.opts.WorkspaceHost(ctx, name)
+	host, err := c.WorkspaceHost(ctx, name)
 	if err != nil {
 		return agentprotocol.PairingTokenResult{}, err
 	}
@@ -27,9 +28,30 @@ func (c *Controller) PairingToken(ctx context.Context, name string) (agentprotoc
 // Hosts returns the names of connected hosts in name order.
 func (c *Controller) Hosts() []string { return c.sessions.Hosts() }
 
-// WorkspaceHost gives the host that holds a workspace.
-func (c *Controller) WorkspaceHost(ctx context.Context, name string) (string, error) {
-	return c.opts.WorkspaceHost(ctx, name)
+// WorkspaceHost gives the host that has a workspace. A name that none has is of one that
+// is to be created: on the only host, while there is one. workspace.ErrNotFound means
+// that there are several, so that a create has to name one.
+func (c *Controller) WorkspaceHost(ctx context.Context, name string) (host string, err error) {
+	found, err := c.looks(name)
+	if err != nil {
+		return "", err
+	}
+	defer found()
+	err = c.opts.Data.Update(ctx, func(tx *store.Tx) error {
+		if host, err = tx.Host(name); err != nil || host != "" {
+			return err
+		}
+		hosts, err := tx.Hosts()
+		if err != nil {
+			return err
+		}
+		if len(hosts) != 1 {
+			return fmt.Errorf("%w: %s", workspace.ErrNotFound, name)
+		}
+		host = hosts[0]
+		return nil
+	})
+	return host, err
 }
 
 // ReadAddress asks the first connected host to parse an address without contacting Git.
@@ -213,7 +235,7 @@ func (c *Controller) checkingHost(ctx context.Context, credential store.Credenti
 	preferred := map[string]bool{}
 	if credential.IsZero() {
 		for _, workspace := range workspaces {
-			host, err := c.opts.WorkspaceHost(ctx, workspace)
+			host, err := c.WorkspaceHost(ctx, workspace)
 			if err != nil {
 				return nil, err
 			}

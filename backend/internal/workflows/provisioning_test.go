@@ -121,6 +121,7 @@ func TestACreateKeepsTheBackupOfADeletedWorkspace(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(w.root, "alpha")); err != nil {
 		t.Fatal(err)
 	}
+	w.look(t)
 	job, snap := w.create(t, "alpha")
 	if snap.State != jobs.Succeeded {
 		t.Fatalf("%+v %+v", snap, snap.Error)
@@ -193,6 +194,7 @@ func TestAFailedArchiveIsNotLostToALaterPush(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(w.root, "alpha")); err != nil {
 		t.Fatal(err)
 	}
+	w.look(t)
 	job := w.startJob(t, "create", "alpha", "sample")
 	waitWaiting(t, job, 0)
 	repair := w.breakRemote(t)

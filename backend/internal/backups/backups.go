@@ -64,9 +64,6 @@ type Credentials interface {
 // Repositories reaches backup repositories, each with its own credential.
 type Repositories struct {
 	Credentials Credentials
-	// Assigned is the assignment that this host has of a workspace, which the
-	// commits that the agent starts itself are backed up by.
-	Assigned func(ctx context.Context, workspace string) (agentprotocol.Assignment, error)
 	// CheckWait bounds a registration's write check; zero is
 	// DefaultCheckWait.
 	CheckWait time.Duration
@@ -111,29 +108,19 @@ func (r *Repositories) Check(ctx context.Context, repo agentprotocol.BackupRepos
 	return nil
 }
 
-// Push backs a workspace's branch up to the repository that this host has for it as
-// the push begins; see backup.Remote.Push.
-func (r *Repositories) Push(ctx context.Context, folder, workspace string, progress io.Writer) (bool, error) {
-	assignment, err := r.Assigned(ctx, workspace)
-	if err != nil {
-		return false, err
-	}
-	return r.For(assignment).Push(ctx, folder, workspace, progress)
+// For backs up to the repository that an assignment names.
+func (r *Repositories) For(assignment agentprotocol.Assignment) Assigned {
+	return Assigned{r, assignment}
 }
 
-// For backs up to the repository that a command's assignment names.
-func (r *Repositories) For(assignment agentprotocol.Assignment) Commanded {
-	return Commanded{r, assignment}
-}
-
-// Commanded is the backup of a command's workspace.
-type Commanded struct {
+// Assigned is the backup of an assignment's workspace.
+type Assigned struct {
 	repositories *Repositories
 	assignment   agentprotocol.Assignment
 }
 
 // Push backs the workspace branch up; see backup.Remote.Push.
-func (c Commanded) Push(ctx context.Context, folder, workspace string, progress io.Writer) (bool, error) {
+func (c Assigned) Push(ctx context.Context, folder, workspace string, progress io.Writer) (bool, error) {
 	remote, err := c.repositories.Of(c.assignment)
 	if err != nil {
 		return false, err

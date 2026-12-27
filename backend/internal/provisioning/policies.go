@@ -16,9 +16,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/grant"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/wyrwood"
 	"github.com/wyrd-company/wyrwood/operator"
 )
@@ -41,14 +43,14 @@ const (
 
 func fail(kind, message string) error { return &jobs.Failure{Kind: kind, Err: errors.New(message)} }
 
-// ApplyPolicies applies a stored selection without changing workspace files or
+// ApplyPolicies applies the assignment's selection without changing workspace files or
 // starting its container. Existing bindings supply their own access group.
 func (s *Steps) ApplyPolicies(ctx context.Context, folder string, p devcontainer.Progress) error {
 	p.Phase("bind")
-	if err := s.EnsureImported(ctx, folder); err != nil {
-		return fail(KindUnavailable, err.Error())
-	}
 	workspace := filepath.Base(folder)
+	if err := s.imported(ctx, workspace); err != nil {
+		return err
+	}
 	held, err := s.opts.Data.Held(ctx, workspace)
 	if err != nil {
 		return err
@@ -64,50 +66,98 @@ func (s *Steps) policyClient() (PolicyBindings, error) {
 	return client, nil
 }
 
-func (s *Steps) desired(ctx context.Context, workspace string) (store.Selection, wyrwood.Selection, error) {
-	current, err := s.opts.Data.Selection(ctx, workspace)
+// imported fails a job of a workspace whose selection the controller does not have, so
+// that no binding is changed from one it never had. It says why the binding could not
+// be read, when it still cannot.
+func (s *Steps) imported(ctx context.Context, workspace string) error {
+	if s.assignment.SelectionImported {
+		return nil
+	}
+	if _, err := s.Binding(ctx, workspace); err != nil {
+		return fail(KindUnavailable, err.Error())
+	}
+	return fail(KindUnavailable, "The workspace's policy selection still needs to be imported from Wyrwood; run the job again.")
+}
+
+// Binding reads what the binding of a workspace's current name holds. When it has no
+// such name, or Wyrwood shows no binding of it, that is what the workspace's definition
+// declared to an earlier release. The controller takes its selection from it. An
+// error says nothing of the binding.
+func (s *Steps) Binding(ctx context.Context, workspace string) (agentprotocol.Binding, error) {
+	holding, err := s.opts.Data.Holding(ctx, workspace)
 	if err != nil {
-		return current, wyrwood.Selection{}, err
+		return agentprotocol.Binding{}, err
 	}
-	if !current.Imported {
-		return current, wyrwood.Selection{}, fail(KindUnavailable, "The workspace's policy selection still needs to be imported from Wyrwood.")
-	}
-	if s.opts.Bindings == nil && len(current.Policies) == 0 {
-		return current, wyrwood.Selection{Policies: []string{}, Values: map[string]string{}}, nil
+	declared := agentprotocol.Binding{Policies: holding.Declared.Policies, Values: holding.Declared.Values}
+	name := holding.Held.Current()
+	if name == "" {
+		return declared, nil
 	}
 	client, err := s.policyClient()
 	if err != nil {
-		return current, wyrwood.Selection{}, err
+		return agentprotocol.Binding{}, err
+	}
+	binding, found, err := client.Read(ctx, name)
+	if err != nil {
+		return agentprotocol.Binding{}, err
+	}
+	if !found {
+		return declared, nil
+	}
+	if err := s.opts.Data.BindingID(ctx, workspace, name, binding.ID); err != nil {
+		return agentprotocol.Binding{}, err
+	}
+	return agentprotocol.Binding{Policies: binding.Policies, Values: binding.Settings.Values}, nil
+}
+
+// desired is what the binding is to hold: the assignment's policies and the values that
+// they read. A value that no job has named yet is named here.
+func (s *Steps) desired(ctx context.Context, workspace string) (wyrwood.Selection, error) {
+	selected := s.assignment.Policies
+	if s.opts.Bindings == nil && len(selected) == 0 {
+		return wyrwood.Selection{Policies: []string{}, Values: map[string]string{}}, nil
+	}
+	client, err := s.policyClient()
+	if err != nil {
+		return wyrwood.Selection{}, err
 	}
 	_, policies, err := client.Policies(ctx)
 	if err != nil {
-		return current, wyrwood.Selection{}, err
+		return wyrwood.Selection{}, err
 	}
-	allowed := []string{}
 	valueNames := []string{}
 	for _, p := range policies {
-		allowed = append(allowed, p.Name)
-		if slices.Contains(current.Policies, p.Name) {
+		if slices.Contains(selected, p.Name) {
 			valueNames = append(valueNames, p.ValueNames...)
 		}
 	}
-	if err = store.CheckAllowed(current.Policies, allowed); err != nil {
-		return current, wyrwood.Selection{}, &jobs.Failure{Kind: KindPolicyOutsideGrant, Err: err}
+	if err := covered(selected, policies); err != nil {
+		return wyrwood.Selection{}, err
 	}
-	identity, err := s.opts.Data.Identity(ctx, workspace, valueNames, nil)
+	named, err := s.opts.Data.NameFor(ctx, s.assignment, valueNames, "")
 	if err != nil {
-		return current, wyrwood.Selection{}, err
+		return wyrwood.Selection{}, err
 	}
 	values := map[string]string{}
 	for _, name := range valueNames {
-		values[name] = identity.Values[name]
+		values[name] = named.Values[name]
 	}
-	return current, wyrwood.Selection{Policies: current.Policies, Values: values}, nil
+	return wyrwood.Selection{Policies: selected, Values: values}, nil
+}
+
+// covered refuses a selection with a policy that Wyrwood's current list lacks.
+func covered(selected []string, policies []operator.Policy) error {
+	outside := grant.Outside(selected, PolicyNames(policies))
+	if len(outside) == 0 {
+		return nil
+	}
+	return fail(KindPolicyOutsideGrant, grant.Refusal(outside))
 }
 
 func (s *Steps) applySelection(ctx context.Context, folder, name string, group *uint32, p devcontainer.Progress) (err error) {
 	workspace := filepath.Base(folder)
-	current, wanted, err := s.desired(ctx, workspace)
+	revision := s.assignment.SelectionRevision
+	wanted, err := s.desired(ctx, workspace)
 	defer func() {
 		if err != nil {
 			kind := "operation-failed"
@@ -121,14 +171,14 @@ func (s *Steps) applySelection(ctx context.Context, folder, name string, group *
 			// separately so the workspace still shows why its selection was not applied.
 			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			err = errors.Join(err, s.opts.Data.ApplyFailed(recordCtx, workspace, current.Revision, store.ApplyFailure{Kind: kind, Message: message}))
+			err = errors.Join(err, s.opts.Data.ApplyFailed(recordCtx, workspace, revision, agentstore.ApplyFailure{Kind: kind, Message: message}))
 		}
 	}()
 	if err != nil {
 		return err
 	}
 	if name == "" {
-		return s.opts.Data.Applied(ctx, workspace, current.Revision)
+		return s.opts.Data.Applied(ctx, workspace, revision)
 	}
 	client, err := s.policyClient()
 	if err != nil {
@@ -174,23 +224,19 @@ func (s *Steps) applySelection(ctx context.Context, folder, name string, group *
 			wanted.AccessGroup = &declaration.Wyrwood.AccessGroup
 		}
 		if found && matches(binding, wanted) && binding.Applied {
-			return s.opts.Data.Applied(ctx, workspace, current.Revision)
+			return s.opts.Data.Applied(ctx, workspace, revision)
 		}
 		// Refresh the grant immediately before every mutation, including retries.
 		_, policies, e := client.Policies(waitCtx)
 		if e != nil {
 			return e
 		}
-		allowed := []string{}
-		for _, policy := range policies {
-			allowed = append(allowed, policy.Name)
-		}
-		if e = store.CheckAllowed(wanted.Policies, allowed); e != nil {
-			return &jobs.Failure{Kind: KindPolicyOutsideGrant, Err: e}
+		if e = covered(wanted.Policies, policies); e != nil {
+			return e
 		}
 		// Persist before the external write: even a crash or panic before its
 		// outcome must leave this revision unapplied for startup to retry.
-		if e = s.opts.Data.Applying(ctx, workspace, current.Revision); e != nil {
+		if e = s.opts.Data.Applying(ctx, workspace, revision); e != nil {
 			return e
 		}
 		wrote = true
@@ -356,9 +402,10 @@ func ValidWorkspaceIdentity(name string) bool {
 	return len(name) > 0 && len(name) <= 63 && xolotlNamePattern.MatchString(name)
 }
 
-// legacySelection reads only the migration members, independent of whether
-// today's declaration parser accepts the rest of the block.
-func legacySelection(def devcontainer.Definition) ([]string, map[string]string, *Key) {
+// DeclaredSelection reads what a definition declares of its workspace's selection and
+// key to an earlier release, independent of whether today's declaration parser accepts
+// the rest of the block.
+func DeclaredSelection(def devcontainer.Definition) ([]string, map[string]string, *Key) {
 	var raw struct {
 		Wyrwood struct {
 			Policies []string          `json:"policies"`
@@ -367,140 +414,8 @@ func legacySelection(def devcontainer.Definition) ([]string, map[string]string, 
 	}
 	_ = json.Unmarshal(def.Block, &raw)
 	var key *Key
-	if k, ok := declaredKey(def.Block); ok {
+	if k, ok := DeclaredKey(def.Block); ok {
 		key = &k
 	}
 	return raw.Wyrwood.Policies, raw.Wyrwood.Values, key
-}
-
-// EnsureImported takes over a pending selection before an edit's revision is
-// checked, or before an apply can write anything to Wyrwood.
-func (s *Steps) EnsureImported(ctx context.Context, folder string) error {
-	workspace := filepath.Base(folder)
-	if err := s.opts.Data.Update(ctx, func(tx *store.Tx) error { return tx.AddWorkspace(workspace) }); err != nil {
-		return err
-	}
-	current, err := s.opts.Data.Selection(ctx, workspace)
-	if err != nil || current.Imported {
-		return err
-	}
-	held, err := s.opts.Data.Held(ctx, workspace)
-	if err != nil {
-		return err
-	}
-	name := held.Current()
-	policies, values, err := s.opts.Data.SelectionImportFallback(ctx, workspace)
-	if err != nil {
-		return err
-	}
-	if name != "" {
-		client, e := s.policyClient()
-		if e != nil {
-			return e
-		}
-		binding, found, e := client.Read(ctx, name)
-		if e != nil {
-			return e
-		}
-		if found {
-			policies, values = binding.Policies, binding.Settings.Values
-			if e = s.opts.Data.BindingID(ctx, workspace, name, binding.ID); e != nil {
-				return e
-			}
-		}
-	}
-	// Import 5 froze even the absence of a key with its global mark.
-	return s.opts.Data.ImportSelection(ctx, workspace, policies, values, current.Key)
-}
-
-// PrepareSelectionImports freezes import 5's local snapshot before requests or
-// jobs can change definitions or keys. It makes no Wyrwood requests.
-func (s *Steps) PrepareSelectionImports(ctx context.Context, root Workspaces, logf func(string, ...any)) error {
-	_, selections, err := s.opts.Data.Policies(ctx)
-	if err != nil {
-		return err
-	}
-	ran, err := s.opts.Data.Import(ctx, 5, func(tx *store.Tx) error {
-		for _, name := range slices.Sorted(maps.Keys(selections)) {
-			folder, e := root.FolderPath(name)
-			if e != nil {
-				return e
-			}
-			def, _ := s.opts.Runtime.Definition(folder)
-			policies, values, key := legacySelection(def)
-			held, e := tx.Held(name)
-			if e != nil {
-				return e
-			}
-			pending := def.Block != nil && def.ContainerName != "" && held.Current() == def.ContainerName
-			if e = tx.PrepareSelectionImport(name, policies, values, key); e != nil {
-				return e
-			}
-			if !pending {
-				// This declaration's name is not current; no binding can supply
-				// its selection. Freeze the legacy members with import 5's mark.
-				if e = tx.ImportSelection(name, policies, values, key); e != nil {
-					return e
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if ran {
-		_, selections, err = s.opts.Data.Policies(ctx)
-		if err != nil {
-			return err
-		}
-		for _, name := range slices.Sorted(maps.Keys(selections)) {
-			if selections[name].Imported {
-				reportImportedValues(name, selections[name], logf)
-			}
-		}
-	}
-	return nil
-}
-
-// ImportSelections attempts pending selections after the service starts
-// listening. An outage leaves their pending marks for the next request.
-func (s *Steps) ImportSelections(ctx context.Context, root Workspaces, logf func(string, ...any)) error {
-	if err := s.PrepareSelectionImports(ctx, root, logf); err != nil {
-		return err
-	}
-	_, selections, err := s.opts.Data.Policies(ctx)
-	if err != nil {
-		return err
-	}
-	for _, name := range slices.Sorted(maps.Keys(selections)) {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if selections[name].Imported {
-			continue
-		}
-		folder, e := root.FolderPath(name)
-		if e != nil {
-			return e
-		}
-		if e = s.EnsureImported(ctx, folder); e != nil {
-			logf("menagerie: policy selection of %s still needs importing: %s", name, wyrwood.OneLine(e.Error()))
-			continue
-		}
-		imported, e := s.opts.Data.Selection(ctx, name)
-		if e != nil {
-			return e
-		}
-		reportImportedValues(name, imported, logf)
-	}
-	return nil
-}
-
-func reportImportedValues(name string, imported store.Selection, logf func(string, ...any)) {
-	for _, value := range slices.Sorted(maps.Keys(imported.Values)) {
-		if imported.Values[value] != name {
-			logf("menagerie: imported value %s=%s of workspace %s differs from its name", value, imported.Values[value], name)
-		}
-	}
 }

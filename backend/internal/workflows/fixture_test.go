@@ -21,6 +21,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
@@ -218,9 +219,9 @@ func defaultTemplates(t *testing.T) *fakeTemplates {
 }
 
 // appliedRecord is the applied record Toha writes for the version s names:
-// the template's source, here its address, at s's ref.
+// the template's source, here its address, at s's ref and commit.
 func appliedRecord(s templates.Selector) string {
-	return fmt.Sprintf(`{"applications":[{"target":".","template":%q,"source":%q,"commit":null}]}`, s.Address+"@"+s.Ref, s.Address)
+	return *toha(s.Address, s.Ref, s.Commit)
 }
 
 // sampleTemplate is the registered template the tests create from, at its
@@ -268,8 +269,8 @@ type fakeRuntime struct {
 	// context to end, or for released to close.
 	startWaits, rebuildWaits bool
 	released                 chan struct{}
-	// data is Menagerie's data, whose workspace a delete removes last.
-	data *store.Store
+	// own is the agent's data, whose workspace a delete removes last.
+	own *agentstore.Store
 }
 
 func (r *fakeRuntime) Status(context.Context, string) (devcontainer.Status, error) {
@@ -372,26 +373,22 @@ func (r *fakeRuntime) Delete(ctx context.Context, folder string, p devcontainer.
 	if err := os.RemoveAll(folder); err != nil {
 		return err
 	}
-	if r.data == nil {
-		return nil
-	}
-	held, err := r.data.Held(ctx, filepath.Base(folder))
+	name := filepath.Base(folder)
+	held, err := r.own.Held(ctx, name)
 	if err != nil {
 		return err
 	}
-	return r.data.Update(ctx, func(tx *store.Tx) error {
-		for _, name := range held.Names {
-			if err := tx.ForgetName(filepath.Base(folder), name.Name); err != nil {
-				return err
-			}
+	for _, n := range held.Names {
+		if err := r.own.ForgetName(ctx, name, n.Name); err != nil {
+			return err
 		}
-		for _, key := range held.Keys {
-			if err := tx.ForgetKey(filepath.Base(folder), key); err != nil {
-				return err
-			}
+	}
+	for _, key := range held.Keys {
+		if err := r.own.ForgetKey(ctx, name, key); err != nil {
+			return err
 		}
-		return tx.RemoveWorkspace(filepath.Base(folder))
-	})
+	}
+	return r.own.RemoveWorkspace(ctx, name)
 }
 
 func (r *fakeRuntime) seen() []string {
@@ -416,8 +413,10 @@ type world struct {
 	hosts   *controller.Controller
 	network *controllertest.Network
 	flows   *Workflows
-	data    *store.Store
-	http    *httptest.Server
+	// data is the controller's and own the agent's.
+	data *store.Store
+	own  *agentstore.Store
+	http *httptest.Server
 	// cancel ends the context of every job, as Menagerie's shutdown does.
 	cancel context.CancelFunc
 }
@@ -439,7 +438,7 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 	w.cancel = cancel
 	w.manager = jobs.NewManager(ctx, opts)
 	w.data = testData(t)
-	if _, err := w.data.RegisterTemplate(context.Background(), sampleTemplate, nil); err != nil {
+	if _, err := w.data.RegisterTemplate(context.Background(), sampleTemplate); err != nil {
 		t.Fatal(err)
 	}
 	// The sample's versions, as its last check found them.
@@ -452,17 +451,24 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 		t.Fatal(err)
 	}
 	w.backups = &backup.Remote{URL: w.remote}
-	w.rt.data = w.data
+	w.own = controllertest.AgentData(t)
+	w.rt.own = w.own
+	records := agent.NewRecords()
 	w.flows = New(Options{
-		Root:      root,
-		Data:      w.data,
+		Root: root,
+		Holds: func(ctx context.Context, name string) (bool, error) {
+			held, err := w.own.Held(ctx, name)
+			return !held.Empty(), err
+		},
+		Record:    records.BackupRepository,
 		Templates: w.tmpl,
 		Remotes:   fixedRemote{w.backups},
-		Runtime:   w.rt,
+		Runtime:   func(agentprotocol.Assignment) Runtime { return w.rt },
 	})
 	w.network = &controllertest.Network{}
-	w.hosts = controllertest.ConnectOver(t, ctx, w.network, w.data, agent.Options{Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
-	server := api.New(api.Options{Root: root, Data: w.data, Status: w.rt, Hosts: w.hosts})
+	w.hosts = controllertest.ConnectOver(t, ctx, w.network, w.data, agent.Options{HostRequests: agent.HostRequests{Root: root, Status: w.rt}, Data: w.own, Records: records,
+		Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
+	server := api.New(api.Options{Data: w.data, Hosts: w.hosts})
 	w.http = httptest.NewServer(server)
 	t.Cleanup(w.http.Close)
 	// Cleanups run last first: cancel ends jobs still waiting for answers,
@@ -472,6 +478,32 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 	// A start still waiting when the test ends returns, so Wait ends.
 	t.Cleanup(func() { close(w.rt.released) })
 	return w
+}
+
+// look has the agent look at its host, and waits until the controller knows what it found.
+func (w *world) look(t *testing.T) {
+	t.Helper()
+	controllertest.Look(t, w.hosts)
+}
+
+// applied has the controller know this of a workspace's applied version, of which the
+// folder's record says no other.
+func (w *world) applied(t *testing.T, name string, version store.AppliedVersion) {
+	t.Helper()
+	if err := w.data.Update(t.Context(), func(tx *store.Tx) error { return tx.SetAppliedVersion(name, version) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// generates has each create write a record that names this ref and commit.
+func (w *world) generates(t *testing.T, ref, commit string) {
+	t.Helper()
+	generate := w.tmpl.generate
+	w.tmpl.generate = func(s templates.Selector) (*templates.Applied, error) {
+		out, err := generate(s)
+		writeFile(t, s.Target, ".toha.json", *toha(s.Address, ref, commit))
+		return out, err
+	}
 }
 
 func (w *world) do(t *testing.T, method, path, body string) (int, string) {

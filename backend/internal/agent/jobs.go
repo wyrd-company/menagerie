@@ -73,7 +73,7 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 	workspace := p.Assignment.Workspace
 	for {
 		ended := a.opts.Jobs.Ended(workspace)
-		if err := a.current(ctx, p.Assignment); err != nil {
+		if err := a.current(ctx, p.Operation, p.Assignment); err != nil {
 			return err
 		}
 		runner, err := operation(ctx, p)

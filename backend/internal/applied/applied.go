@@ -225,3 +225,17 @@ func Reading(rec Record, tpl Template) State {
 	}
 	return State{}
 }
+
+// Known is what a record of a template with this source says by itself, without the
+// versions that the template's checks found: its commit, and the version when its ref is
+// one. It is what Reading's answer agrees with as far as both know.
+func Known(rec Record, source string) State {
+	if rec.Source != source || !IsCommit(rec.Commit) {
+		return State{}
+	}
+	out := State{Commit: rec.Commit}
+	if named, ok := ParseVersion(rec.Ref); ok {
+		out.Version = named.String()
+	}
+	return out
+}

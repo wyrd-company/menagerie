@@ -46,20 +46,23 @@ func (s *Store) RecordAlert(ctx context.Context, a Alert) error {
 	})
 }
 
-// KeepAlerts forgets the alerts of a host's jobs but for those named, which its
-// agent still knows. No event of another comes again.
-func (s *Store) KeepAlerts(ctx context.Context, host string, jobs []string) error {
+// KeepJobs forgets what is recorded of a host's jobs but for those named, which its
+// agent still knows: their alerts, and what became of their requests. No event and no
+// request of another comes again.
+func (s *Store) KeepJobs(ctx context.Context, host string, jobs []string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		alerted, err := t.names(`SELECT DISTINCT job FROM job_alerts WHERE host = ?`, host)
+		recorded, err := t.names(`SELECT job FROM job_alerts WHERE host = ? UNION SELECT job FROM recorded_jobs WHERE host = ?`, host, host)
 		if err != nil {
 			return err
 		}
-		for _, job := range alerted {
+		for _, job := range recorded {
 			if slices.Contains(jobs, job) {
 				continue
 			}
-			if _, err := t.exec(`DELETE FROM job_alerts WHERE host = ? AND job = ?`, host, job); err != nil {
-				return err
+			for _, table := range []string{"job_alerts", "recorded_jobs"} {
+				if _, err := t.exec(`DELETE FROM `+table+` WHERE host = ? AND job = ?`, host, job); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

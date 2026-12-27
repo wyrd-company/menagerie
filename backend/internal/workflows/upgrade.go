@@ -26,6 +26,7 @@ import (
 // template that its command pins.
 type upgrading struct {
 	w        *Workflows
+	runtime  Runtime
 	name     string
 	folder   string
 	template template
@@ -98,13 +99,6 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	}
 	reportApplied(run.Log(""), result)
 	switch result.Outcome {
-	case templates.Written, templates.Conflicted, templates.AlreadyCurrent:
-		applied := templateAppliedVersion(u.folder, tpl)
-		if err := u.w.opts.Data.SetAppliedVersionIfUnchanged(context.WithoutCancel(ctx), u.name, u.previous, applied); err != nil {
-			fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", applied.Version, err)
-		}
-	}
-	switch result.Outcome {
 	case templates.AlreadyCurrent:
 		fmt.Fprintln(run.Log(""), "the workspace is already current; nothing was written and the devcontainer was not rebuilt")
 		return nil
@@ -131,7 +125,7 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	if result.Outcome == templates.Conflicted {
 		return &jobs.Failure{Kind: KindMergeConflicted, Err: fmt.Errorf("the upgrade is not complete: it wrote merge conflict markers into %s, which need manual resolution; the conflicted files are committed and backed up as %s, and the state before the upgrade as %s; the devcontainer was not rebuilt: resolve the conflicts, then rebuild", strings.Join(result.Conflicts, ", "), commit.Hash, before.Hash)}
 	}
-	if err := u.w.opts.Runtime.Rebuild(ctx, u.folder, run); err != nil {
+	if err := u.runtime.Rebuild(ctx, u.folder, run); err != nil {
 		if started(err) {
 			return agent.ContainerFailure(fmt.Errorf("the workspace was upgraded and backed up as %s: %w", commit.Hash, err))
 		}
@@ -181,26 +175,6 @@ func refusalKind(err error) string {
 		return refused.Kind
 	}
 	return "no reply"
-}
-
-// recordApplied records the applied version of a newly created workspace.
-func (w *Workflows) recordApplied(ctx context.Context, run *jobs.Run, name, folder string, tpl template) {
-	applied := templateAppliedVersion(folder, tpl)
-	if err := w.opts.Data.SetAppliedVersion(context.WithoutCancel(ctx), name, applied); err != nil {
-		fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", applied.Version, err)
-	}
-}
-
-// templateAppliedVersion gives the template version the job pinned, with
-// its commit or the one the applied record names when the template's is unknown.
-func templateAppliedVersion(folder string, tpl template) applied.State {
-	commit := tpl.Version.Commit
-	if commit == "" {
-		if record, err := applied.Read(folder); err == nil && applied.IsCommit(record.Commit) {
-			commit = record.Commit
-		}
-	}
-	return applied.State{Version: tpl.Version.Version, Commit: commit}
 }
 
 // applyError describes a failed upgrade apply.

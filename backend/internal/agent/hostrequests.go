@@ -97,6 +97,7 @@ func (a *Agent) policies(ctx context.Context, _ *agentsession.Session, _ agentpr
 	if err != nil {
 		return out, &agentprotocol.Error{Kind: "wyrwood-unavailable", Message: err.Error()}
 	}
+	a.looks.again()
 	out.Grant = &agentprotocol.Grant{Agents: grant.Agents, Policies: grant.Policies}
 	for _, action := range grant.Actions {
 		out.Grant.Actions = append(out.Grant.Actions, string(action))

@@ -28,6 +28,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
@@ -38,6 +39,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/firststart"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -102,11 +104,6 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	data, err := store.Open(store.DefaultPath)
-	if err != nil {
-		return err
-	}
-	defer data.Close()
 	docker, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation())
 	if err != nil {
 		return fmt.Errorf("docker client: %w", err)
@@ -120,6 +117,12 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
+	decided, held, err := openData(ctx, cfg, root, devcontainer.New(docker, opts))
+	if err != nil {
+		return err
+	}
+	defer decided.Close()
+	defer held.Close()
 	webhook, err := alertWebhook(cfg)
 	if err != nil {
 		return err
@@ -134,10 +137,7 @@ func run(configPath string) error {
 	}
 	credentials := gitCredentials(cfg, apps)
 	manager := jobs.NewManager(ctx, jobs.Options{Limits: jobLimits(cfg)})
-	repositories := &backups.Repositories{Credentials: credentials, Assigned: func(ctx context.Context, workspace string) (agentprotocol.Assignment, error) {
-		return controller.Assignment(ctx, data, workspace)
-	}}
-	commitJobs := newCommits(root, repositories, manager)
+	commitJobs := newCommits(root, held, &backups.Repositories{Credentials: credentials}, manager)
 	client, err := clientPath()
 	if err != nil {
 		return err
@@ -151,12 +151,6 @@ func run(configPath string) error {
 	}
 	parts := throwawayContainers(ctx, cfg, root, docker, &opts)
 	runtime := devcontainer.New(docker, opts)
-	if err := prepareData(ctx, cfg, root, data, runtime, provisioning.Records{Folder: provisioning.DefaultRecords}); err != nil {
-		return err
-	}
-	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
-		return err
-	}
 	hookErrors, stopHooks, err := serveHooks(ctx, cfg.TemplateService.HookRunnerSocket, parts.hooks, apps)
 	if err != nil {
 		return err
@@ -172,21 +166,24 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	policySteps := provisioning.New(provisioning.Options{Clients: clients, Runtime: provisioning.Adapt(runtime), Data: data})
-	if err := policySteps.PrepareSelectionImports(ctx, root, log.Printf); err != nil {
+	steps := provisioning.New(provisioning.Options{Clients: clients, Runtime: provisioning.Adapt(runtime), Data: held})
+	records := agent.NewRecords()
+	operations, interviews := hostOperations(cfg, root, held, records, credentials, steps, commitJobs, parts.hooks, parts.images)
+	name, err := ownHost(ctx, held, decided, runtime)
+	if err != nil {
 		return err
 	}
-	operations, interviews := hostOperations(cfg, root, data, credentials, policySteps, commitJobs, parts.hooks, parts.images)
-	hosts, disconnect, err := connectAgent(ctx, controllerOptions(cfg, data, webhook), agent.Options{
+	hosts, disconnect, err := connectAgent(ctx, name, controllerOptions(cfg, decided, webhook), agent.Options{
 		Host: func() agentprotocol.Host { return host(cfg, root) }, HostRequests: hostRequests(cfg, root, runtime, clients, credentials),
+		Data: held, Records: records, Containers: runtime.Watch, Binding: steps.Binding,
 		Jobs: manager, Operations: operations, Interviews: interviews, Logf: log.Printf,
 	})
 	if err != nil {
 		return err
 	}
 	defer disconnect()
-	versions := &registry.Registry{Data: data, Hosts: hosts, Root: root}
-	server := newServer(cfg, root, data, runtime, policySteps, hosts, versions)
+	versions := &registry.Registry{Data: decided, Hosts: hosts}
+	server := newServer(cfg, decided, hosts, versions)
 	handler, err := signedIn(server, cfg.OIDC)
 	if err != nil {
 		return err
@@ -200,16 +197,11 @@ func run(configPath string) error {
 		Handler:     handler,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	return serveWorkspace(ctx, httpServer, hookErrors, func(ctx context.Context) error {
-		if err := policySteps.ImportSelections(ctx, root, log.Printf); err != nil {
-			return err
-		}
-		return server.ApplyPending(ctx)
-	})
+	return serveWorkspace(ctx, httpServer, hookErrors)
 }
 
-// serveWorkspace owns the HTTP listener and the startup policy recovery pass.
-func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors <-chan error, recoverPolicies func(context.Context) error) error {
+// serveWorkspace owns the HTTP listener.
+func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors <-chan error) error {
 	listener, err := net.Listen("tcp", httpServer.Addr)
 	if err != nil {
 		return err
@@ -218,16 +210,6 @@ func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors <-c
 	go func() { errc <- httpServer.Serve(listener) }()
 	log.Printf("menagerie: listening on %s", listener.Addr())
 	defer httpServer.Close()
-	recoveryCtx, cancelRecovery := context.WithCancel(ctx)
-	recovered := make(chan struct{})
-	go func() {
-		defer close(recovered)
-		if err := recoverPolicies(recoveryCtx); err != nil && recoveryCtx.Err() == nil {
-			log.Printf("menagerie: startup policy recovery: %s", err)
-		}
-	}()
-	// Don't let recovery outlive the store and clients which run owns.
-	defer func() { cancelRecovery(); <-recovered }()
 	select {
 	case err := <-errc:
 		return err
@@ -244,88 +226,21 @@ func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors <-c
 	return nil
 }
 
-// prepareData readies Menagerie's data before the workspace service serves.
-// No job runs yet, so the creates the last restart ended before they made
-// their folder lose their data, and the others their being-created mark. Then
-// the first-start imports run, each once, from the workspace folders, the
-// retirement records, the definitions, the containers and the applied records.
-func prepareData(ctx context.Context, cfg *config.Config, root *workspace.Root, data *store.Store, runtime provisioning.ImportRuntime, records provisioning.Records) error {
-	removed, err := data.EndCreates(ctx, func(name string) bool {
-		_, err := root.Folder(name)
-		return err == nil
-	})
-	if err != nil {
-		return err
-	}
-	for _, name := range removed {
-		log.Printf("menagerie: the create of %s ended with the restart before it made its folder; its data is removed", name)
-	}
-	var agent string
-	if p := cfg.Provisioning; p != nil && p.Wyrwood != nil {
-		agent = p.Wyrwood.Agent
-	}
-	if err := provisioning.Import(ctx, provisioning.ImportOptions{
-		Data: data, Runtime: runtime, Workspaces: root, Records: records, Agent: agent, Logf: log.Printf,
-	}); err != nil {
-		return err
-	}
-	return registry.ImportApplied(ctx, data, root, log.Printf)
-}
-
-// importBackupRepository takes over the configuration's workspace-repository
-// key once, after the applied versions import, and warns at each start that finds
-// the key that it is no longer read. Before the import, and only then, it
-// lists the workspace folders as the workspace list does, so a folder that
-// has no data yet, such as one restored after an earlier release's first
-// start, gets its workspace, joined to its template, and takes the
-// imported repository with the rest. A later start lists nothing.
-func importBackupRepository(ctx context.Context, cfg *config.Config, root *workspace.Root, data *store.Store) error {
+// openData readies the data of both roles before either runs: what a host of an earlier
+// release keeps elsewhere is taken over, each once, and a database that both roles
+// shared is divided.
+func openData(ctx context.Context, cfg *config.Config, root *workspace.Root, runtime firststart.Runtime) (*store.Store, *agentstore.Store, error) {
 	if cfg.WorkspaceRepository != "" {
 		log.Print("menagerie: the configuration's workspace-repository key is no longer read: backup repositories are registered in the interface; the first start of this release imported it once, and a later edit imports nothing")
 	}
-	done, err := data.Imported(ctx, backuprepos.ImportID)
-	if err != nil {
-		return err
+	options := firststart.Options{
+		Controller: store.DefaultPath, Agent: agentstore.DefaultPath, Runtime: runtime, Workspaces: root,
+		Records: firststart.Records{Folder: firststart.DefaultRecords}, WorkspaceRepository: cfg.WorkspaceRepository, Logf: log.Printf,
 	}
-	if done {
-		return nil
+	if p := cfg.Provisioning; p != nil && p.Wyrwood != nil {
+		options.WyrwoodAgent = p.Wyrwood.Agent
 	}
-	if cfg.WorkspaceRepository != "" {
-		if err := discoverWorkspaces(ctx, root, data); err != nil {
-			return err
-		}
-	}
-	return backuprepos.Import(ctx, data, cfg.WorkspaceRepository, log.Printf)
-}
-
-// discoverWorkspaces gives each workspace folder that has no data its
-// workspace as the workspace list does, joined to the registered template
-// its applied record names. Unlike the list it removes nothing, so a
-// workspace whose folder is away keeps its data.
-func discoverWorkspaces(ctx context.Context, root *workspace.Root, data *store.Store) error {
-	names, err := root.Names()
-	if err != nil {
-		return err
-	}
-	unknown, err := data.Unknown(ctx, names)
-	if err != nil {
-		return err
-	}
-	if err := data.AddFolders(ctx, unknown); err != nil {
-		return err
-	}
-	if len(unknown) > 0 {
-		if _, err := data.JoinTemplates(ctx, unknown, func(name string) (string, func(store.Template) store.AppliedVersion) {
-			folder, err := root.Folder(name)
-			if err != nil {
-				return "", nil
-			}
-			return registry.Join(folder)
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return firststart.Run(ctx, options)
 }
 
 // checkVersions checks every registered template for new versions now,
@@ -487,24 +402,30 @@ func signedIn(server *api.Server, c config.OIDC) (http.Handler, error) {
 	return authn.Wrap(server), nil
 }
 
-// newCommits composes the commit operation, which backs up to repositories.
-func newCommits(root *workspace.Root, repositories *backups.Repositories, manager *jobs.Manager) *commits.Commits {
-	return commits.New(commits.Options{Root: root, Remote: repositories, Jobs: manager,
-		Assigned: func(a agentprotocol.Assignment) commits.Remote { return repositories.For(a) }})
+// newCommits composes the commit operation. A commit that the agent starts itself is
+// backed up by the assignment in held, so it needs no controller.
+func newCommits(root *workspace.Root, held *agentstore.Store, repositories *backups.Repositories, manager *jobs.Manager) *commits.Commits {
+	return commits.New(commits.Options{Root: root, Assigned: held.BackedUp, Jobs: manager,
+		Remote: func(a agentprotocol.Assignment) commits.Remote { return repositories.For(a) }})
 }
 
 // hostOperations are what the agent of this host does for a start-job, and the
 // interviews of its creates and upgrades. Backups reach their repository with
 // the credential it names, from credentials. Template hooks run through hooks in
 // the template's runner image; nil hooks refuse every hook. Every job that can
-// create a container runs through steps, which keep what they provision in data.
-func hostOperations(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, steps *provisioning.Steps, commitJobs *commits.Commits, hooks *throwaway.HookRunner, images *throwaway.Images) (agent.Operations, agent.Interviews) {
+// create a container runs through steps, which keep what they provision in held. What
+// the controller has to record goes through records.
+func hostOperations(cfg *config.Config, root *workspace.Root, held *agentstore.Store, records *agent.Records, credentials *gitcreds.Source, steps *provisioning.Steps, commitJobs *commits.Commits, hooks *throwaway.HookRunner, images *throwaway.Images) (agent.Operations, agent.Interviews) {
 	options := workflows.Options{
-		Root:      root,
-		Data:      data,
+		Root: root,
+		Holds: func(ctx context.Context, workspace string) (bool, error) {
+			h, err := held.Held(ctx, workspace)
+			return !h.Empty(), err
+		},
+		Record:    records.BackupRepository,
 		Templates: templates.New(cfg.TemplateService.Socket),
 		Remotes:   &backups.Repositories{Credentials: credentials},
-		Runtime:   steps,
+		Runtime:   func(a agentprotocol.Assignment) workflows.Runtime { return steps.For(a) },
 		Hooks:     hooks,
 	}
 	if images != nil {
@@ -514,7 +435,7 @@ func hostOperations(cfg *config.Config, root *workspace.Root, data *store.Store,
 		options.RestartLimit = cfg.JobLimits.Operations.Start.Value()
 	}
 	flows := workflows.New(options)
-	operations := agent.ContainerOperations(root, steps)
+	operations := agent.ContainerOperations(root, func(a agentprotocol.Assignment) agent.ContainerRuntime { return steps.For(a) })
 	for name, operation := range flows.Operations() {
 		operations[name] = operation
 	}
@@ -524,25 +445,23 @@ func hostOperations(cfg *config.Config, root *workspace.Root, data *store.Store,
 		if err != nil {
 			return nil, err
 		}
-		return func(ctx context.Context, run *jobs.Run) error { return steps.ApplyPolicies(ctx, folder, run) }, nil
+		return func(ctx context.Context, run *jobs.Run) error {
+			return steps.For(command.Assignment).ApplyPolicies(ctx, folder, run)
+		}, nil
 	}
 	return operations, flows
 }
 
 // newServer composes the workspace API, whose jobs and host requests go to hosts,
 // and the web UI embedded at build time.
-func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, runtime *devcontainer.Runtime, steps *provisioning.Steps, hosts *controller.Controller, versions *registry.Registry) *api.Server {
+func newServer(cfg *config.Config, data *store.Store, hosts *controller.Controller, versions *registry.Registry) *api.Server {
 	return api.New(api.Options{
-		PolicyApplication: steps,
-		Provisioned:       cfg.Provisioning != nil,
-		Root:              root,
-		Data:              data,
-		Status:            runtime,
-		Hosts:             hosts,
-		Registry:          versions,
-		Backups:           &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
-		AppliedRecord:     registry.Join,
-		UI:                web.FS,
+		Provisioned: cfg.Provisioning != nil,
+		Data:        data,
+		Hosts:       hosts,
+		Registry:    versions,
+		Backups:     &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
+		UI:          web.FS,
 	})
 }
 

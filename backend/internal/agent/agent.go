@@ -46,7 +46,9 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/retry"
 )
 
 // Interviews takes what an interview job waits for. *workflows.Workflows
@@ -67,9 +69,18 @@ type Options struct {
 	Host func() agentprotocol.Host
 	// Jobs runs every job of the host. The agent watches it.
 	Jobs *jobs.Manager
-	// Assigned is the newest assignment of a workspace that this host has, with
-	// what its jobs have changed.
-	Assigned func(ctx context.Context, workspace string) (agentprotocol.Assignment, error)
+	// Data is the agent's own: the assignments the controller sent, and what the host
+	// holds.
+	Data *agentstore.Store
+	// Records asks the controller to record what a job did last, for a job that has to know
+	// that it has. Nil is for operations that have none.
+	Records *Records
+	// Containers calls changed with a container's workspace folder when it may have changed,
+	// and with "" when any may have, until ctx ends. Nil watches none.
+	Containers func(ctx context.Context, changed func(folder string))
+	// Binding reads what the binding of a workspace's current name holds, or what stands
+	// for it when it has none. Nil reads none.
+	Binding func(ctx context.Context, workspace string) (agentprotocol.Binding, error)
 	// Operations are what a start-job can name.
 	Operations Operations
 	Interviews Interviews
@@ -94,6 +105,8 @@ type Agent struct {
 	answers    map[string]*answer
 	// cancelled are the jobs a cancel-job ended.
 	cancelled map[string]bool
+
+	looks *looks
 }
 
 // New returns an agent that is not connected. ctx is that of its jobs: a session
@@ -115,13 +128,21 @@ func New(ctx context.Context, opts Options) *Agent {
 	agentsession.Answers(a.requests, a.jobEvents)
 	agentsession.Answers(a.requests, a.answerJob)
 	agentsession.Answers(a.requests, a.cancelJob)
-	opts.Jobs.Watch(a.began)
+	agentsession.Answers(a.requests, a.assign)
+	a.looks = newLooks(a)
+	if opts.Records != nil {
+		opts.Records.of(a)
+	}
+	opts.Jobs.Watch(a.began, a.looks.await)
 	return a
 }
 
 // Run keeps the agent's session with the controller that dial reaches until ctx
 // ends, and returns when the last call of it has.
 func (a *Agent) Run(ctx context.Context, dial agentsession.Dial) {
+	looking, stop := context.WithCancel(ctx)
+	defer stop()
+	go a.looks.keep(looking)
 	agentsession.Run(ctx, agentsession.AgentOptions{
 		Dial:  dial,
 		Hello: a.hello,
@@ -136,13 +157,12 @@ func (a *Agent) Run(ctx context.Context, dial agentsession.Dial) {
 }
 
 func (a *Agent) hello() agentprotocol.Hello {
-	host := a.opts.Host()
-	if source := a.opts.HostRequests.Credentials; source != nil {
-		for _, app := range source.AppChoices() {
-			host.Credentials = append(host.Credentials, agentprotocol.Credential{GitHubApp: app.Name})
-		}
-	}
-	hello := agentprotocol.Hello{At: time.Now(), Host: host, ProcessID: a.process}
+	hello := agentprotocol.Hello{At: time.Now(), Host: a.describe(), ProcessID: a.process}
+	// The controller numbers its assignments above the ones that are stored here.
+	_ = retry.Until(a.ctx, a.logged("reading which assignments the host has"), func(ctx context.Context) (err error) {
+		hello.AssignmentRevision, err = a.opts.Data.Revision(ctx)
+		return err
+	})
 	for _, job := range a.opts.Jobs.All() {
 		snap := job.Snapshot()
 		if !agentprotocol.ValidWorkspaceName(snap.Workspace) {
@@ -154,4 +174,20 @@ func (a *Agent) hello() agentprotocol.Hello {
 		})
 	}
 	return hello
+}
+
+// describe is what the host is, with the GitHub Apps it has.
+func (a *Agent) describe() agentprotocol.Host {
+	host := a.opts.Host()
+	if source := a.opts.HostRequests.Credentials; source != nil {
+		for _, app := range source.AppChoices() {
+			host.Credentials = append(host.Credentials, agentprotocol.Credential{GitHubApp: app.Name})
+		}
+	}
+	return host
+}
+
+// logged returns a Retry's log of what is tried.
+func (a *Agent) logged(what string) func(error) {
+	return func(err error) { a.opts.Logf("menagerie: %s, which is tried again: %v", what, err) }
 }

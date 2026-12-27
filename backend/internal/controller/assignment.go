@@ -23,6 +23,32 @@ func Assignment(ctx context.Context, data *store.Store, workspace string) (out a
 	return out, err
 }
 
+// Assignments are those of all workspaces of a host with their number, which is above
+// every one before it and above the one its agent has.
+func Assignments(tx *store.Tx, host string, above int64) (revision int64, out []agentprotocol.Assignment, err error) {
+	if out, err = assignments(tx, host); err != nil {
+		return 0, nil, err
+	}
+	revision, err = tx.NextRevision(host, above)
+	return revision, out, err
+}
+
+func assignments(tx *store.Tx, host string) ([]agentprotocol.Assignment, error) {
+	names, err := tx.WorkspacesOf(host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]agentprotocol.Assignment, 0, len(names))
+	for _, name := range names {
+		a, err := assignment(tx, name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
 // assignment is what the agent of a workspace's host needs to know about it. A
 // workspace with no data has a name alone.
 func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error) {
@@ -59,9 +85,7 @@ func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error
 	if selection.Imported {
 		out.Policies = selection.Policies
 	}
-	if selection.Key != nil {
-		out.XolotlKey = optional(selection.Key.String())
-	}
+	out.XolotlKey = optional(selection.Key)
 	applied, err := tx.AppliedVersion(workspace)
 	if err != nil {
 		return out, err

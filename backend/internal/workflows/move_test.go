@@ -3,6 +3,7 @@ package workflows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
@@ -212,7 +214,8 @@ func TestAMoveGivesAWorkspaceWithoutARepositoryItsFirst(t *testing.T) {
 	if _, err := backup.CommitRoot(folder, "beta", backup.Output{Record: ".toha.json"}, "copied in", io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	// Listing finds the folder, which has no repository.
+	// The agent finds the folder, which has no repository.
+	w.look(t)
 	if status, body := w.do(t, http.MethodGet, "/api/workspaces", ""); status != http.StatusOK || !strings.Contains(body, `"backupRepository":null`) {
 		t.Fatalf("%d %s", status, body)
 	}
@@ -249,25 +252,16 @@ func TestMoveRequestRefusals(t *testing.T) {
 	}
 }
 
-// TestACommandSentAgainAfterAMoveBacksUpToTheNewRepository loses the command of an
-// upgrade, and has a move end before it is sent again. Nothing more goes to the
-// repository that the workspace had.
-func TestACommandSentAgainAfterAMoveBacksUpToTheNewRepository(t *testing.T) {
+// TestAnUpgradeBesideAMoveBacksUpToTheNewRepository loses the command of an upgrade with the
+// connection, and has a move run meanwhile. The move waits with the workspace's slot until
+// the controller has recorded it, so the upgrade that is sent again is refused as busy or
+// comes after it. Nothing more goes to the repository that the workspace had.
+func TestAnUpgradeBesideAMoveBacksUpToTheNewRepository(t *testing.T) {
 	w := newWorld(t)
 	w.createWorkspace(t, "alpha")
 	folder := filepath.Join(w.root, "alpha")
 	before := branchAt(t, w.remote, "alpha")
 	other := w.destination(t, "Other")
-
-	w.newVersion(t)
-	w.network.Lose(agentprotocol.Controller, `"method":"start-job"`)
-	upgrading := make(chan *controller.Job, 1)
-	go func() { upgrading <- w.startJob(t, "upgrade", "alpha", "") }()
-	for deadline := time.Now().Add(20 * time.Second); len(w.network.Sent(agentprotocol.Controller, `"operation":"upgrade"`)) == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the upgrade is not sent")
-		}
-	}
 	repository, _, err := w.data.WorkspaceBackupRepository(t.Context(), "alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -281,23 +275,57 @@ func TestACommandSentAgainAfterAMoveBacksUpToTheNewRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	w.newVersion(t)
+	w.network.Lose(agentprotocol.Controller, `"method":"start-job"`)
+	type answer struct {
+		status int
+		body   string
+	}
+	answered := make(chan answer, 1)
+	upgrade := func() {
+		status, body := w.do(t, http.MethodPost, "/api/jobs", `{"operation":"upgrade","workspace":"alpha"}`)
+		answered <- answer{status, body}
+	}
+	go upgrade()
+	awaits := func(what string, so func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !so(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("not so: %s", what)
+			}
+		}
+	}
+	awaits("the upgrade is sent", func() bool { return len(w.network.Sent(agentprotocol.Controller, `"operation":"upgrade"`)) > 0 })
 	moving, err := w.manager.Start("alpha", agentprotocol.OperationMoveBackup, move)
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-moving.Done()
-	if got := backsUpTo(t, w, "alpha"); got != other.ID {
-		t.Fatalf("backs up to %q", got)
-	}
+	awaits("the move waits for its record", func() bool {
+		_, err := w.own.BackedUp(t.Context(), "alpha")
+		return errors.Is(err, agentstore.ErrUndecided)
+	})
 	writeFile(t, folder, "local.txt", "first: operator\n")
+	if got := backsUpTo(t, w, "alpha"); got != "backups" || moving.Snapshot().State != jobs.Running {
+		t.Fatalf("while the connection is away the move is %+v, and the workspace backs up to %q", moving.Snapshot(), got)
+	}
 
 	w.network.Reconnect(t, w.hosts)
-	var job *controller.Job
-	select {
-	case job = <-upgrading:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the upgrade does not start with the repository that the workspace has now")
+	<-moving.Done()
+	if got := backsUpTo(t, w, "alpha"); got != other.ID || moving.Snapshot().State != jobs.Succeeded {
+		t.Fatalf("the move is %+v, and the workspace backs up to %q", moving.Snapshot(), got)
 	}
+	got := <-answered
+	if got.status == http.StatusConflict && strings.Contains(got.body, `"activeJobId":"`+moving.ID()+`"`) {
+		upgrade()
+		got = <-answered
+	}
+	if got.status != http.StatusAccepted {
+		t.Fatalf("the upgrade: %d %s", got.status, got.body)
+	}
+	var snap jobs.Snapshot
+	_ = json.Unmarshal([]byte(got.body), &snap)
+	job, _ := w.hosts.Get(snap.JobID)
 	waitWaiting(t, job, 0)
 	repo, _ := git.PlainOpen(folder)
 	head, _ := repo.Reference(plumbing.NewBranchReferenceName("alpha"), false)

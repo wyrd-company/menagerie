@@ -229,6 +229,91 @@
 // A job that restarts ends has failed as agent-restarted, unless its agent said
 // before that it had cancelled it: then it has ended, as it would have.
 //
+// # Whose a name is
+//
+// A workspace's data is under its name, so one workspace on one host has the name. It is
+// in one of these states:
+//
+//   - free: no host has it.
+//   - creating: a create has it, on its host and for the process of the agent there that
+//     its command is for.
+//   - held: a workspace on a host has it.
+//
+// What a host has of a name is what it last reported: nothing; something, which is a
+// folder, or a container name or a key that it still holds for one that has gone; or
+// unsaid, which is a folder of which Docker Engine does not say what container it has.
+// The table says what becomes of the name and of the workspace's data. Each row is
+// decided in settle, in the transaction that records what happened, but for the first
+// four, which Tx.BeginCreate decides.
+//
+//	What happens             In        Its host has  Then      The data
+//	a create is asked for    free      nothing       creating  begins
+//	a create is asked for    free      unsaid        creating  begins
+//	a create is asked for    creating  -             creating  stays
+//	a create is asked for    held      -             held      stays
+//	its create never began   creating  nothing       free      goes
+//	its create never began   creating  something     held      is found
+//	its create never began   creating  unsaid        free      goes
+//	its create ended         creating  nothing       free      goes
+//	its create ended         creating  something     held      stays
+//	its create ended         creating  unsaid        held      stays
+//	its host reports         creating  -             creating  stays
+//	its host reports         held      nothing       free      goes
+//	its host reports         held      something     held      stays
+//	its host reports         held      unsaid        held      stays
+//	a later process reports  creating  nothing       free      goes
+//	a later process reports  creating  something     held      stays
+//	a later process reports  creating  unsaid        held      stays
+//	a later process reports  held      nothing       free      goes
+//	a later process reports  held      something     held      stays
+//	a later process reports  held      unsaid        held      stays
+//	another host reports     creating  -             creating  stays
+//	another host reports     held      -             held      stays
+//	a host reports           free      nothing       free      -
+//	a host reports           free      something     held      is found
+//	a host reports           free      unsaid        free      -
+//
+// A workspace whose data is found is a discovery: the data has its host, what its
+// applied record says and what its agent named, and no backup repository. When a name
+// becomes free while a host has something of it, the workspace there is found, that of the first host
+// in name order when there are several. Until then it is a folder whose name another
+// host has. No assignment of its host names it, so that nothing there commits it,
+// backs it up or applies policies to it.
+//
+// A create never began when its agent refused the command, when the command was not sent,
+// or when it ended because someone else had made the folder. It also never began when an
+// earlier controller sent the command, and the process that it was for connects and does
+// not name its job. That process has nothing of an earlier session left to answer when
+// it says hello, so it refused the job or never got it.
+//
+// A create is not over because its own process reports no folder, which it says until
+// the create has made one. A later process never gets the command, so what it reports
+// is what the create left.
+//
+// # What a host reports
+//
+// Each host's reports are recorded one after another, in the order they came, and beside
+// the session. The end of a job waits for those that came before it, so whoever sees the
+// end sees what the job left. What the controller owns and a job changes is taken in the
+// same transaction: the template and version of the applied record, the key and the values
+// that the agent named, and, while the selection is not imported, what the binding holds.
+//
+// # The assignments of a host
+//
+// A session's agent is sent the assignments of its host before anything else, and again
+// after each change of the data that changes them. The number of a document is made in the
+// transaction that reads it, above every one before and above the one that the agent said
+// it has, so of two documents the one with the higher number is the newer. One document is
+// on its way at a time.
+//
+// A job that has moved a workspace's backups asks for that to be recorded. The controller
+// records it, with the job's ID, sends the assignments that say so, and answers when the
+// agent has stored them. The agent stores them while the job keeps the workspace's slot,
+// and the answer to the document does not wait for the controller's to the job, so
+// neither waits for the other. When the session ends at any point between, the agent asks
+// again in the next one: the record is there, so nothing is recorded twice, and the
+// document is sent again before the answer. A job whose record is there has succeeded, however it ends.
+//
 // # The database
 //
 // Nothing that happens to a job waits for the database, and a change or a look that
@@ -240,13 +325,15 @@
 //     sees the end can therefore use the name again.
 //   - A command waits until its assignment was read. Until then nothing was sent, so
 //     the job does not outlive the session.
+//   - A job that the controller does not know is taken once the data says that its
+//     workspace is not another host's. A session whose hello names one is open from
+//     then on.
 //
 // # Who owns what
 //
-//   - A create reserves its workspace's name for its job's ID. Only the end of that
-//     job releases it, and only while the job has not made the folder. A create whose
-//     agent restarted keeps it, because its folder may be there: the inventory
-//     settles that.
+//   - A create reserves its workspace's name for its job's ID, as the table of names
+//     says. A create whose agent restarted keeps it, because its folder may be there: the
+//     inventory settles that.
 //   - What a manager asked for belongs to the controller from the moment it was
 //     accepted: a command, an answer, a cancellation, the policies queued for a
 //     workspace. It goes on when the manager's request ends. A command that was not

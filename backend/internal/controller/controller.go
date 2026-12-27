@@ -17,7 +17,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // ErrOffline means that a host's agent is not connected, that its session ended
@@ -43,10 +42,8 @@ type Alerts interface {
 type Options struct {
 	// Version is Menagerie's version, which the agents are told.
 	Version string
-	// WorkspaceHost names the host a workspace is on, also of one that is to be
-	// created there. workspace.ErrNotFound is of one that no host has.
-	WorkspaceHost func(ctx context.Context, name string) (string, error)
-	// Data is what managers decided, which a command's assignment comes from.
+	// Data is what managers decided and what the hosts last reported. The controller
+	// watches it.
 	Data *store.Store
 	// Alerts, when not nil, hears of failed jobs, and of those whose running
 	// time passed LongRunning when that is positive. It outlives the Controller.
@@ -68,6 +65,10 @@ type Controller struct {
 	// requests has the function of each kind of request an agent makes.
 	requests agentsession.Requests
 	policies *policies
+	reports  *reports
+	// inherited are the creates that an earlier controller began and whose jobs had not
+	// ended when it stopped.
+	inherited []store.Create
 	// running are the goroutines that spawn began.
 	running sync.WaitGroup
 
@@ -84,7 +85,18 @@ type Controller struct {
 	// long after its agent forgot the job. What is added in one run does not matter:
 	// an alert is three short strings, and the ID of a job is never used again.
 	raised map[store.Alert]bool
+	// recorded are the jobs that this controller or an earlier one recorded another
+	// backup repository for. None is taken out while the controller runs, as of raised.
+	recorded map[jobOf]bool
+
+	// looking is called before the data is asked for the host of a workspace, which is not
+	// known for its error, and what it returns once it is known: a test's hook, nil
+	// otherwise.
+	looking func(workspace string) (found func(), err error)
 }
+
+// jobOf is a job of a host.
+type jobOf struct{ host, job string }
 
 // New returns a Controller no agent is connected to. When ctx ends, every
 // session does and no other starts. Its error is that the data cannot be read.
@@ -93,7 +105,7 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 		opts.Logf = func(string, ...any) {}
 	}
 	c := &Controller{ctx: ctx, opts: opts, requests: agentsession.Requests{}, lastCredentials: map[string]agentprotocol.CredentialsResult{},
-		arrived: make(chan struct{}), hosts: map[string]*presence{}, jobs: map[string]*Job{}, raised: map[store.Alert]bool{}}
+		arrived: make(chan struct{}), hosts: map[string]*presence{}, jobs: map[string]*Job{}, raised: map[store.Alert]bool{}, recorded: map[jobOf]bool{}}
 	sent, err := opts.Data.Alerts(ctx)
 	if err != nil {
 		return nil, err
@@ -101,8 +113,23 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 	for _, a := range sent {
 		c.raised[a] = true
 	}
+	records, err := opts.Data.JobRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range records {
+		if r.Refusal == "" {
+			c.recorded[jobOf{r.Host, r.Job}] = true
+		}
+	}
+	if c.inherited, err = opts.Data.Creates(ctx); err != nil {
+		return nil, err
+	}
 	c.policies = &policies{c: c, queued: map[string]*queued{}}
+	c.reports = newReports(c)
+	opts.Data.Watch(c.changed)
 	// Each kind of request gets its function here.
+	agentsession.Answers(c.requests, c.recordBackupRepository)
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
 		Version: opts.Version,
 		Handler: agentsession.Handler{
@@ -187,7 +214,7 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 // process of the agent are gone, and of the others it says how far they are.
 func (c *Controller) starting(s *agentsession.Session) {
 	host, hello := s.Host(), s.Hello()
-	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}}
+	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner()}
 	for _, job := range hello.Jobs {
 		p.named[job.JobID] = job.LastEventID
 	}
@@ -204,17 +231,22 @@ func (c *Controller) starting(s *agentsession.Session) {
 		if named.Ended {
 			h = isNamedEnded
 		}
-		c.tell(host, p.process, named.JobID, named.Workspace, happened{h: h, operation: named.Operation})
+		c.tell(c.ctx, host, p.process, named.JobID, named.Workspace, happened{h: h, operation: named.Operation})
 	}
+	c.strand(hello, host)
 }
 
-// started asks for the events the copies lack, and starts what waited for the
-// host.
+// started sends the host's assignments, asks for the events the copies lack, and starts
+// what waited for the host.
 func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	c.mu.Lock()
 	close(c.arrived)
 	c.arrived = make(chan struct{})
+	assigner := c.hosts[s.Host()].assigner
 	c.mu.Unlock()
+	// When this fails, keepAssigned tries it again, and says why.
+	_ = c.assign(ctx, s)
+	c.spawn(func() { c.keepAssigned(ctx, s, assigner) })
 	ids := make([]string, 0, len(s.Hello().Jobs))
 	for _, named := range s.Hello().Jobs {
 		ids = append(ids, named.JobID)
@@ -233,13 +265,13 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	// No later controller gets the events of a job that the agent does not know, so
 	// nobody misses the records of its alerts. This one remembers them. A record that
 	// comes after this goes with the hello of the agent's next process.
-	if err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
+	if err := c.opts.Data.KeepJobs(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
 		c.opts.Logf("menagerie: forgetting the records of the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
-	c.policies.tryOn(s.Host())
+	c.policies.tryOn(ctx, s.Host())
 }
 
-func (c *Controller) received(_ context.Context, s *agentsession.Session, report agentprotocol.Report) {
+func (c *Controller) received(ctx context.Context, s *agentsession.Session, report agentprotocol.Report) {
 	switch m := report.(type) {
 	case agentprotocol.JobEvent:
 		x := happened{h: getsEvent, event: jobs.Event(m.Event), operation: m.Operation}
@@ -250,7 +282,9 @@ func (c *Controller) received(_ context.Context, s *agentsession.Session, report
 				x.h = getsEnd
 			}
 		}
-		c.tell(s.Host(), s.Hello().ProcessID, m.JobID, m.Workspace, x)
+		c.tell(ctx, s.Host(), s.Hello().ProcessID, m.JobID, m.Workspace, x)
+	default:
+		c.reports.received(s.Host(), s.Hello().ProcessID, report)
 	}
 }
 
@@ -269,10 +303,12 @@ func (c *Controller) ended(s *agentsession.Session, _ error) {
 
 // tell has something happen to the job that an agent speaks of, and returns the
 // job. An agent speaks for its own host alone: not of a job of another or on
-// another's workspace, nor of one of an earlier process. The job is nil then.
-func (c *Controller) tell(host, process, id, workspace string, x happened) *Job {
+// another's workspace, nor of one of an earlier process. The job is nil then. A name
+// that no host has can be that of a workspace its job deleted. What an agent says in a
+// session that ends, which ctx is of, before the data was read comes again in the next.
+func (c *Controller) tell(ctx context.Context, host, process, id, workspace string, x happened) *Job {
 	for {
-		job := c.find(host, process, id, workspace)
+		job := c.find(ctx, host, process, id, workspace)
 		if job == nil || c.happen(job, x) {
 			return job
 		}
@@ -281,9 +317,9 @@ func (c *Controller) tell(host, process, id, workspace string, x happened) *Job 
 
 // find is the job of a process of host's agent with this ID, which is a new one
 // that nothing is known of when the controller has none.
-func (c *Controller) find(host, process, id, workspace string) *Job {
+func (c *Controller) find(ctx context.Context, host, process, id, workspace string) *Job {
 	job, listed := c.job(id)
-	if !listed && c.holds(host, workspace) {
+	if !listed && c.holds(ctx, host, workspace) {
 		job = c.enter(host, process, id, workspace)
 	}
 	if job == nil || job.host != host || job.process != process {
@@ -308,17 +344,28 @@ func (c *Controller) enter(host, process, id, workspace string) *Job {
 	return job
 }
 
-// holds says whether a workspace is on a host, which it asks until it is told. No
-// lock may be held, because the answer can take as long as the data is busy.
-func (c *Controller) holds(host, name string) bool {
+// holds says whether a name is not that of another host's workspace, which it asks until
+// it is told or ctx ends, which is no. No lock may be held, because the answer can take
+// as long as the data is busy.
+func (c *Controller) holds(ctx context.Context, host, name string) bool {
 	var on string
-	err := retry.Until(c.ctx, c.logged("finding the host of workspace "+name), func(ctx context.Context) (err error) {
-		if on, err = c.opts.WorkspaceHost(ctx, name); errors.Is(err, workspace.ErrNotFound) {
-			on, err = "", nil
+	err := retry.Until(ctx, c.logged("finding the host of workspace "+name), func(ctx context.Context) (err error) {
+		found, err := c.looks(name)
+		if err != nil {
+			return err
 		}
+		defer found()
+		on, err = c.opts.Data.Host(ctx, name)
 		return err
 	})
-	return err == nil && on == host
+	return err == nil && (on == host || on == "")
+}
+
+func (c *Controller) looks(workspace string) (found func(), err error) {
+	if c.looking == nil {
+		return func() {}, nil
+	}
+	return c.looking(workspace)
 }
 
 // list puts a job in the list. Its lock is held, so that whoever finds it there

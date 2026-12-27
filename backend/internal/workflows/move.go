@@ -15,7 +15,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // Job error kinds of the move-backup operation.
@@ -28,6 +27,10 @@ const (
 	// of the workspace's name holds history the workspace does not have.
 	KindBackupBranchConflict = "backup-branch-conflict"
 )
+
+// kindUnknownRepository is the controller's refusal of a repository that is no longer
+// registered.
+const kindUnknownRepository = "unknown-backup-repository"
 
 // moveBackup moves the backups of an existing workspace folder to the
 // repository the command names.
@@ -117,19 +120,21 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 	fmt.Fprintf(run.Log(""), "branch %s in %s is at %s\n", m.name, to.Name, landed)
 
 	run.Phase("switch")
-	// The switch is the job's final step: a time limit that passed before it
-	// times the job out and nothing is switched; when a limit's timer runs
-	// during the switch it cancels the job's context, so a switch still
-	// waiting is interrupted and records nothing; a switch that commits
-	// decides the outcome, even past a limit whose timer has not run.
-	err = run.Final(func() error { return m.w.opts.Data.SwitchWorkspaceBackupRepository(ctx, m.name, to.ID, to.URL) })
+	// The controller's record is the job's final step: a time limit that passed before
+	// it times the job out and nothing is switched. From then on the record decides the
+	// outcome, so no limit counts, however long the connection is away. The job keeps
+	// the workspace's slot until it knows the answer.
+	err = run.Final(func() error { return m.w.opts.Record(ctx, run.JobID(), m.name, to.URL) })
+	var refused *agentprotocol.Error
 	switch {
 	case errors.Is(err, jobs.ErrTimedOut):
 		return fail(KindBackupMoveFailed, "the backup landed in %s, but the job passed its time limit before it switched the workspace's repository; move again", to.Name)
-	case errors.Is(err, store.ErrBackupRepositoryChanged) || errors.Is(err, store.ErrNoBackupRepository):
+	case errors.As(err, &refused) && refused.Kind == kindUnknownRepository:
 		return fail(KindBackupMoveFailed, "backup repository %s was removed during the move; nothing was switched", to.ID)
-	case err != nil:
+	case errors.As(err, &refused):
 		return fail(KindBackupMoveFailed, "the backup landed in %s, but recording it as the workspace's repository failed: %v; move again", to.Name, err)
+	case err != nil:
+		return &jobs.Failure{Kind: KindBackupMoveFailed, Err: fmt.Errorf("the backup landed in %s, and the agent stopped before it knew whether that is the workspace's repository now; the workspace is not backed up until it does", to.Name)}
 	}
 	if had {
 		fmt.Fprintf(run.Log(""), "workspace %s now backs up to %s; its earlier backups stay on branch %s in %s\n", m.name, to.Name, m.name, from.Name)

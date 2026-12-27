@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/commits"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
@@ -85,10 +86,14 @@ func TestCommitsAndManagersShareAWorkspacesSlot(t *testing.T) {
 	building, pushing := make(gate), make(gate)
 	runtime := devcontainer.New(nil, devcontainer.Options{Containers: building, RunnerImage: func(context.Context) (string, error) { return "runner:sample", nil }})
 	cfg := &config.Config{WorkspaceRoot: dir, TemplateService: config.TemplateService{Socket: filepath.Join(dir, "absent.sock")}}
-	server := httptest.NewServer(composeServer(t, composition{cfg: cfg, root: root, data: testData(t), runtime: runtime, jobs: manager}))
+	server := httptest.NewServer(composeServer(t, composition{cfg: cfg, root: root, data: testData(t), runtime: runtime, ctx: ctx, jobs: manager}))
 	t.Cleanup(server.Close)
 
-	own := commits.New(commits.Options{Root: root, Remote: pushing, Jobs: manager})
+	own := commits.New(commits.Options{Root: root, Jobs: manager,
+		Assigned: func(_ context.Context, workspace string) (agentprotocol.Assignment, error) {
+			return agentprotocol.Assignment{Workspace: workspace}, nil
+		},
+		Remote: func(agentprotocol.Assignment) commits.Remote { return pushing }})
 	socketFolder, err := os.MkdirTemp("", "ws")
 	if err != nil {
 		t.Fatal(err)
