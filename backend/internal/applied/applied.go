@@ -31,10 +31,10 @@ const MaxRecord = 16 << 20
 // to the workspace's root: the source Toha names the template's repository
 // and folder by, the ref it was applied from, and the commit.
 type Record struct {
-	Source string
+	Source string `json:"source"`
 	// Ref is the ref of the template the record names, or "".
-	Ref    string
-	Commit string
+	Ref    string `json:"ref,omitempty"`
+	Commit string `json:"commit"`
 }
 
 // Read reads the application at the root of the workspace folder from
