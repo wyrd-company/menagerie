@@ -275,7 +275,7 @@ MUTANTS = [
      "\tif blob.Size > limit {\n", "\tif false {\n", ["apply-forward"]),
     ("apply-needs-a-template", "apply", APPLY,
      "\tif a.template == nil {\n\t\treturn nil, refuse(",
-     "\tif a.template == nil {\n\t\ta.template = &store.Template{}\n\t}\n\tif false {\n\t\treturn nil, refuse(", ["apply-forward"]),
+     "\tif a.template == nil {\n\t\ta.template = &template{}\n\t}\n\tif false {\n\t\treturn nil, refuse(", ["apply-forward"]),
     ("apply-refuses-a-removed-record", "apply", APPLY,
      "\tcase !change.After.Present:\n", "\tcase false && !change.After.Present:\n", ["apply-forward"]),
     ("apply-refuses-a-linked-record", "apply", APPLY,
@@ -356,7 +356,7 @@ MUTANTS = [
     # import
     ("import-keeps-a-known-version", "import", IMPORT,
      "\t\t\tif current != (store.AppliedVersion{}) || id == \"\" {\n",
-     "\t\t\tif id == \"\" {\n", ["import-applied"]),
+     "\t\t\tif _ = current; id == \"\" {\n", ["import-applied"]),
     ("import-takes-the-records-version", "import", IMPORT,
      "\tversion := applied.Reading(record, tpl.ForRecord())\n",
      "\tversion := store.AppliedVersion{}\n\t_, _ = record, tpl\n", ["import-applied"]),
