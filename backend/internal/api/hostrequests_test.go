@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -850,6 +851,106 @@ func TestAPolicySelectionIsRefusedBeforeAnyJob(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAJobAndAHostRequestShareASession has the agent answer a request that is no job
+// while its jobs run: a job that ran before goes on and another starts while the answer
+// is outstanding, and the answer comes while both run. All of it passes one connection.
+func TestAJobAndAHostRequestShareASession(t *testing.T) {
+	f := newFixture(t, nil)
+	f.stopLocal()
+	lines, ends := map[string]chan string{"alpha": make(chan string), "beta": make(chan string)}, make(chan struct{})
+	f.operations[agentprotocol.OperationRebuild] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+		return func(_ context.Context, run *jobs.Run) error {
+			for {
+				select {
+				case line := <-lines[command.Assignment.Workspace]:
+					fmt.Fprintln(run.Log(""), line)
+				case <-ends:
+					return nil
+				}
+			}
+		}, nil
+	}
+	asked, answer := make(chan struct{}), make(chan struct{})
+	f.hostOptions.Policies = policiesFunc(func(ctx context.Context) (operator.Grant, []operator.Policy, error) {
+		close(asked)
+		select {
+		case <-answer:
+		case <-ctx.Done():
+		}
+		return operator.Grant{}, []operator.Policy{{Name: "one"}}, nil
+	})
+	var connections atomic.Int32
+	f.connect(t, "local", func(ctx context.Context) (io.ReadWriteCloser, error) {
+		connections.Add(1)
+		return f.server.opts.Hosts.Pipe("local")(ctx)
+	}, nil)
+
+	rebuild := func(name string) string {
+		t.Helper()
+		resp, body := f.do(t, http.MethodPost, "/api/jobs", `{"operation":"rebuild","workspace":"`+name+`"}`)
+		if resp.StatusCode != 202 {
+			t.Fatalf("rebuild %s: %d %s", name, resp.StatusCode, body)
+		}
+		return decode[jobs.Snapshot](t, body).JobID
+	}
+	// says has the running job of a workspace write a line, and waits until the
+	// controller shows it.
+	says := func(name, id, line string) {
+		t.Helper()
+		job, ok := f.server.opts.Hosts.Get(id)
+		if !ok {
+			t.Fatalf("the job on %s is not shown", name)
+		}
+		before := job.Snapshot().LastEventID
+		lines[name] <- line
+		if !await(func() bool {
+			events, _, _ := job.EventsAfter(before)
+			return slices.ContainsFunc(events, func(e jobs.Event) bool { return strings.Contains(string(e.Data), line) })
+		}) {
+			t.Fatalf("the controller did not get %q of the job on %s", line, name)
+		}
+	}
+
+	first := rebuild("alpha")
+	says("alpha", first, "before the request")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- policyCall(f.server, http.MethodGet, "/api/policies", "") }()
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent was not asked while its job ran")
+	}
+	says("alpha", first, "during the request")
+	second := rebuild("beta")
+	says("beta", second, "started during the request")
+	select {
+	case r := <-answered:
+		t.Fatalf("answered before the agent did: %d %s", r.Code, r.Body.String())
+	default:
+	}
+	close(answer)
+	select {
+	case r := <-answered:
+		if r.Code != 200 || !strings.Contains(r.Body.String(), `"name":"one"`) {
+			t.Fatalf("the answer: %d %s", r.Code, r.Body.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no answer while the jobs run")
+	}
+	says("alpha", first, "after the request")
+	says("beta", second, "after the request")
+	close(ends)
+	f.settle(t)
+	for _, id := range []string{first, second} {
+		if job, _ := f.server.opts.Hosts.Get(id); job.Snapshot().State != jobs.Succeeded {
+			t.Errorf("a job ended %s", job.Snapshot().State)
+		}
+	}
+	if n := connections.Load(); n != 1 {
+		t.Errorf("%d connections", n)
 	}
 }
 
