@@ -195,9 +195,6 @@ func (c *Controller) starting(s *agentsession.Session) {
 			c.happen(job, h, jobs.Event{}, nil)
 		}
 	}
-	for _, job := range c.of(host) {
-		c.watch(job)
-	}
 }
 
 // started asks for the events the copies lack, and starts what waited for the
