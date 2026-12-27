@@ -56,6 +56,13 @@ func (f *fakeRuntime) Status(_ context.Context, folder string) (devcontainer.Sta
 	return devcontainer.Status{State: devcontainer.StateNoContainer}, nil
 }
 
+// fails has each question for a status fail from now on, which the agent asks too.
+func (f *fakeRuntime) fails(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusErr = err
+}
+
 func (f *fakeRuntime) op(name string) func(context.Context, string, devcontainer.Progress) error {
 	return func(ctx context.Context, folder string, p devcontainer.Progress) error {
 		p.Phase(name)
@@ -379,9 +386,7 @@ func TestListWorkspacesShowsAWorkspaceWithNoFolderThatHoldsSomething(t *testing.
 
 func TestListWorkspacesReportsDockerFailure(t *testing.T) {
 	f := newFixture(t, nil)
-	f.rt.mu.Lock()
-	f.rt.statusErr = errors.New("cannot connect")
-	f.rt.mu.Unlock()
+	f.rt.fails(errors.New("cannot connect"))
 	f.look(t)
 	resp, data := f.do(t, "GET", "/api/workspaces", "")
 	body := decode[errorBody](t, data)

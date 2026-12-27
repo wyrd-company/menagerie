@@ -257,9 +257,10 @@ func (r *rig) reports() []agentprotocol.Report {
 }
 
 // locked has another process hold the agent's data, so that every look at it fails, until
-// release is called.
+// release is called. It begins once nobody has them.
 func (r *rig) locked() (release func()) {
 	r.Helper()
+	synctest.Wait()
 	db, err := sql.Open("sqlite", "file:"+r.data.Path()+"?_txlock=immediate")
 	if err != nil {
 		r.Fatal(err)

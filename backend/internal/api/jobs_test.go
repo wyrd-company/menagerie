@@ -162,9 +162,7 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 		t.Errorf("a name a folder has: %d %s", resp.StatusCode, data)
 	}
 	// So has one that is not discovered yet, because Docker Engine is away.
-	f.rt.mu.Lock()
-	f.rt.statusErr = errors.New("no daemon")
-	f.rt.mu.Unlock()
+	f.rt.fails(errors.New("no daemon"))
 	if err := os.Mkdir(filepath.Join(f.root, "later"), 0o755); err != nil {
 		t.Fatal(err)
 	}
