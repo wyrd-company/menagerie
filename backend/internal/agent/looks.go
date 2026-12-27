@@ -78,6 +78,8 @@ type flight struct {
 	done chan struct{}
 	// next is the look that begins after it, nil when nobody asked for one.
 	next *flight
+	// answered says that what it found was taken.
+	answered bool
 }
 
 func newLooks(a *Agent) *looks {
@@ -87,7 +89,7 @@ func newLooks(a *Agent) *looks {
 
 // fly has look run for a key, after the one that runs, and returns the look that begins
 // after this call.
-func (l *looks) fly(key string, look func()) *flight {
+func (l *looks) fly(key string, look func(*flight)) *flight {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if running := l.flights[key]; running != nil {
@@ -100,7 +102,7 @@ func (l *looks) fly(key string, look func()) *flight {
 	l.flights[key] = f
 	go func() {
 		for f := f; f != nil; {
-			look()
+			look(f)
 			close(f.done)
 			l.mu.Lock()
 			f = f.next
@@ -117,26 +119,29 @@ func (l *looks) fly(key string, look func()) *flight {
 
 // at has a workspace looked at.
 func (l *looks) at(workspace string) *flight {
-	return l.fly(workspace, func() {
+	return l.fly(workspace, func(f *flight) {
 		if entry, ok := l.look(workspace); ok {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			f.answered = true
 			l.found(workspace, entry)
 		}
 	})
 }
 
-// await has a workspace looked at, and returns when what was found is sent, unless
-// nothing changed or no session has its inventory yet. After lookWait it reports what is
-// known without the look.
+// await has a workspace looked at, and returns when the session has been told what was found,
+// also one that has no inventory yet. After lookWait it tells what is known without the look.
+// It waits for no session.
 func (l *looks) await(workspace string) {
 	timer := time.NewTimer(lookWait)
 	defer timer.Stop()
+	f := l.at(workspace)
 	select {
-	case <-l.at(workspace).done:
+	case <-f.done:
 	case <-timer.C:
-		if entry, ok := l.unanswered(workspace); ok {
-			l.found(workspace, entry)
-		}
+		l.without(f, workspace)
 	}
+	l.settle(workspace)
 	l.mu.Lock()
 	told := l.told
 	l.told = nil
@@ -149,7 +154,7 @@ func (l *looks) await(workspace string) {
 // list has the workspace root listed, and each workspace looked at whose folder has
 // appeared or gone since.
 func (l *looks) list() *flight {
-	return l.fly("", func() {
+	return l.fly("", func(*flight) {
 		names, err := l.a.opts.HostRequests.Root.Names()
 		if err != nil {
 			l.mu.Lock()
@@ -306,13 +311,7 @@ func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
 				return
 			}
 		}
-		select {
-		case <-f.done:
-		default:
-			if entry, ok := l.unanswered(name); ok {
-				l.found(name, entry)
-			}
-		}
+		l.without(f, name)
 	}
 	host := l.a.describe()
 	l.mu.Lock()
@@ -331,10 +330,19 @@ func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
 	l.sent, l.whole = maps.Clone(l.latest), true
 }
 
-// found takes what a look found, and sends it when it says something new.
-func (l *looks) found(workspace string, entry agentprotocol.ReportedWorkspace) {
+// without takes what is known of a workspace without the look f, unless that has answered
+// by now.
+func (l *looks) without(f *flight, workspace string) {
+	entry, ok := l.unanswered(workspace)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if ok && !f.answered {
+		l.found(workspace, entry)
+	}
+}
+
+// found takes what a look found, and sends it when it says something new. l.mu is held.
+func (l *looks) found(workspace string, entry agentprotocol.ReportedWorkspace) {
 	if gone(entry) {
 		delete(l.latest, workspace)
 	} else {

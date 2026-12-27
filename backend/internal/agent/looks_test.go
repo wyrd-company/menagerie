@@ -345,6 +345,69 @@ func TestTheEndOfAJobComesAfterWhatItLeft(t *testing.T) {
 	}
 }
 
+// TestAJobIsReportedInItsSlotWhileTheInventoryWaits ends a job in a session whose inventory
+// waits for another workspace, with a look at its own that began before. What it left is
+// reported before it gives back the slot, and the inventory has it too.
+func TestAJobIsReportedInItsSlotWhileTheInventoryWaits(t *testing.T) {
+	inBubble(t, func(r *rig) agent.Operations {
+		return agent.Operations{"rebuild": func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+			return func(context.Context, *jobs.Run) error {
+				<-r.release
+				r.with(func() { r.states["alpha"] = "running" })
+				return nil
+			}, nil
+		}}
+	}, func(r *rig) {
+		s := r.session()
+		if _, err := ask(r, s, start(jobA, "rebuild", "alpha")); err != nil {
+			r.Fatal(err)
+		}
+		r.reports()
+		let, ending, end := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		agent.Hang(r.agent, func(name string) {
+			if name == "beta" {
+				<-let
+			}
+		})
+		r.makes("beta")
+		r.again()
+		r.wants("a session whose inventory waits", "")
+		agent.Reported(r.agent, func() { close(ending); <-end })
+		close(r.release)
+		<-ending
+		synctest.Wait()
+		if _, busy := r.jobs.Active("alpha"); !busy {
+			r.Fatal("the slot is free")
+		}
+		r.wants("in the slot", "alpha=running")
+		close(end)
+		r.wants("then", "alpha ended")
+		close(let)
+		r.wants("its inventory", "[alpha=running beta=no-container]")
+	}, func(r *rig) {
+		r.makes("alpha")
+		r.assigned(assignment("alpha"))
+	})
+}
+
+// TestALookThatAnswersAtTheLastMomentIsNotTakenBack has a look answer as the wait for it ends.
+// Whichever of the two comes first, what the look found is what stays.
+func TestALookThatAnswersAtTheLastMomentIsNotTakenBack(t *testing.T) {
+	inBubble(t, func(*rig) agent.Operations { return nil }, func(r *rig) {
+		agent.Hang(r.agent, func(string) { time.Sleep(10 * time.Second) })
+		for range 50 {
+			r.again()
+			time.Sleep(25 * time.Second) // One that began before can be under way.
+			if got := said(r.reports()); !strings.HasSuffix(strings.TrimSuffix(got, "]"), "alpha=no-container") {
+				r.Errorf("a session hears %q", got)
+				break
+			}
+		}
+		agent.Hang(r.agent, nil)
+		time.Sleep(25 * time.Second)
+	}, func(r *rig) { r.makes("alpha") })
+}
+
 // TestTheBindingIsReadForAControllerThatLacksTheSelection reports what a binding holds only
 // while the assignment has no selection, or there is no assignment, and asks Wyrwood
 // again after it did not answer.
