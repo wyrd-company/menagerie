@@ -72,6 +72,22 @@ func (t *Tx) HasFolder(name string) error {
 	return err
 }
 
+// HasFolders records the workspaces that a first start took over, and the workspace root in
+// which it found them, "" when it looked at none. Without it a later look has to know the root
+// by them.
+func (t *Tx) HasFolders(names []string, root string) error {
+	for _, name := range names {
+		if err := t.HasFolder(name); err != nil {
+			return err
+		}
+	}
+	if root == "" {
+		return nil
+	}
+	_, err := t.exec(`UPDATE host SET root_identity = ?`, root)
+	return err
+}
+
 // hosts says that a folder is the workspace root of this host, which it is while Open has
 // taken no other one since. What was found or made in another one says nothing.
 func (t *Tx) hosts(root string) (bool, error) {

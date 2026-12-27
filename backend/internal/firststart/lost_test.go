@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -248,6 +249,66 @@ func TestALostControllerDatabaseTakesTheConfiguredRepository(t *testing.T) {
 		}
 	}
 	h.logged("menagerie.db is missing")
+}
+
+// TestTheRootThatAStartReadsIsTheAgents has workspaces of which none has a repository. The start
+// that takes them from the workspace root hands on which folder that is, because the agent
+// could not know it by them. One that took nothing cannot, and an operator says it then.
+func TestTheRootThatAStartReadsIsTheAgents(t *testing.T) {
+	plain := func(h *host, names ...string) {
+		for _, name := range names {
+			if err := os.MkdirAll(h.folder(name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	taken := func(t *testing.T, h *host, is bool) {
+		t.Helper()
+		d := h.started(sampleAgent)
+		if _, err := d.held.See(t.Context(), h.root); errors.As(err, new(*workspace.Unusable)) == is || is && err != nil {
+			t.Errorf("the agent takes the root for its own: %v", err)
+		}
+		if err := d.close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept := func(h *host) {
+		if err := os.WriteFile(filepath.Join(h.root.Path(), workspace.AcceptName), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("a new install", func(t *testing.T) {
+		h := newHost(t)
+		plain(h, "alpha", "beta")
+		taken(t, h, true)
+		taken(t, h, true)
+		back := away(h)
+		taken(t, h, false)
+		back()
+		taken(t, h, true)
+	})
+	t.Run("the agent's database is lost", func(t *testing.T) {
+		h := newHost(t)
+		plain(h, "alpha")
+		taken(t, h, true)
+		h.removeAgent()
+		if _, err := h.start(sampleAgent); !errors.As(err, new(*workspace.Unusable)) || !strings.Contains(err.Error(), workspace.AcceptName) {
+			t.Errorf("the start came to %v", err)
+		}
+		accept(h)
+		taken(t, h, true)
+	})
+	t.Run("an upgrade with every import done", func(t *testing.T) {
+		h := released(t, "0.6.2-states")
+		for key := range before(t, h.controller()) {
+			if name, ok := strings.CutPrefix(key, "workspace "); ok {
+				plain(h, name)
+			}
+		}
+		taken(t, h, false)
+		accept(h)
+		taken(t, h, true)
+	})
 }
 
 // away puts an empty folder in the place of the workspace root, and returns what brings it back.

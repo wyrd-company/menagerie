@@ -74,8 +74,9 @@
 // them. So a start that has one to run first compares the workspace root with the folders
 // that the databases know, and stops, with nothing changed, when that has none of them with
 // its repository and no operator has accepted it. It compares the root again after each read
-// and before each import commits. A start with none to run goes on, and the agent concludes
-// nothing from such a root either.
+// and before each import commits. The agent then knows the root by its identity, because the
+// workspaces that were taken from it can be without repositories. A start with none to run goes
+// on, and the agent concludes nothing from such a root either.
 //
 // The copy is the way back to the release that wrote the database: stop Menagerie,
 // remove menagerie.db with its -wal and -shm files, give the copy its name, and start
@@ -205,27 +206,41 @@ func OpenAgent(ctx context.Context, o Options, known []string) (*agentstore.Stor
 	return held, nil
 }
 
-// folders are the workspaces that are there. It refuses a workspace root that is not the
-// known one, from which an import would take that what it had is gone, unless an operator has
-// said that it is from now on, which the agent takes in as it first looks at it.
-//
-// An import reads the folders by their paths, one after another, and a file that is not found
-// says something only in that root. So still, which it calls after each of them and before it
-// commits, fails when the path leads to another folder by then.
-func (o Options) folders(known workspace.Known) (names []string, still func() error, err error) {
+// sight is the workspace root from which a start imports.
+type sight struct {
+	// names are the workspaces that are there.
+	names []string
+	// host is which folder it is, for the agent to know it by: what the start took from it
+	// can be no proof later, as when no workspace has a repository. It is "" for one that is
+	// the host's only because an operator says so, which the agent takes in as it first looks
+	// at it.
+	host string
+	// still fails when the path leads to another folder by now. An import reads the folders
+	// by their paths, one after another, and a file that is not found says something only in
+	// that root. So it is called after each of them and before the import commits.
+	still func() error
+}
+
+// see looks at the workspace root. It refuses one that is not the known one, from which an
+// import would take that what it had is gone, unless an operator has said that it is from now
+// on.
+func (o Options) see(known workspace.Known) (seen sight, err error) {
 	opened, err := o.Workspaces.Open()
 	if err != nil {
-		return nil, nil, err
+		return seen, err
 	}
 	defer opened.Close()
-	if !known.Is(opened) && !opened.Accepted() {
-		return nil, nil, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(o.Workspaces.Path()))
-	}
-	if names, err = opened.Names(); err != nil {
-		return nil, nil, err
-	}
 	is := opened.Identity()
-	return names, func() error {
+	switch {
+	case known.Is(opened):
+		seen.host = is
+	case !opened.Accepted():
+		return seen, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(o.Workspaces.Path()))
+	}
+	if seen.names, err = opened.Names(); err != nil {
+		return seen, err
+	}
+	seen.still = func() error {
 		now, err := o.Workspaces.Open()
 		if err != nil {
 			return err
@@ -235,7 +250,8 @@ func (o Options) folders(known workspace.Known) (names []string, still func() er
 			return &workspace.Unusable{Message: fmt.Sprintf("the workspace root %s was replaced by another folder while this start read what the workspaces have", o.Workspaces.Path())}
 		}
 		return nil
-	}, nil
+	}
+	return seen, nil
 }
 
 // whole runs an import and then still, so that nothing is taken from a workspace root that has
@@ -262,16 +278,14 @@ func (o Options) ready(ctx context.Context, held *agentstore.Store, folders []st
 		if len(known.Folders) == 0 {
 			known.Folders = folders
 		}
-		there, still, err := o.folders(known)
+		seen, err := o.see(known)
 		if err != nil {
 			return err
 		}
-		if err := o.importProvisioned(ctx, there, still, func(run func(holder) error) (bool, error) {
-			return held.Import(ctx, markProvisioned, whole(still, func(tx *agentstore.Tx) error {
-				for _, name := range known.Folders {
-					if err := tx.HasFolder(name); err != nil {
-						return err
-					}
+		if err := o.importProvisioned(ctx, seen.names, seen.still, func(run func(holder) error) (bool, error) {
+			return held.Import(ctx, markProvisioned, whole(seen.still, func(tx *agentstore.Tx) error {
+				if err := tx.HasFolders(known.Folders, seen.host); err != nil {
+					return err
 				}
 				return run(tx)
 			}))
@@ -344,14 +358,15 @@ func (o Options) divide(ctx context.Context, unfinished string) error {
 	if err != nil {
 		return err
 	}
-	if err := o.imports(ctx, data); err != nil {
+	host, err := o.imports(ctx, data)
+	if err != nil {
 		return errors.Join(err, data.Close())
 	}
 	if err := o.reach(stepImported); err != nil {
 		return errors.Join(err, data.Close())
 	}
 	return data.Divide(ctx, func(part store.Divided) error {
-		if err := keep(ctx, part, unfinished); err != nil {
+		if err := keep(ctx, part, unfinished, host); err != nil {
 			return fmt.Errorf("divide Menagerie's data: %w", err)
 		}
 		return o.reach(stepWritten)
@@ -359,8 +374,9 @@ func (o Options) divide(ctx context.Context, unfinished string) error {
 }
 
 // keep writes the agent's part to a new database at path: what the host holds, and the
-// assignments of its workspaces, which the controller's part gives.
-func keep(ctx context.Context, part store.Divided, path string) error {
+// assignments of its workspaces, which the controller's part gives. host is the workspace root
+// from which this start took the workspaces, "" when it took none.
+func keep(ctx context.Context, part store.Divided, path, host string) error {
 	if err := remove(path); err != nil {
 		return err
 	}
@@ -369,11 +385,16 @@ func keep(ctx context.Context, part store.Divided, path string) error {
 		return err
 	}
 	err = held.Update(ctx, func(tx *agentstore.Tx) error {
+		var folders []string
 		for _, h := range part.Holdings {
-			// Whether its folder is there, the first look says.
-			if err := errors.Join(tx.HasFolder(h.Workspace), tx.Add(kept(h))); err != nil {
+			if err := tx.Add(kept(h)); err != nil {
 				return err
 			}
+			folders = append(folders, h.Workspace)
+		}
+		// Whether each is there, the first look says.
+		if err := tx.HasFolders(folders, host); err != nil {
+			return err
 		}
 		for _, id := range part.Imports {
 			if err := tx.Imported(id); err != nil {
@@ -448,22 +469,23 @@ func (o Options) setAside(there bool) error {
 	return nil
 }
 
-// imports takes over what earlier releases keep elsewhere on the host, in this order.
-func (o Options) imports(ctx context.Context, data *store.Undivided) error {
+// imports takes over what earlier releases keep elsewhere on the host, in this order. host is
+// the workspace root from which it did, "" when there was nothing left to take over.
+func (o Options) imports(ctx context.Context, data *store.Undivided) (host string, err error) {
 	lacks, err := data.Lacks(ctx, markWorkspaces, markProvisioned, markApplied, backuprepos.ImportID, markSelections)
 	if err != nil || !lacks {
-		return err
+		return "", err
 	}
 	var known workspace.Known
 	if err := data.Update(ctx, func(tx store.UndividedTx) (err error) { known.Folders, err = tx.Workspaces(); return err }); err != nil {
-		return err
+		return "", err
 	}
-	folders, still, err := o.folders(known)
+	seen, err := o.see(known)
 	if err != nil {
-		return err
+		return "", err
 	}
 	ran, err := data.Import(ctx, markWorkspaces, func(tx store.UndividedTx) error {
-		for _, name := range folders {
+		for _, name := range seen.names {
 			if err := tx.AddWorkspace(name); err != nil {
 				return err
 			}
@@ -471,26 +493,26 @@ func (o Options) imports(ctx context.Context, data *store.Undivided) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("import the workspaces: %w", err)
+		return "", fmt.Errorf("import the workspaces: %w", err)
 	}
 	if ran {
-		o.Logf("menagerie: imported %d workspaces into Menagerie's data", len(folders))
+		o.Logf("menagerie: imported %d workspaces into Menagerie's data", len(seen.names))
 	}
-	if err := o.importProvisioned(ctx, folders, still, func(run func(holder) error) (bool, error) {
-		return data.Import(ctx, markProvisioned, whole(still, func(tx store.UndividedTx) error { return run(undividedHolder{tx}) }))
+	if err := o.importProvisioned(ctx, seen.names, seen.still, func(run func(holder) error) (bool, error) {
+		return data.Import(ctx, markProvisioned, whole(seen.still, func(tx store.UndividedTx) error { return run(undividedHolder{tx}) }))
 	}); err != nil {
-		return err
+		return "", err
 	}
-	if err := o.importApplied(ctx, data, still); err != nil {
-		return fmt.Errorf("import the applied versions: %w", err)
+	if err := o.importApplied(ctx, data, seen.still); err != nil {
+		return "", fmt.Errorf("import the applied versions: %w", err)
 	}
-	if err := o.importBackups(ctx, data, folders, still); err != nil {
-		return fmt.Errorf("import the backup repository: %w", err)
+	if err := o.importBackups(ctx, data, seen.names, seen.still); err != nil {
+		return "", fmt.Errorf("import the backup repository: %w", err)
 	}
-	if err := o.importSelections(ctx, data, still); err != nil {
-		return fmt.Errorf("import the policy selections: %w", err)
+	if err := o.importSelections(ctx, data, seen.still); err != nil {
+		return "", fmt.Errorf("import the policy selections: %w", err)
 	}
-	return nil
+	return seen.host, nil
 }
 
 // markApplied takes over the version last applied to each workspace that has a
@@ -591,9 +613,11 @@ func (o Options) importAnew(ctx context.Context, decided *store.Store, held *age
 			if err != nil {
 				return false, err
 			}
-			if folders, _, err = o.folders(known); err != nil {
+			seen, err := o.see(known)
+			if err != nil {
 				return false, err
 			}
+			folders = seen.names
 			bound = map[string]bool{}
 			for _, name := range folders {
 				has, err := held.Held(ctx, name)
