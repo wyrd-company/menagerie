@@ -31,6 +31,8 @@ type startingEngine struct {
 	// is a refusal with that text, "" for none.
 	starting  func()
 	executing func() string
+	// asking is called as it is asked for its containers.
+	asking func()
 	// silent says that it lists no containers.
 	silent bool
 }
@@ -53,6 +55,9 @@ func (e *startingEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/containers/json" && e.silent:
 		reply(http.StatusInternalServerError, map[string]any{"message": "it does not answer"})
 	case r.Method == http.MethodGet && path == "/containers/json":
+		if e.asking != nil {
+			e.asking()
+		}
 		if strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.project=") {
 			reply(http.StatusOK, []any{})
 			return
@@ -96,6 +101,8 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		ran bool
+		// before is what happens as Docker is asked what runs, before anything is started.
+		before func(l *leavingRoot)
 		// during is what happens as the container is started, and in as something is to run in
 		// it. cancel ends the job.
 		during func(l *leavingRoot, cancel func())
@@ -106,6 +113,7 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 		says               string
 	}{
 		"a command fails, and the root is there": {runs: true, says: "a command failed"},
+		"the root goes before it is started":     {before: goes, gone: true, says: "was replaced by another folder meanwhile"},
 		"the root goes as it is started, and a command fails": {during: func(l *leavingRoot, _ func()) { goes(l) },
 			gone: true, says: "the container was stopped again, because it can have another folder mounted; before that, the start had failed: up: "},
 		"the root goes as a command runs": {in: func(l *leavingRoot, _ func()) { goes(l) },
@@ -148,14 +156,74 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 			if err := b.Build(ctx); err != nil {
 				t.Fatal(err)
 			}
+			if c.before != nil {
+				engine.asking = func() { c.before(l); engine.asking = nil }
+			}
 			err = b.Up(ctx)
 			if err == nil || errors.As(err, new(*workspace.Unusable)) != c.gone || !strings.Contains(err.Error(), c.says) || c.gone && !strings.HasPrefix(err.Error(), "the workspace root ") {
 				t.Errorf("the start came to %v", err)
 			}
-			if engine.running != c.runs || (engine.starts == 0) != c.ran {
+			if engine.running != c.runs || (engine.starts == 0) != (c.ran || c.before != nil) {
 				t.Errorf("the container runs: %t, started %d times, stopped %d times", engine.running, engine.starts, engine.stops)
 			}
 		})
+	}
+}
+
+// projectEngine is a Docker Engine with the containers of a Compose project, of which those run
+// that have a time.
+type projectEngine struct {
+	folder  string
+	running map[string]string
+}
+
+func (e *projectEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	labels := map[string]string{"com.docker.compose.project": "sample", "com.docker.compose.service": "one", "com.docker.compose.project.working_dir": e.folder, "devcontainer.local_folder": e.folder}
+	path := strings.Split(r.URL.Path, "/")
+	switch id := path[min(3, len(path)-1)]; {
+	case id == "json":
+		out := []any{}
+		for id := range e.running {
+			out = append(out, map[string]any{"Id": id, "Labels": labels, "State": "running"})
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	case r.Method == http.MethodPost && path[len(path)-1] == "stop":
+		e.running[id] = ""
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": id, "Config": map[string]any{"Labels": labels}, "State": map[string]any{"Running": e.running[id] != "", "StartedAt": e.running[id]}})
+	}
+}
+
+// A service of a Compose project that ran before a start has the folder that it was started
+// with. When the root goes, the start stops the one that it started, and not that one.
+func TestAStartWithoutItsRootStopsOnlyWhatItStarted(t *testing.T) {
+	folder, _ := definitionFixture(t, `{"image": "sample"}`)
+	l := newLeavingRoot(t, filepath.Dir(folder), 0)
+	before, started := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	engine := &projectEngine{folder: folder, running: map[string]string{before: "2026-01-01T00:00:01Z", started: ""}}
+	srv := httptest.NewServer(engine)
+	t.Cleanup(srv.Close)
+	client, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+srv.Listener.Addr().String()), dockerclient.WithVersion("1.45"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	b := &BringUp{r: New(client, Options{Environ: func() []string { return nil }}), folder: folder, p: l}
+	ran, err := b.r.running(t.Context(), folder, l)
+	if err != nil || len(ran) != 1 {
+		t.Fatalf("%v run, %v", ran, err)
+	}
+	engine.running[started] = "2026-01-01T00:00:02Z"
+	if err := errors.Join(os.Rename(l.path, l.away()), os.Mkdir(l.path, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.settled(t.Context(), ran, nil); !errors.As(err, new(*workspace.Unusable)) {
+		t.Errorf("the start comes to %v", err)
+	}
+	if engine.running[started] != "" || engine.running[before] == "" {
+		t.Errorf("these run: %v", engine.running)
 	}
 }
 

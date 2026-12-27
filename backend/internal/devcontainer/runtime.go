@@ -387,6 +387,9 @@ func (b *BringUp) Up(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("up: %w", err)
 	}
+	if err := b.p.Here(); err != nil {
+		return err
+	}
 	defer func() { err = b.settled(ctx, ran, err) }()
 	if _, err := b.host(ctx, false); err != nil {
 		return fmt.Errorf("up: %w", err)
@@ -422,7 +425,16 @@ func (b *BringUp) settled(ctx context.Context, ran map[string]string, err error)
 	runs, listed := b.r.running(stopping, b.folder, b.p)
 	maps.DeleteFunc(runs, func(id, since string) bool { return ran[id] == since })
 	if listed != nil || len(runs) > 0 {
-		if stopped := b.r.stop(stopping, b.folder, b.p); stopped != nil {
+		var stopped error
+		for _, id := range slices.Sorted(maps.Keys(runs)) {
+			fmt.Fprintf(b.p.Log(""), "stopping container %s\n", shortID(id))
+			stopped = errors.Join(stopped, b.r.dockerHost(b.p, anonymous).StopByID(stopping, id))
+		}
+		if listed != nil {
+			// Which of them this start has started cannot be told.
+			stopped = b.r.stop(stopping, b.folder, b.p)
+		}
+		if stopped != nil {
 			why = fmt.Errorf("%w; the container can run on another folder, and stopping it failed: %v; stop the workspace and start it again when the root is back", gone, stopped)
 		} else {
 			why = fmt.Errorf("%w; the container was stopped again, because it can have another folder mounted", gone)
