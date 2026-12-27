@@ -71,6 +71,8 @@ type rig struct {
 	// unrecorded keeps back that an alert was attempted, in attempts.
 	unrecorded bool
 	attempts   []func(context.Context)
+	// looks is called before the host of a workspace is told, nil for nothing.
+	looks func(workspace string)
 	// unlocated is why the host of a workspace cannot be told, nil when it can.
 	unlocated error
 	// stopPeers disconnect the peers of the test.
@@ -81,6 +83,12 @@ type rig struct {
 const otherHost = "host-b"
 
 func (r *rig) hostOf(_ context.Context, workspace string) (string, error) {
+	r.mu.Lock()
+	looks := r.looks
+	r.mu.Unlock()
+	if looks != nil {
+		looks(workspace)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.unlocated != nil {
@@ -97,6 +105,21 @@ func (r *rig) locate(unlocated error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.unlocated = unlocated
+}
+
+// lingers keeps back until over is called what host these workspaces are on. A session
+// in which someone waits for that is over with a cut, and its host is still told to be
+// there.
+func (r *rig) lingers(of func(workspace string) bool) (over func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held := make(chan struct{})
+	r.looks = func(workspace string) {
+		if of(workspace) {
+			<-held
+		}
+	}
+	return func() { close(held) }
 }
 
 // empty is a database with nothing in it. To make one takes longer than most tests.

@@ -44,6 +44,13 @@
 // the policies queued for the workspace are tried, and which alert is due. Each row
 // is decided in Controller.take, and nothing of it anywhere else.
 //
+// A try belongs to an open session. It waits until the database can be read, so that
+// the command can be sent at once, and then asks the agent whose session is open.
+// Without one the policies stay queued, and the next session tries them when it opens.
+// So a session that is over never takes them along, even while a call of it goes on.
+// An agent that was asked and restarts before it replied may have begun, and the job
+// has failed as the table says.
+//
 //	What happens                   In          Then        Who waits gets  The name  Its policies  The queue  Alert
 //	is asked for                   gone        asked       -               kept      -             -          -
 //	is asked for, host away        gone        gone        offline         kept      stay          -          -
@@ -211,7 +218,8 @@
 //   - A name is released before what releases it happens: until then the job is as it
 //     was, and what comes meanwhile happens to it afterwards, in its order. Whoever
 //     sees the end can therefore use the name again.
-//   - A command waits until its assignment was read.
+//   - A command waits until its assignment was read. Queued policies do so before an
+//     agent is asked to apply them.
 //
 // # Who owns what
 //

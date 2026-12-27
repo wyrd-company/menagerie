@@ -121,6 +121,19 @@ func (p *peer) restarts() {
 	p.returns()
 }
 
+// any is the request that waits.
+func (p *peer) any() (agentprotocol.Params, *asking) {
+	p.Helper()
+	synctest.Wait()
+	select {
+	case a := <-p.asked:
+		return a.params, a
+	default:
+		p.Fatal("asked for nothing")
+		return nil, nil
+	}
+}
+
 // next is the request that waits, of the type a test expects.
 func next[P agentprotocol.Params](p *peer) (P, *asking) {
 	p.Helper()

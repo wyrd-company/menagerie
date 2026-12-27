@@ -2,9 +2,12 @@ package controller_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -461,6 +464,240 @@ func TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext(t *testing.T)
 		p.restarts()
 		recorded(0)
 		r.hears(numbered(0, 1)...)
+	})
+}
+
+// TestQueuedPoliciesAreAppliedByTheLastOfThreeAgents replaces an agent twice while the
+// database is in use and the policies of two workspaces are queued. Nobody may be asked
+// to apply them who is gone before the command can be sent, or they are lost.
+func TestQueuedPoliciesAreAppliedByTheLastOfThreeAgents(t *testing.T) {
+	const second = "other-2"
+	// Whichever of the two is looked for first is tried, and the other keeps the
+	// session.
+	other := func() func(string) bool {
+		var first atomic.Pointer[string]
+		return func(workspace string) bool {
+			return !first.CompareAndSwap(nil, &workspace) && *first.Load() != workspace
+		}
+	}
+	cases := map[string]func(p *peer){
+		// The second agent goes as the host is still told to be there, because its
+		// session has not finished what it does first.
+		"while its session ends": func(p *peer) {
+			p.restarts()
+			over := p.lingers(other())
+			p.cut()
+			over()
+			p.restarts()
+		},
+		"while its session ends, and returns": func(p *peer) {
+			p.restarts()
+			over := p.lingers(other())
+			p.cut()
+			over()
+			p.returns()
+		},
+		"after a minute": func(p *peer) {
+			p.restarts()
+			time.Sleep(time.Minute)
+			p.restarts()
+		},
+	}
+	for name, replaced := range cases {
+		for database, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
+			t.Run(name+"/"+database, func(t *testing.T) {
+				inBubble(t, func(r *rig) {
+					p := r.peerOn(otherHost)
+					p.quiet = true
+					for _, workspace := range []string{mine, second} {
+						if job, err := r.hosts.ApplyPolicies(r.Context(), workspace); job != nil || err != nil {
+							r.Fatalf("the policies of %s are not queued: %v, %v", workspace, job, err)
+						}
+					}
+					over := busy(r)
+					replaced(p)
+					p.quiet = false
+					over()
+					applied := map[string]int{}
+					for range 2 {
+						start, a := next[agentprotocol.StartJob](p)
+						workspace := start.Assignment.Workspace
+						applied[start.Operation+" "+workspace]++
+						a.with(agentprotocol.StartJobResult{JobID: start.JobID}, nil)
+						p.tells(start.JobID, workspace, start.Operation, 1, "state", running)
+						p.tells(start.JobID, workspace, start.Operation, 2, "result", result("succeeded", ""))
+					}
+					p.idle()
+					if want := map[string]int{"apply-policies " + mine: 1, "apply-policies " + second: 1}; !maps.Equal(applied, want) {
+						r.Errorf("applied are %v, not %v", applied, want)
+					}
+					for _, job := range r.hosts.List() {
+						if job.State != jobs.Succeeded {
+							r.Errorf("a job of %s is %s", job.Workspace, job.State)
+						}
+					}
+					r.hears()
+					r.mu.Lock()
+					defer r.mu.Unlock()
+					for _, line := range r.logged {
+						if strings.Contains(line, "were not applied") {
+							r.Error(line)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestACommandOnASessionThatEndsIsNotLost has each command that an agent is sent made
+// while its session is over and its host still told to be there, and sent again on a
+// session that ends before the reply. The process then returns once more, or another
+// one does.
+func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
+	interview := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "create", LastEventID: 1}
+	said := func(job *controller.Job, err error) string {
+		switch {
+		case err != nil:
+			return err.Error()
+		case job == nil:
+			return "queued"
+		case job.Snapshot().Error != nil:
+			return job.Snapshot().Error.Kind
+		}
+		return string(job.Snapshot().State)
+	}
+	start := func(p *peer, params agentprotocol.Params, a *asking) {
+		s := params.(agentprotocol.StartJob)
+		a.with(agentprotocol.StartJobResult{JobID: s.JobID}, nil)
+		p.tells(s.JobID, mine, s.Operation, 1, "state", running)
+	}
+	for name, c := range map[string]struct {
+		knows []agentprotocol.Job
+		makes func(p *peer) string
+		// answers has the agent do it.
+		answers func(p *peer, params agentprotocol.Params, a *asking)
+		// ending is what who asks as the session ends gets at once, "" for
+		// nothing. returned and restarted come later.
+		ending, returned, restarted string
+	}{
+		"start-job": {nil, func(p *peer) string { return said(p.hosts.Start(p.Context(), p.command("rebuild", mine))) }, start,
+			controller.ErrOffline.Error(), "running", controller.KindAgentRestarted},
+		"answer-job": {[]agentprotocol.Job{interview}, func(p *peer) string {
+			_, err := p.hosts.Answer(p.Context(), interview.JobID, json.RawMessage(`{}`), json.RawMessage(`{}`))
+			return fmt.Sprint(err)
+		}, func(_ *peer, _ agentprotocol.Params, a *asking) {
+			a.with(agentprotocol.AnswerJobResult{Reply: json.RawMessage(`{}`)}, nil)
+		}, "", "<nil>", controller.ErrNotWaiting.Error()},
+		"cancel-job": {[]agentprotocol.Job{interview}, func(p *peer) string { return fmt.Sprint(p.hosts.Cancel(p.Context(), interview.JobID)) },
+			func(p *peer, _ agentprotocol.Params, a *asking) {
+				a.with(agentprotocol.CancelJobResult{}, nil)
+				p.tells(interview.JobID, mine, "create", 2, "result", result("ended", ""))
+			}, "", "<nil>", controller.ErrNotWaiting.Error()},
+		"apply-policies": {nil, func(p *peer) string { return said(p.hosts.ApplyPolicies(p.Context(), mine)) }, start,
+			"queued", "running", controller.KindAgentRestarted},
+	} {
+		for _, restarts := range []bool{false, true} {
+			last := func(p *peer) {
+				if restarts {
+					p.restarts()
+				} else {
+					p.returns(c.knows...)
+				}
+			}
+			run := func(when string, test func(r *rig, p *peer, begin func() (got func() string))) {
+				t.Run(fmt.Sprintf("%s/%s/restarts %v", name, when, restarts), func(t *testing.T) {
+					inBubble(t, func(r *rig) {
+						p := r.peerOn(otherHost)
+						for _, job := range c.knows {
+							p.tells(job.JobID, mine, job.Operation, 1, "state", waiting)
+						}
+						test(r, p, func() func() string {
+							out := make(chan string, 1)
+							go func() { out <- c.makes(p) }()
+							return func() string {
+								synctest.Wait()
+								select {
+								case got := <-out:
+									return got
+								default:
+									return ""
+								}
+							}
+						})
+					})
+				})
+			}
+			run("as its session ends", func(r *rig, p *peer, begin func() func() string) {
+				over := p.lingers(func(workspace string) bool { return workspace == "alpha" })
+				p.tells(agentprotocol.NewID(), "alpha", "commit", 1, "log", line)
+				p.cut()
+				got := begin()
+				if at := got(); at != c.ending {
+					r.Errorf("it gets %q, not %q", at, c.ending)
+				}
+				over()
+				last(p)
+				switch {
+				case name == "start-job":
+				case name == "apply-policies" || !restarts:
+					params, a := p.any()
+					c.answers(p, params, a)
+					if at := got(); c.ending == "" && at != c.returned {
+						r.Errorf("it gets %q, not %q", at, c.returned)
+					}
+				default:
+					if at := got(); at != c.restarted {
+						r.Errorf("it gets %q, not %q", at, c.restarted)
+					}
+				}
+				p.idle()
+			})
+			run("sent again on one that ends", func(r *rig, p *peer, begin func() func() string) {
+				got := begin()
+				first, _ := p.any()
+				p.returns(c.knows...)
+				again, _ := p.any()
+				last(p)
+				want := c.restarted
+				if !restarts {
+					third, a := p.any()
+					if text(first) != text(again) || text(first) != text(third) {
+						r.Errorf("sent are %s, %s and %s", text(first), text(again), text(third))
+					}
+					c.answers(p, third, a)
+					want = c.returned
+				}
+				if at := got(); at != want {
+					r.Errorf("it gets %q, not %q", at, want)
+				}
+				p.idle()
+			})
+		}
+	}
+}
+
+// TestACommandWaitsForItsAssignment has a command sent again while the database is busy
+// for longer than one look at it waits.
+func TestACommandWaitsForItsAssignment(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		asked := r.ask("rebuild", mine)
+		first, _ := p.any()
+		over := r.locked()
+		p.returns()
+		time.Sleep(time.Minute)
+		p.idle()
+		over()
+		again, a := next[agentprotocol.StartJob](p)
+		if text(first) != text(again) {
+			r.Errorf("sent are %s and %s", text(first), text(again))
+		}
+		a.with(agentprotocol.StartJobResult{JobID: again.JobID}, nil)
+		p.tells(again.JobID, mine, "rebuild", 1, "state", running)
+		if s := r.result(asked); s.err != nil || s.job.Snapshot().State != jobs.Running {
+			r.Errorf("it gets %+v", s)
+		}
 	})
 }
 

@@ -94,7 +94,12 @@ func TestTheActiveJobIsUnfinished(t *testing.T) {
 // while creates are asked for, as starting settles it. Each create comes to a job that
 // can be opened and has failed.
 func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
-	c := inside(t, "gone")
+	c := inside(t, "")
+	_, end := connect(c)
+	defer end()
+	if err := c.AwaitHost(t.Context(), "host-a"); err != nil {
+		t.Fatal(err)
+	}
 	stop := make(chan struct{})
 	var restarting sync.WaitGroup
 	for range 4 {
@@ -114,8 +119,11 @@ func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 		})
 	}
 	defer func() { close(stop); restarting.Wait() }()
+	parameters := func(*store.Tx, string) (agentprotocol.Parameters, error) {
+		return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, nil
+	}
 	for i := range 500 {
-		job, err := c.Start(t.Context(), Command{Workspace: "alpha", Operation: agentprotocol.OperationCreate})
+		job, err := c.Start(t.Context(), Command{Workspace: "alpha", Operation: agentprotocol.OperationCreate, Prepare: parameters})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,6 +185,9 @@ func TestAnAgentIsReplacedWhileACreateIsAdmitted(t *testing.T) {
 		name := fmt.Sprintf("workspace-%d", i)
 		first, endFirst := connect(c)
 		present(first)
+		if err := c.AwaitHost(limit, "host-a"); err != nil {
+			t.Fatal(err)
+		}
 		prepared := make(chan struct{})
 		type started struct {
 			job *Job

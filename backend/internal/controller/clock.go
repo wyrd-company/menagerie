@@ -23,7 +23,8 @@ type presence struct {
 	named map[string]int64
 }
 
-// on returns the session of a host, nil while there is none.
+// on returns what a host is known to be from its session, nil while there is none. That
+// lasts until each call of the session has returned, which is after its end.
 func (c *Controller) on(host string) *presence {
 	c.mu.Lock()
 	defer c.mu.Unlock()

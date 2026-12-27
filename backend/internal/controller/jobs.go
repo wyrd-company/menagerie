@@ -92,12 +92,14 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 		c.happen(job, happened{h: cannotBeSent, refusal: err})
 		return job
 	}
-	p := c.on(host)
-	if p == nil {
+	// What on returns outlives the session, and a command that is asked of a process
+	// whose session is over can be lost with it.
+	s, open := c.sessions.Session(host)
+	if !open {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
 		return job
 	}
-	job.process, job.parameters = p.process, agentprotocol.NoParameters{}
+	job.process, job.parameters = s.Hello().ProcessID, agentprotocol.NoParameters{}
 	if command.Prepare != nil {
 		if err := c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
 			job.parameters, err = command.Prepare(tx, job.id)
