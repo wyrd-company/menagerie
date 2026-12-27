@@ -95,7 +95,7 @@ func TestMintRefusals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, nil)
-			f.rt.statusErr = tc.statusErr
+			f.rt.fails(tc.statusErr)
 			f.tokens.err = tc.mintErr
 			resp, body := f.do(t, http.MethodPost, pairingURL(tc.workspace), "")
 			assertRefusal(t, resp.StatusCode, body, tc.status, tc.kind, "", tc.message)

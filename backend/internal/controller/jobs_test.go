@@ -14,6 +14,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
@@ -204,6 +205,7 @@ func TestARestartedControllerGetsTheJobsBack(t *testing.T) {
 
 func TestAJobTheAgentStartedIsShownLikeAnyOther(t *testing.T) {
 	inBubble(t, func(r *rig) {
+		r.has("alpha")
 		runner, _ := r.operation(r.Context(), agentprotocol.StartJob{Assignment: agentprotocol.Assignment{Workspace: "alpha"}})
 		own, err := r.jobs.Start("alpha", "commit", runner)
 		if err != nil {
@@ -626,6 +628,7 @@ func TestAStoppedControllerAnswersWhoWaits(t *testing.T) {
 	} {
 		t.Run(method, func(t *testing.T) {
 			inBubble(t, func(r *rig) {
+				r.has("beta")
 				job := r.start("create", "alpha")
 				r.question("alpha")
 				r.lose(agentprotocol.Controller, method)
@@ -699,29 +702,31 @@ func TestTheNameOfACreateIsReleased(t *testing.T) {
 	})
 	t.Run("with its folder", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
-			job := r.start("create", "alpha")
-			r.do("alpha", func(*jobs.Run) {
-				if err := r.data.Created(context.Background(), "alpha", job.ID()); err != nil {
-					r.Error(err)
-				}
-			})
+			r.start("create", "alpha")
+			r.do("alpha", func(*jobs.Run) { r.makes("alpha") })
 			r.end("alpha", errors.New("no space"))
 			has(r, true)
 		})
 	})
 	t.Run("another operation", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
-			if err := r.data.BeginCreate(r.Context(), "alpha"); err != nil {
-				r.Fatal(err)
-			}
+			r.has("alpha")
 			r.start("start", "alpha")
 			r.end("alpha", nil)
 			has(r, true)
 		})
 	})
-	t.Run("its agent restarted", func(t *testing.T) {
+	t.Run("its agent restarted, without a folder", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
 			r.start("create", "alpha")
+			r.restartAgent()
+			has(r, false)
+		})
+	})
+	t.Run("its agent restarted, with its folder", func(t *testing.T) {
+		inBubble(t, func(r *rig) {
+			r.start("create", "alpha")
+			r.makes("alpha")
 			r.restartAgent()
 			has(r, true)
 		})
@@ -732,6 +737,7 @@ func TestTheNameOfACreateIsReleased(t *testing.T) {
 // waits for the connection.
 func TestARequestThatEndsLeavesItsCommand(t *testing.T) {
 	inBubble(t, func(r *rig) {
+		r.has("alpha")
 		r.lose(agentprotocol.Controller, "start-job")
 		ctx, leave := context.WithCancel(r.Context())
 		gone := make(chan error, 1)
@@ -805,12 +811,16 @@ func TestAQueuedSelectionIsAppliedOnce(t *testing.T) {
 	}
 	queue := func(r *rig) {
 		r.Helper()
+		if !r.exists("alpha") {
+			r.has("alpha")
+		}
 		if job, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); err != nil || job != nil {
 			r.Errorf("applied %v, %v", job, err)
 		}
 	}
 	t.Run("at once", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
+			r.has("alpha")
 			job, err := r.hosts.ApplyPolicies(r.Context(), "alpha")
 			if err != nil || job == nil || job.Operation() != "apply-policies" {
 				r.Fatalf("applied %v, %v", job, err)
@@ -882,8 +892,30 @@ func TestAQueuedSelectionIsAppliedOnce(t *testing.T) {
 			}
 		})
 	})
+	t.Run("for a workspace that has gone meanwhile", func(t *testing.T) {
+		amongPeers(t, func(r *rig) {
+			r.has("alpha", "other")
+			p := r.peerOn(otherHost)
+			p.cut()
+			if job, err := r.hosts.ApplyPolicies(r.Context(), "other"); err != nil || job != nil {
+				r.Errorf("applied %v, %v", job, err)
+			}
+			if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace("other") }); err != nil {
+				r.Fatal(err)
+			}
+			p.returns()
+			if _, err := r.hosts.ApplyPolicies(r.Context(), "other"); !errors.Is(err, workspace.ErrNotFound) {
+				r.Errorf("answered %v", err)
+			}
+			// Another workspace gets the name, and nothing is queued for it.
+			r.has("other")
+			p.returns()
+			p.idle()
+		})
+	})
 	t.Run("refused", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
+			r.has("alpha")
 			r.refuse(&agentprotocol.Error{Kind: "workspace-not-found", Message: "workspace not found: alpha"})
 			var refused *agentprotocol.Error
 			if _, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); !errors.As(err, &refused) || refused.Kind != "workspace-not-found" {
@@ -1048,6 +1080,7 @@ func TestAJobThatRunsForLongIsAlertedOnce(t *testing.T) {
 // host's job, and of a job of its own on another host's workspace.
 func TestTheEventsOfAnotherHostsJobAreLeftOut(t *testing.T) {
 	inBubble(t, func(r *rig) {
+		r.has("alpha", "other")
 		job := r.start("rebuild", "alpha")
 		other := r.speak(otherHost, agentprotocol.Hello{Jobs: []agentprotocol.Job{{JobID: job.ID(), Workspace: "alpha", Operation: "rebuild", LastEventID: 9, Ended: true}}})
 		result, _ := json.Marshal(jobs.ResultData{State: jobs.Failed, Error: &jobs.Error{Kind: "k", Message: "m"}})
@@ -1099,12 +1132,10 @@ func TestAWorkspacesHostIsLookedUpUntilItIsFound(t *testing.T) {
 	t.Run("of a workspace that no host has", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
 			send := r.speak(otherHost, agentprotocol.Hello{})
-			r.locate(fmt.Errorf("%w: other", workspace.ErrNotFound))
+			// A job can have deleted it.
 			send(event("0", "other", 1))
-			r.locate(nil)
-			send(event("1", "other", 1))
-			if list := r.hosts.List(); len(list) != 1 || list[0].JobID != strings.Repeat("1", 32) {
-				r.Errorf("only the job on a workspace of the host: %s", text(list))
+			if list := r.hosts.List(); len(list) != 1 || list[0].JobID != strings.Repeat("0", 32) {
+				r.Errorf("the job is not shown: %s", text(list))
 			}
 		})
 	})
@@ -1121,6 +1152,7 @@ func TestAWorkspacesHostIsLookedUpUntilItIsFound(t *testing.T) {
 	})
 	t.Run("of queued policies", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
+			r.has("alpha")
 			r.network.Cut()
 			synctest.Wait()
 			if job, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); job != nil || err != nil {

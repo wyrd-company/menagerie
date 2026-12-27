@@ -63,6 +63,7 @@ func TestDeleteOfAFolderWithNoAppliedRecordHasNoBackup(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(w.root, "alpha", "partial"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	w.look(t)
 	job, snap := w.deleteWorkspace(t, "alpha")
 	if snap.State != jobs.Succeeded {
 		t.Fatalf("%+v %+v", snap, snap.Error)

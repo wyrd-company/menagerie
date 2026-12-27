@@ -55,7 +55,10 @@
 // free, and policies that it was to apply stay queued. An agent that was sent the
 // command may have begun, so only that job has failed as agent-restarted. An agent that
 // says that the assignment was out of date has not begun, now or when the command was
-// sent before: it would have answered as it did then. So the job is chosen again.
+// sent before: it would have answered as it did then. So the job is chosen again. Its
+// command is made anew once what the agent has reported is in the data. One that is out of
+// date still is sent once more, because another job can have ended meanwhile. The third
+// refusal is one that is shown, as any other: the two databases do not agree then.
 //
 // A try belongs to an open session, as each command does. Without one the policies stay
 // queued, and the next session tries them when it opens.
@@ -67,7 +70,7 @@
 //	cannot be carried              chosen      gone        the refusal     released  done          -          -
 //	is sent                        chosen      sent        -               kept      -             -          -
 //	refused                        sent        gone        the refusal     released  done          -          -
-//	refused as busy                sent        gone        -               released  stay          -          -
+//	refused for now                sent        gone        -               released  stay          -          -
 //	outdated                       sent        chosen      -               kept      -             -          -
 //	started                        sent        sent        -               kept      -             -          -
 //	started                        shown       shown       -               kept      -             -          -
@@ -229,6 +232,131 @@
 // A job that restarts ends has failed as agent-restarted, unless its agent said
 // before that it had cancelled it: then it has ended, as it would have.
 //
+// # Whose a name is
+//
+// A workspace's data is under its name, so one workspace on one host has the name. The
+// workspace itself has an ID, which it gets with its data and which no later workspace of
+// the name has. The name is in one of these states:
+//
+//   - free: no host has it.
+//   - creating: a create has it, on its host and for the process of the agent there that
+//     its command is for.
+//   - held: a workspace on a host has it.
+//
+// What a host has of a name is what it last reported: nothing; itself, which is the folder
+// that the host says is this very workspace, by its ID; something, which is another folder,
+// or a container name or a key that it still holds for one that has gone; another, which is
+// a folder that came there after the host had found the one of this workspace gone, and says
+// so by its ID; or unsaid, which is another folder of which the host cannot say more, because
+// Docker Engine, the folder or the workspace root does not answer.
+// The table says what becomes of the name and of the workspace's data. Each row is
+// decided in settle, in the transaction that records what happened, but for the first
+// four, which Tx.BeginCreate decides.
+//
+//	What happens             In        Its host has  Then      The data
+//	a create is asked for    free      nothing       creating  begins
+//	a create is asked for    free      unsaid        creating  begins
+//	a create is asked for    creating  -             creating  stays
+//	a create is asked for    held      -             held      stays
+//	its create is over       creating  nothing       free      goes
+//	its create is over       creating  itself        held      stays
+//	its create is over       creating  something     held      is found
+//	its create is over       creating  another       held      is found
+//	its create is over       creating  unsaid        free      goes
+//	its host reports         creating  -             creating  stays
+//	its host reports         held      nothing       free      goes
+//	its host reports         held      itself        held      stays
+//	its host reports         held      something     held      stays
+//	its host reports         held      another       held      is found
+//	its host reports         held      unsaid        held      stays
+//	a later process reports  creating  nothing       free      goes
+//	a later process reports  creating  itself        held      stays
+//	a later process reports  creating  something     held      is found
+//	a later process reports  creating  another       held      is found
+//	a later process reports  creating  unsaid        free      goes
+//	a later process reports  held      nothing       free      goes
+//	a later process reports  held      itself        held      stays
+//	a later process reports  held      something     held      stays
+//	a later process reports  held      another       held      is found
+//	a later process reports  held      unsaid        held      stays
+//	another host reports     creating  -             creating  stays
+//	another host reports     held      -             held      stays
+//	a host reports           free      nothing       free      -
+//	a host reports           free      something     held      is found
+//	a host reports           free      unsaid        free      -
+//
+// A workspace whose data is found is a discovery: the data has its host, what its
+// applied record says and what its agent named, and no backup repository. When a name
+// becomes free while a host has something of it, the workspace there is found, that of
+// the first host in name order when there are several. Until then it is a folder whose
+// name another host has. No assignment of its host names it, so that nothing there
+// commits it, backs it up or applies policies to it.
+//
+// A folder that is reported with no ID is not another: its host has not heard which
+// workspace it is, as of one that was just discovered. Only the ID that has ended says that
+// the data are of a workspace that is no longer there.
+//
+// That holds for a name that is held. A workspace that is being created has no folder but the
+// one that its create makes, and the agent stores the workspace's ID with that folder as it
+// makes it. While the create is not over, its assignment has the role creating, and neither
+// it, nor a look, nor another command makes a folder be the workspace. So whatever way a
+// create comes to its end, the name stays with it only when its host has it itself. Any other
+// folder of the name was made by someone else, and is found: it gets neither the create's
+// backup repository, nor its template, policies or values.
+//
+// A create that made the folder and could not store that removes it again, and it is empty
+// then. An agent that stops between the two leaves an empty folder, which cannot be told from
+// one that somebody made, and is found as such. Nothing is in it. To go on, one removes it
+// and creates the workspace again. So is a folder with the name of a create that an earlier
+// release did not finish: that release ended the create's mark as soon as it had made the
+// folder.
+//
+// A create is over when it ended, when its agent refused the command, and when the command
+// was not sent. It is also over when an earlier controller sent the command, and the process
+// that it was for connects and does not name its job. That process has nothing of an earlier
+// session left to answer when it says hello, so it refused the job or never got it.
+//
+// A create is not over because its own process reports no folder, which it says until
+// the create has made one. A later process never gets the command, so what it reports
+// is what the create left.
+//
+// # What a host reports
+//
+// Each host's reports are recorded one after another, in the order they came, and beside
+// the session. The end of a job waits for those that came before it, so whoever sees the
+// end sees what the job left. What the controller owns and a job changes is taken in the
+// same transaction: the template and version of the applied record, the key and the values
+// that the agent named, and, while the selection is not imported, what the binding holds.
+//
+// Of two that a host sends, the later says what the host found later, an inventory too. So the
+// inventory of a session never takes back what the report of a job in it said, and what a
+// host leaves out of it is gone. A host whose workspace root cannot be used says so in its
+// inventory. What it leaves out then is not gone, and the state of each workspace is as it
+// last was.
+//
+// # The assignments of a host
+//
+// A session's agent is sent the assignments of its host before anything else, and again
+// after each change of the data that changes them. The number of a document is made in the
+// transaction that reads it, above every one before and above the one that the agent said
+// it has, so of two documents the one with the higher number is the newer. One document is
+// on its way at a time.
+//
+// A job that has moved a workspace's backups asks for that to be recorded. The controller
+// records it, with the job's ID, sends the assignments that say so, and answers when the
+// agent has stored them. The agent stores them while the job keeps the workspace's slot,
+// and the answer to the document does not wait for the controller's to the job, so
+// neither waits for the other. When the session ends at any point between, the agent asks
+// again in the next one: the record is there, so nothing is recorded twice, and the
+// document is sent again before the answer. A job whose record is there has succeeded,
+// however it ends. What is recorded is the registration that the job verified: when that was
+// removed, or its URL is another's by now, the record is refused, and so is each
+// repetition.
+//
+// An assignment names its workspace by the ID that its data have. A command is of the
+// workspace that it was asked for: when another has the name by the time that it is sent, it
+// is refused as one for a workspace that is not there.
+//
 // # The database
 //
 // Nothing that happens to a job waits for the database, and a change or a look that
@@ -240,21 +368,27 @@
 //     sees the end can therefore use the name again.
 //   - A command waits until its assignment was read. Until then nothing was sent, so
 //     the job does not outlive the session.
+//   - A job that the controller does not know is taken once the data says that its
+//     workspace is not another host's. A session whose hello names one is open from
+//     then on.
 //
 // # Who owns what
 //
-//   - A create reserves its workspace's name for its job's ID. Only the end of that
-//     job releases it, and only while the job has not made the folder. A create whose
-//     agent restarted keeps it, because its folder may be there: the inventory
-//     settles that.
+//   - A create reserves its workspace's name for its job's ID, as the table of names
+//     says. A create whose agent restarted keeps it, because its folder may be there: the
+//     inventory settles that.
 //   - What a manager asked for belongs to the controller from the moment it was
 //     accepted: a command, an answer, a cancellation, the policies queued for a
 //     workspace. It goes on when the manager's request ends. A command that was not
 //     sent by the end of the session is not accepted.
 //   - The policies of a workspace are queued until its agent has started the job
-//     that applies them, or has refused it for another reason than a busy
-//     workspace. They are tried when they are queued, when a job of the workspace
-//     has ended or gone, and when its host connects.
+//     that applies them, or has refused it for good. It refuses one for now while another
+//     job has the workspace, and while the host's workspace root is away. A job that
+//     started and failed because the root went has them queued again. They are tried when
+//     they are queued, when a job of the workspace has ended or gone, and when its host
+//     connects. Those that were refused because the root was away are tried too when an
+//     inventory says that the host has it, as its agent sends one after such a refusal.
+//     What is tried waits until the first assignments of the host's session are over.
 //   - A refusal names the job that keeps a workspace busy only when the controller
 //     shows that job. It waits for the job's first event.
 //   - What the API says of a job is of one moment: its state, whether it is the

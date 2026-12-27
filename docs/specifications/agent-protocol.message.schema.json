@@ -216,6 +216,26 @@
           "minimum": 0,
           "description": "Free space of the workspace root's filesystem."
         },
+        "workspaceRootProblem": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the host's workspace root cannot be used now, null while it can: it cannot be listed, or it is another folder than before in which none of the host's workspaces has its repository. The state of every workspace is `unknown` then."
+        },
         "xolotlKeyPolicy": {
           "anyOf": [
             {
@@ -240,6 +260,7 @@
         "freeBytes",
         "menagerieVersion",
         "workspaceRoot",
+        "workspaceRootProblem",
         "xolotlKeyPolicy"
       ]
     },
@@ -279,11 +300,16 @@
         "workspace": {
           "$ref": "#/$defs/workspaceName"
         },
+        "workspaceId": {
+          "$ref": "#/$defs/id",
+          "description": "The workspace itself, where `workspace` is a name that another can have later. The controller makes it with the workspace's data. What the assignment gives is for the folder of this workspace and for no other of its name."
+        },
         "role": {
           "type": "string",
-          "description": "`held` is the source of a move that has switched, until `release` ends; `old-copy` is what stays there.",
+          "description": "`creating` is a workspace whose create has not ended: no folder is it but the one that the create makes. `held` is the source of a move that has switched, until `release` ends; `old-copy` is what stays there.",
           "enum": [
             "active",
+            "creating",
             "held",
             "old-copy"
           ]
@@ -382,6 +408,10 @@
             "type": "string"
           }
         },
+        "selectionImported": {
+          "type": "boolean",
+          "description": "Whether the controller has the workspace's selection. While it is false, `policies` is empty and says nothing: the agent changes no binding, and reports what the workspace's binding holds as `binding`."
+        },
         "selectionRevision": {
           "type": "integer",
           "minimum": 0
@@ -447,10 +477,12 @@
         "backupRepository",
         "policies",
         "role",
+        "selectionImported",
         "selectionRevision",
         "template",
         "values",
         "workspace",
+        "workspaceId",
         "xolotlKey"
       ]
     },
@@ -461,14 +493,38 @@
         "workspace": {
           "$ref": "#/$defs/workspaceName"
         },
+        "workspaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace that the folder is, null for a folder of which the host does not know it, as one that is discovered, and when there is no folder."
+        },
+        "endedWorkspaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace that the host's assignments give this name, when the host has found the folder of that one gone. A folder that is there then is of another workspace."
+        },
         "state": {
           "type": "string",
           "enum": [
             "running",
             "stopped",
             "no-container",
-            "no-folder"
-          ]
+            "no-folder",
+            "unknown"
+          ],
+          "description": "`no-folder` is a workspace whose folder is gone. It is no longer on the host when the report names nothing it holds. `unknown` is one of which the host cannot say more: Docker Engine or the folder does not answer, or the workspace root cannot be used. Nothing is concluded from it."
         },
         "containerId": {
           "anyOf": [
@@ -528,7 +584,15 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "The name of the workspace's Xolotl key, or, of a `no-folder`, that of a key it still holds."
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The per-binding values the workspace has, imported or named by the agent."
         },
         "appliedRevision": {
           "anyOf": [
@@ -551,6 +615,48 @@
             }
           ]
         },
+        "failedRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The selection revision that `applyFailure` is of."
+        },
+        "binding": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "policies": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "values": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "policies",
+                "values"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the binding of the workspace's current name holds, or, when Wyrwood shows none, what the workspace's definition declared to an earlier release. Only while the assignment's `selectionImported` is false or the workspace has no assignment, and null while Wyrwood does not answer. The controller takes it once."
+        },
         "removing": {
           "type": "boolean",
           "description": "A delete began to remove the folder."
@@ -570,12 +676,17 @@
         "appliedRecord",
         "appliedRevision",
         "applyFailure",
+        "binding",
         "boundNames",
         "containerId",
+        "endedWorkspaceId",
+        "failedRevision",
         "heldFor",
         "removing",
         "state",
+        "values",
         "workspace",
+        "workspaceId",
         "xolotlKey"
       ]
     },
@@ -1677,14 +1788,24 @@
             "workspace": {
               "$ref": "#/$defs/workspaceName"
             },
+            "workspaceId": {
+              "$ref": "#/$defs/id",
+              "description": "The workspace whose backups the job moved. It is refused when another has the name by now."
+            },
+            "repositoryId": {
+              "type": "string",
+              "description": "The registration that the job verified. It is recorded only while it is registered at `url`."
+            },
             "url": {
               "type": "string"
             }
           },
           "required": [
             "jobId",
+            "repositoryId",
             "url",
-            "workspace"
+            "workspace",
+            "workspaceId"
           ]
         }
       },
@@ -2720,6 +2841,7 @@
         "architecture": "arm64",
         "workspaceRoot": "/srv/menagerie/workspaces",
         "freeBytes": 900000000000,
+        "workspaceRootProblem": null,
         "xolotlKeyPolicy": "workspaces",
         "credentials": [
           {
@@ -2755,6 +2877,7 @@
         "architecture": "arm64",
         "workspaceRoot": "/srv/menagerie/workspaces",
         "freeBytes": 900000000000,
+        "workspaceRootProblem": null,
         "xolotlKeyPolicy": "workspaces",
         "credentials": [
           {
@@ -2765,6 +2888,8 @@
       "workspaces": [
         {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+          "endedWorkspaceId": null,
           "state": "running",
           "containerId": "4f1d",
           "appliedRecord": {
@@ -2776,8 +2901,13 @@
             "sample"
           ],
           "xolotlKey": "workspaces/sample",
+          "values": {
+            "xolotl_key_name": "sample"
+          },
           "appliedRevision": 3,
           "applyFailure": null,
+          "failedRevision": null,
+          "binding": null,
           "removing": false,
           "heldFor": null
         }
@@ -2787,6 +2917,8 @@
       "type": "workspace-report",
       "report": {
         "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+        "endedWorkspaceId": null,
         "state": "running",
         "containerId": "4f1d",
         "appliedRecord": {
@@ -2798,8 +2930,99 @@
           "sample"
         ],
         "xolotlKey": "workspaces/sample",
+        "values": {
+          "xolotl_key_name": "sample"
+        },
         "appliedRevision": 3,
         "applyFailure": null,
+        "failedRevision": null,
+        "binding": null,
+        "removing": false,
+        "heldFor": null
+      }
+    },
+    {
+      "type": "workspace-report",
+      "report": {
+        "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+        "endedWorkspaceId": null,
+        "state": "stopped",
+        "containerId": "4f1d",
+        "appliedRecord": {
+          "source": "github.com/example-org/template",
+          "ref": "1.4.0",
+          "commit": "9999999999999999999999999999999999999999"
+        },
+        "boundNames": [
+          "sample"
+        ],
+        "xolotlKey": "workspaces/sample",
+        "values": {
+          "xolotl_key_name": "sample"
+        },
+        "appliedRevision": 2,
+        "applyFailure": {
+          "kind": "policy-outside-grant",
+          "message": "Policies outside the operator key's grant or missing in Wyrwood: deploy"
+        },
+        "failedRevision": 3,
+        "binding": null,
+        "removing": false,
+        "heldFor": null
+      }
+    },
+    {
+      "type": "workspace-report",
+      "report": {
+        "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+        "endedWorkspaceId": null,
+        "state": "unknown",
+        "containerId": null,
+        "appliedRecord": {
+          "source": "github.com/example-org/template",
+          "ref": "1.4.0",
+          "commit": "9999999999999999999999999999999999999999"
+        },
+        "boundNames": [
+          "sample"
+        ],
+        "xolotlKey": "workspaces/sample",
+        "values": {
+          "xolotl_key_name": "sample"
+        },
+        "appliedRevision": null,
+        "applyFailure": null,
+        "failedRevision": null,
+        "binding": {
+          "policies": [
+            "workspace"
+          ],
+          "values": {
+            "xolotl_key_name": "sample"
+          }
+        },
+        "removing": false,
+        "heldFor": null
+      }
+    },
+    {
+      "type": "workspace-report",
+      "report": {
+        "workspace": "sample",
+        "workspaceId": null,
+        "endedWorkspaceId": null,
+        "state": "no-folder",
+        "containerId": null,
+        "appliedRecord": null,
+        "boundNames": [],
+        "xolotlKey": null,
+        "values": {},
+        "appliedRevision": null,
+        "applyFailure": null,
+        "failedRevision": null,
+        "binding": null,
         "removing": false,
         "heldFor": null
       }
@@ -2833,6 +3056,7 @@
         "operation": "start",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -2854,6 +3078,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -2904,6 +3129,7 @@
         "assignments": [
           {
             "workspace": "sample",
+            "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
             "role": "active",
             "template": {
               "id": "template",
@@ -2925,10 +3151,52 @@
             "policies": [
               "workspace"
             ],
+            "selectionImported": true,
             "selectionRevision": 3,
             "values": {
               "xolotl_key_name": "sample"
             },
+            "xolotlKey": "workspaces/sample",
+            "applied": {
+              "version": "1.4.0",
+              "commit": "9999999999999999999999999999999999999999"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "assign",
+      "params": {
+        "revision": 13,
+        "assignments": [
+          {
+            "workspace": "sample",
+            "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+            "role": "active",
+            "template": {
+              "id": "template",
+              "source": "github.com/example-org/template",
+              "address": "gh:example-org/template",
+              "runnerImage": null,
+              "credential": {
+                "githubApp": "example-org"
+              }
+            },
+            "backupRepository": {
+              "id": "workspace-backups",
+              "name": "Workspace backups",
+              "url": "https://github.com/example-org/workspace-backups.git",
+              "credential": {
+                "githubApp": "example-org"
+              }
+            },
+            "policies": [],
+            "selectionImported": false,
+            "selectionRevision": 3,
+            "values": {},
             "xolotlKey": "workspaces/sample",
             "applied": {
               "version": "1.4.0",
@@ -3012,6 +3280,7 @@
         "side": "destination",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3033,6 +3302,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3076,6 +3346,8 @@
       "params": {
         "jobId": "0000000000000000000000000000000a",
         "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+        "repositoryId": "backups",
         "url": "https://github.com/example-org/other-backups.git"
       }
     },
@@ -3119,6 +3391,7 @@
           {
             "assignment": {
               "workspace": "sample",
+              "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
               "role": "active",
               "template": {
                 "id": "template",
@@ -3140,6 +3413,7 @@
               "policies": [
                 "workspace"
               ],
+              "selectionImported": true,
               "selectionRevision": 3,
               "values": {
                 "xolotl_key_name": "sample"
@@ -3166,6 +3440,7 @@
         "operation": "create",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3187,6 +3462,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3215,6 +3491,7 @@
         "operation": "upgrade",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3236,6 +3513,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3265,6 +3543,7 @@
         "operation": "commit",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3286,6 +3565,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3310,6 +3590,7 @@
         "operation": "apply-branch",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3331,6 +3612,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3366,6 +3648,7 @@
         "operation": "move-backup",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3387,6 +3670,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3418,6 +3702,7 @@
         "operation": "move-copy",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3439,6 +3724,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3468,6 +3754,7 @@
         "operation": "move-start",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3489,6 +3776,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3512,6 +3800,7 @@
         "operation": "remove-copy",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3533,6 +3822,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"

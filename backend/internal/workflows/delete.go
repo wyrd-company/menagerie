@@ -21,26 +21,27 @@ import (
 )
 
 // delete checks a delete. It changes nothing. A workspace whose folder is gone
-// and that still holds a name or a key in Menagerie's data, listed as no-folder,
+// and for which this host still holds a name or a key, listed as no-folder,
 // is deleted too.
 func (w *Workflows) delete(ctx context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
 	name := command.Assignment.Workspace
 	folder, err := agent.ExistingFolder(w.opts.Root, name)
 	var missing *agentprotocol.Error
 	if errors.As(err, &missing) && missing.Kind == agent.KindWorkspaceNotFound {
-		held, heldErr := w.opts.Data.Held(ctx, name)
-		if heldErr != nil {
-			return nil, heldErr
+		holds, holdsErr := w.opts.Holds(ctx, name)
+		if holdsErr != nil {
+			return nil, holdsErr
 		}
-		if !held.Empty() {
+		if holds {
 			folder, err = w.opts.Root.FolderPath(name)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
+	runtime := w.opts.Runtime(command.Assignment)
 	return func(ctx context.Context, run *jobs.Run) error {
-		err := w.opts.Runtime.Delete(ctx, folder, run, func(ctx context.Context) error {
+		err := runtime.Delete(ctx, folder, run, func(ctx context.Context) error {
 			return w.saveBeforeDelete(ctx, run, folder, name, w.backups(command.Assignment))
 		})
 		if err != nil && !nothingRemoved(err) {
@@ -62,15 +63,17 @@ func nothingRemoved(err error) bool {
 
 // saveBeforeDelete commits and backs up what the backup can hold. A folder with
 // no applied record has no backup.
-func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder, name string, to backups) error {
-	if _, err := os.Lstat(filepath.Join(folder, backup.RecordName)); errors.Is(err, os.ErrNotExist) {
+func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder, name string, to backupOf) error {
+	if _, err := os.Lstat(filepath.Join(run.Own(folder), backup.RecordName)); errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(run.Log(""), "the folder has no applied record, so it has no backup")
 		return nil
 	} else if err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("reading the applied record failed: %w; nothing was removed", err)}
 	}
-	run.Phase("commit")
-	commit, err := backup.CommitAll(folder, name, fmt.Sprintf("Back up workspace %s before its delete", name), run.Log("commit: "))
+	if err := run.Phase("commit"); err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
+	commit, err := backup.CommitAll(run.Own(folder), name, fmt.Sprintf("Back up workspace %s before its delete", name), run.Log("commit: "))
 	if err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("committing the workspace's changes failed: %w; nothing was removed", err)}
 	}
@@ -79,7 +82,9 @@ func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder,
 	} else {
 		fmt.Fprintf(run.Log(""), "nothing to commit; branch %s is at %s\n", name, commit.Hash)
 	}
-	run.Phase("backup")
+	if err := run.Phase("backup"); err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
 	if err := push(ctx, to, folder, name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace failed; branch %s is at %s; nothing was removed", name, commit.Hash)}
 	}

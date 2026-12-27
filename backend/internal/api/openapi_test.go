@@ -14,6 +14,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 type openAPIDoc struct {
@@ -87,7 +88,7 @@ func TestOpenAPIEnumsAgreeWithCode(t *testing.T) {
 			t.Errorf("error kind %s undocumented", kind)
 		}
 	}
-	containers := []string{devcontainer.StateRunning, devcontainer.StateStopped, devcontainer.StateNoContainer, StateNoFolder}
+	containers := []string{devcontainer.StateRunning, devcontainer.StateStopped, devcontainer.StateNoContainer, store.StateNoFolder}
 	if a, b := joinSorted(schemas["Workspace"].Properties["state"].Enum), joinSorted(containers); a != b {
 		t.Errorf("workspace states documented %q code %q", a, b)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 type jobsRunner = jobs.Runner
@@ -128,10 +129,15 @@ type interviewSteps struct {
 // for answers, with no expiry. A cancellation, flow stop or abort returns
 // jobs.ErrEnded: nothing has been written.
 func (w *Workflows) interview(ctx context.Context, run *jobs.Run, steps interviewSteps) (*templates.Reply, error) {
-	run.Phase("interview")
+	if err := run.Phase("interview"); err != nil {
+		return nil, fmt.Errorf("%w; nothing was written", err)
+	}
 	reply, err := steps.start(ctx)
 	if err != nil {
 		return nil, templateFailure("the template service refused the interview", err)
+	}
+	if err := run.Here(); err != nil {
+		return nil, fmt.Errorf("the interview ended before its first question, and nothing was written: %w", err)
 	}
 	if err := emit(run, reply); err != nil {
 		return nil, err
@@ -162,11 +168,16 @@ func (w *Workflows) interview(ctx context.Context, run *jobs.Run, steps intervie
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		run.Phase("interview")
+		if err := run.Phase("interview"); err != nil {
+			return nil, ended(t, err)
+		}
 		next, err := steps.answer(ctx, t.session, t.submission)
 		if err != nil {
 			t.result <- turnResult{err: answerRefusal(err)}
 			continue
+		}
+		if err := run.Here(); err != nil {
+			return nil, ended(t, err)
 		}
 		if err := emit(run, next); err != nil {
 			t.result <- turnResult{err: err}
@@ -185,6 +196,18 @@ func emit(run *jobs.Run, reply *templates.Reply) error {
 		return errors.New("the interview's next step is larger than the 64 MiB that a message to the controller can have; nothing was written")
 	}
 	return err
+}
+
+// ended refuses an answer to a job whose workspace is not at its place any more, and returns
+// the error with which the job ends.
+func ended(t turn, err error) error {
+	refusal := err
+	var unusable *workspace.Unusable
+	if errors.As(err, &unusable) {
+		refusal = &agentprotocol.Error{Kind: workspace.KindUnusable, Message: unusable.Message}
+	}
+	t.result <- turnResult{err: refusal}
+	return fmt.Errorf("the interview ended, and nothing was written after it began: %w", err)
 }
 
 // answerRefusal maps a template service error on an answer to the refusal the

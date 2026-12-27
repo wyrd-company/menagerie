@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,7 +52,7 @@ func TestAnEarlierCreateLeavesTheNameToALaterOne(t *testing.T) {
 // TestAStartIsAnsweredWhenItsJobEndedUnseen has the agent say that the job ended,
 // and end itself before the job's events came.
 func TestAStartIsAnsweredWhenItsJobEndedUnseen(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		asked := r.ask("rebuild", "other")
 		start, _ := next[agentprotocol.StartJob](p)
@@ -86,7 +87,7 @@ func TestAJobThatStartedOnRetryIsWatched(t *testing.T) {
 func TestARunningTimeIsOfOneClock(t *testing.T) {
 	for name, clock := range map[string]time.Duration{"behind": -time.Hour, "ahead": time.Hour} {
 		t.Run(name, func(t *testing.T) {
-			inBubbleWith(t, 10*time.Minute, func(r *rig) {
+			amongPeersWith(t, 10*time.Minute, func(r *rig) {
 				p := r.peerOn(otherHost)
 				p.clock = clock
 				asked := r.ask("rebuild", "other")
@@ -106,7 +107,7 @@ func TestARunningTimeIsOfOneClock(t *testing.T) {
 // TestACancelIsAnsweredAsItsJobEnds loses the end of a job that the agent said it
 // cancelled, with the agent's process.
 func TestACancelIsAnsweredAsItsJobEnds(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		asked := r.ask("create", "other")
 		start, a := next[agentprotocol.StartJob](p)
@@ -134,6 +135,7 @@ func TestACancelIsAnsweredAsItsJobEnds(t *testing.T) {
 // command waits for the connection, and the agent then refuse it as busy.
 func TestASelectionStaysQueuedWithoutItsManager(t *testing.T) {
 	inBubble(t, func(r *rig) {
+		r.has("alpha")
 		runner, _ := r.operation(r.Context(), agentprotocol.StartJob{Assignment: agentprotocol.Assignment{Workspace: "alpha"}})
 		if _, err := r.jobs.Start("alpha", "commit", runner); err != nil {
 			r.Fatal(err)
@@ -157,16 +159,12 @@ func TestASelectionStaysQueuedWithoutItsManager(t *testing.T) {
 	})
 }
 
-// TestTheJobThatKeepsAWorkspaceBusyCanBeOpened delays the events of the job that a
-// refusal names.
+// TestTheJobThatKeepsAWorkspaceBusyCanBeOpened has the first event of the job that a refusal
+// names come after the refusal.
 func TestTheJobThatKeepsAWorkspaceBusyCanBeOpened(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
-		old := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: "other-old", Operation: "start", LastEventID: 2, Ended: true}
-		p.returns(old)
-		_, replay := next[agentprotocol.JobEvents](p)
 		holder := agentprotocol.NewID()
-		p.tells(holder, "other", "commit", 1, "state", running)
 		asked := r.ask("rebuild", "other")
 		_, a := next[agentprotocol.StartJob](p)
 		a.with(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: holder})
@@ -175,7 +173,7 @@ func TestTheJobThatKeepsAWorkspaceBusyCanBeOpened(t *testing.T) {
 				r.Error("the refusal names a job that is not shown")
 			}
 		}
-		replay.with(agentprotocol.JobEventsResult{LastEventID: 2}, nil)
+		p.tells(holder, "other", "commit", 1, "state", running)
 		var refused *agentprotocol.Error
 		if s := r.result(asked); !errors.As(s.err, &refused) || refused.ActiveJobID != holder {
 			r.Errorf("answered %v", s.err)
@@ -214,30 +212,33 @@ func (r *rig) repositories(names ...string) (out []store.BackupRepository) {
 	return out
 }
 
+// backsUp has the controller record that a workspace backs up to a repository.
+func (r *rig) backsUp(workspace string, to store.BackupRepository) {
+	r.Helper()
+	if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.SetWorkspaceBackupRepository(workspace, to.ID) }); err != nil {
+		r.Fatal(err)
+	}
+}
+
 // TestARepeatedCommandHasThePresentAssignment loses a commit's first start-job, and
 // moves the workspace's backups before it is sent again.
 func TestARepeatedCommandHasThePresentAssignment(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		repositories := r.repositories("old", "new")
-		if err := r.data.SetWorkspaceBackupRepository(r.Context(), mine, repositories[0].ID); err != nil {
-			r.Fatal(err)
-		}
+		r.has(mine)
+		r.backsUp(mine, repositories[0])
 		asked := r.ask("commit", mine)
 		first, _ := next[agentprotocol.StartJob](p)
 		p.cut()
-		if err := r.data.SwitchWorkspaceBackupRepository(r.Context(), mine, repositories[1].ID, repositories[1].URL); err != nil {
-			r.Fatal(err)
-		}
+		r.backsUp(mine, repositories[1])
 		p.returns()
 		again, a := next[agentprotocol.StartJob](p)
 		if got := again.Assignment.BackupRepository; again.JobID != first.JobID || got == nil || got.ID != repositories[1].ID {
 			r.Errorf("the commit is sent again with %+v", got)
 		}
 		// This one was on its way when they moved back.
-		if err := r.data.SwitchWorkspaceBackupRepository(r.Context(), mine, repositories[0].ID, repositories[0].URL); err != nil {
-			r.Fatal(err)
-		}
+		r.backsUp(mine, repositories[0])
 		a.with(nil, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
 		again, a = next[agentprotocol.StartJob](p)
 		if got := again.Assignment.BackupRepository; again.JobID != first.JobID || got == nil || got.ID != repositories[0].ID {
@@ -254,7 +255,7 @@ func TestARepeatedCommandHasThePresentAssignment(t *testing.T) {
 // TestAnInterviewThatEndedByItselfIsNotCancelled has an interview end before the agent
 // refuses to cancel it.
 func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		id := agentprotocol.NewID()
 		p.tells(id, mine, "create", 1, "state", waiting)
@@ -275,10 +276,10 @@ func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
 
 // TestABusyDatabaseSendsNoAlertTwice restarts the controller after an alert was
 // recorded, and has the database busy as the alert's job is replayed. Alerts that were
-// not sent before do not wait for it.
+// not sent before do not wait for it, nor for the records of those before them.
 func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 	const failed = "failed rebuild other k"
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet = true
 		id := agentprotocol.NewID()
@@ -290,15 +291,20 @@ func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 		p.network.Reach(r.hosts)
 		p.returns(agentprotocol.Job{JobID: id, Workspace: mine, Operation: "rebuild", LastEventID: 2, Ended: true})
 		p.tells(id, mine, "rebuild", 1, "state", running)
-		over := r.locked()
-		p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
 		later := agentprotocol.NewID()
 		p.tells(later, mine, "rebuild", 1, "state", running)
+		last := agentprotocol.NewID()
+		p.tells(last, mine, "rebuild", 1, "state", running)
+		over := r.locked()
+		p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
 		p.tells(later, mine, "rebuild", 2, "result", result("failed", "later"))
+		p.tells(last, mine, "rebuild", 2, "result", result("failed", "last"))
+		r.hears(failed, "failed rebuild other later", "failed rebuild other last")
+		// Whose a job is that the controller does not know waits for the data.
 		p.fails(3)
-		r.hears(failed, "failed rebuild other later", "failed rebuild other 3")
+		r.hears(failed, "failed rebuild other later", "failed rebuild other last")
 		over()
-		r.hears(failed, "failed rebuild other later", "failed rebuild other 3")
+		r.hears(failed, "failed rebuild other later", "failed rebuild other last", "failed rebuild other 3")
 	})
 }
 
@@ -308,7 +314,7 @@ func TestARecordEndsWithTheTimeItIsGiven(t *testing.T) {
 	const failed = "failed rebuild other k"
 	for name, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
+			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
 				p.quiet, r.unrecorded = true, true
 				id := agentprotocol.NewID()
@@ -396,7 +402,7 @@ func (p *peer) again(jobs ...agentprotocol.Job) {
 // whose alert was sent, and the agent replaced, while the webhook's address does not
 // answer.
 func TestAReplacedAgentsReplaySendsNoAlertTwice(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet = true
 		old := p.fails(0)[0]
@@ -419,7 +425,7 @@ func TestAReplacedAgentsHeldResultSendsNoAlertTwice(t *testing.T) {
 	const failed = "failed create other k"
 	for name, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
+			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
 				p.quiet = true
 				job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "create", LastEventID: 2, Ended: true}
@@ -449,7 +455,7 @@ func TestAReplacedAgentsHeldResultSendsNoAlertTwice(t *testing.T) {
 // TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext has the attempt of an
 // alert end after the hello of an agent that does not know the job.
 func TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet, r.unrecorded = true, true
 		id := p.fails(0)[0].JobID
@@ -507,9 +513,10 @@ func TestQueuedPoliciesAreAppliedByTheLastOfThreeAgents(t *testing.T) {
 	for name, replaced := range cases {
 		for database, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
 			t.Run(name+"/"+database, func(t *testing.T) {
-				inBubble(t, func(r *rig) {
+				amongPeers(t, func(r *rig) {
 					p := r.peerOn(otherHost)
 					p.quiet = true
+					r.has(mine, second)
 					for _, workspace := range []string{mine, second} {
 						if job, err := r.hosts.ApplyPolicies(r.Context(), workspace); job != nil || err != nil {
 							r.Fatalf("the policies of %s are not queued: %v, %v", workspace, job, err)
@@ -619,8 +626,9 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 			return got, queued, over
 		},
 		"a policy change in an open session": func(r *rig, _ *peer) (func() string, string, func()) {
-			over := r.occupied()
-			return policies(r), queued, over
+			var got func() string
+			over := r.unread(func() { got = policies(r) })
+			return got, queued, over
 		},
 		"a create": func(r *rig, p *peer) (func() string, string, func()) {
 			s := &scene{peer: p}
@@ -631,8 +639,11 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 		for last, connects := range map[string]func(p *peer){"another process": (*peer).restarts, "the same process": func(p *peer) { p.returns() }} {
 			for when, ends := range early {
 				t.Run(strings.Join([]string{name, last, when}, "/"), func(t *testing.T) {
-					inBubble(t, func(r *rig) {
+					amongPeers(t, func(r *rig) {
 						p := r.peerOn(otherHost)
+						if !strings.HasPrefix(name, "a create") {
+							r.has(mine)
+						}
 						got, want, over := begins(r, p)
 						over = sync.OnceFunc(over)
 						p.idle()
@@ -673,7 +684,7 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 func TestACommandIsForTheSessionThatIsOpenThen(t *testing.T) {
 	for name, returns := range map[string]bool{"away": false, "back": true} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
+			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
 				var looks atomic.Int32
 				over := r.lingers(func(string) bool { return looks.Add(1) == 1 })
@@ -706,40 +717,43 @@ func TestACommandIsForTheSessionThatIsOpenThen(t *testing.T) {
 
 // TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody has the agent of this process, or
 // one that replaces it, connect again while the preparation of a create holds the
-// transaction. The session that the create was for is over, and no other gets it.
+// transaction. The session that the create was for is over, and no other gets it. Who then has
+// the data first is not said, so each is done several times.
 func TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody(t *testing.T) {
 	for name, connects := range map[string]func(r *rig){
 		"the same process": func(r *rig) { r.network.Cut(); r.connect() },
 		"another process":  (*rig).restartAgent,
 		"none":             func(r *rig) { r.network.Cut(); synctest.Wait() },
 	} {
-		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
-				preparing, prepared := make(chan struct{}), make(chan struct{})
-				r.prepares = func(string) { close(preparing); <-prepared }
-				asked := r.ask("create", "alpha")
-				<-preparing
-				connects(r)
-				close(prepared)
-				if s := r.result(asked); !errors.Is(s.err, controller.ErrOffline) {
-					r.Errorf("who asked gets %+v", s)
-				}
-				if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists {
-					r.Errorf("its name is reserved: %v, %v", exists, err)
-				}
-				if left := r.hosts.List(); len(left) > 0 || r.ran() > 0 {
-					r.Errorf("it leaves %s, and %d jobs ran", text(left), r.ran())
-				}
-				r.hears()
-				r.prepares = nil
-				r.connect()
-				r.start("create", "alpha")
-				r.end("alpha", nil)
-				if r.ran() != 1 {
-					r.Errorf("%d jobs ran", r.ran())
-				}
+		for i := range 10 {
+			t.Run(fmt.Sprint(name, ", ", i), func(t *testing.T) {
+				inBubble(t, func(r *rig) {
+					preparing, prepared := make(chan struct{}), make(chan struct{})
+					r.prepares = func(string) { close(preparing); <-prepared }
+					asked := r.ask("create", "alpha")
+					<-preparing
+					connects(r)
+					close(prepared)
+					if s := r.result(asked); !errors.Is(s.err, controller.ErrOffline) {
+						r.Errorf("who asked gets %+v, %v", s, s.err)
+					}
+					if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists {
+						r.Errorf("its name is reserved: %v, %v", exists, err)
+					}
+					if left := r.hosts.List(); len(left) > 0 || r.ran() > 0 {
+						r.Errorf("it leaves %s, and %d jobs ran", text(left), r.ran())
+					}
+					r.hears()
+					r.prepares = nil
+					r.connect()
+					r.start("create", "alpha")
+					r.end("alpha", nil)
+					if r.ran() != 1 {
+						r.Errorf("%d jobs ran", r.ran())
+					}
+				})
 			})
-		})
+		}
 	}
 }
 
@@ -802,8 +816,11 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 			}
 			run := func(when string, test func(r *rig, p *peer, begin func() (got func() string))) {
 				t.Run(fmt.Sprintf("%s/%s/restarts %v", name, when, restarts), func(t *testing.T) {
-					inBubble(t, func(r *rig) {
+					amongPeers(t, func(r *rig) {
 						p := r.peerOn(otherHost)
+						if name == "start-job" || name == "apply-policies" {
+							r.has(mine)
+						}
 						for _, job := range c.knows {
 							p.tells(job.JobID, mine, job.Operation, 1, "state", waiting)
 						}
@@ -831,7 +848,7 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 				if at := got(); at != c.ending {
 					r.Errorf("it gets %q, not %q", at, c.ending)
 				}
-				if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists {
+				if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists && strings.Contains(name, "create") {
 					r.Errorf("its name is reserved: %v, %v", exists, err)
 				}
 				if left := r.hosts.List(); len(left) != len(c.knows) {
@@ -881,7 +898,7 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 // TestACommandWaitsForItsAssignment has a command sent again while the database is busy
 // for longer than one look at it waits.
 func TestACommandWaitsForItsAssignment(t *testing.T) {
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		asked := r.ask("rebuild", mine)
 		first, _ := p.any()
@@ -907,7 +924,7 @@ func TestACommandWaitsForItsAssignment(t *testing.T) {
 // meanwhile. The database is in use.
 func TestAlertsSentBeforeTakeNoPlaceInTheQueue(t *testing.T) {
 	const before = alerts.QueueSize + 1
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet = true
 		sent := p.fails(numbers(0, before)...)
@@ -928,7 +945,7 @@ func TestAlertsSentBeforeTakeNoPlaceInTheQueue(t *testing.T) {
 func TestAlertsThatFoundTheQueueFullAreSentByTheNextController(t *testing.T) {
 	// One is being delivered, and the others wait.
 	const raised, sent = alerts.QueueSize + 10, alerts.QueueSize + 1
-	inBubble(t, func(r *rig) {
+	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet, r.holds = true, make(chan struct{})
 		failed := p.fails(numbers(0, raised)...)
@@ -954,16 +971,79 @@ func TestAlertsThatFoundTheQueueFullAreSentByTheNextController(t *testing.T) {
 	})
 }
 
-// TestAControllerThatCannotReadItsDataDoesNotStart starts one while the database is
-// busy, which could not tell which alerts were sent.
+// TestWhatIsRecordedAsASessionStartsStays has a job fail, and its request be refused, while the
+// controller still waits for the events of another job that the hello named. The next controller
+// gets that job's events again and its request too: it sends no second alert, and gives the same
+// answer although the repository is registered by then.
+func TestWhatIsRecordedAsASessionStartsStays(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		named := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "commit", LastEventID: 1, Ended: true}
+		p.returns(named)
+		_, replay := next[agentprotocol.JobEvents](p)
+		job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "move-backup", LastEventID: 2, Ended: true}
+		request := agentprotocol.RecordBackupRepository{JobID: job.JobID, Workspace: mine, WorkspaceID: r.idOf(mine), RepositoryID: "later", URL: "https://git.example.test/later.git"}
+		p.tells(job.JobID, mine, "move-backup", 1, "state", running)
+		_, refused := p.records(request)
+		if refused == nil {
+			r.Fatal("the record is not refused")
+		}
+		p.tells(job.JobID, mine, "move-backup", 2, "result", result("failed", "backup-move-failed"))
+		r.hears("failed move-backup " + mine + " backup-move-failed")
+		replay.with(agentprotocol.JobEventsResult{LastEventID: 1}, nil)
+
+		r.repositories("later")
+		r.stopController()
+		r.startController()
+		p.network.Reach(r.hosts)
+		p.returns(named, job)
+		for range 2 {
+			_, replay := next[agentprotocol.JobEvents](p)
+			replay.with(agentprotocol.JobEventsResult{LastEventID: 2}, nil)
+		}
+		p.tells(job.JobID, mine, "move-backup", 1, "state", running)
+		p.tells(job.JobID, mine, "move-backup", 2, "result", result("failed", "backup-move-failed"))
+		r.hears("failed move-backup " + mine + " backup-move-failed")
+		if _, again := p.records(request); again == nil || again.Error() != refused.Error() {
+			r.Errorf("again it is answered %v, and first %v", again, refused)
+		}
+	})
+}
+
+// TestAControllerThatCannotReadItsDataDoesNotStart starts one while each part cannot be
+// read that says what an earlier controller did: which alerts it sent, which repositories
+// it recorded and which creates it began.
 func TestAControllerThatCannotReadItsDataDoesNotStart(t *testing.T) {
-	inBubble(t, func(r *rig) {
-		over := r.locked()
-		defer over()
-		ctx, stop := context.WithCancel(r.Context())
-		defer stop()
-		if _, err := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: r.hostOf, Data: r.data}); err == nil {
-			r.Error("it starts")
+	amongPeers(t, func(r *rig) {
+		db, err := sql.Open("sqlite", "file:"+r.data.Path())
+		if err != nil {
+			r.Fatal(err)
+		}
+		defer db.Close()
+		starts := func() error {
+			ctx, stop := context.WithCancel(r.Context())
+			defer stop()
+			c, err := controller.New(ctx, controller.Options{Version: "1.0.0", Data: r.data})
+			if err == nil {
+				stop()
+				c.Wait()
+			}
+			return err
+		}
+		for _, table := range []string{"job_alerts", "recorded_jobs", "workspaces"} {
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` RENAME TO away`); err != nil {
+				r.Fatal(err)
+			}
+			if starts() == nil {
+				r.Errorf("it starts without %s", table)
+			}
+			if _, err := db.Exec(`ALTER TABLE away RENAME TO ` + table); err != nil {
+				r.Fatal(err)
+			}
+		}
+		if err := starts(); err != nil {
+			r.Errorf("it does not start with all: %v", err)
 		}
 	})
 }

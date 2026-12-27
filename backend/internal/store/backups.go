@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/credential"
 )
 
 // BackupRepository is a registered backup repository: its permanent id, its
@@ -27,17 +29,9 @@ type BackupRepository struct {
 	Workspaces []string
 }
 
-// Credential is what a backup repository's transfers authenticate with: a
-// GitHub App by its configured name, or an SSH key by its public key in
-// authorized-keys form with no comment. The zero Credential is a
-// registration from an earlier release, whose URL chooses its credential.
-type Credential struct {
-	App string
-	Key string
-}
-
-// IsZero reports whether c names no credential.
-func (c Credential) IsZero() bool { return c == Credential{} }
+// Credential is what a template's or a backup repository's Git connections
+// authenticate with.
+type Credential = credential.Credential
 
 // ErrNoBackupRepository means no backup repository has that id.
 var ErrNoBackupRepository = errors.New("no registered backup repository has this id")
@@ -244,64 +238,33 @@ func (t *Tx) WorkspaceBackupRepository(workspace string) (r BackupRepository, ok
 	return r, err == nil, err
 }
 
-// WorkspaceBackupRepositories maps each workspace that has a backup
-// repository to it.
-func (s *Store) WorkspaceBackupRepositories(ctx context.Context) (map[string]BackupRepository, error) {
-	repositories, err := s.BackupRepositories(ctx)
-	if err != nil {
-		return nil, err
+// SetWorkspaceBackupRepository makes the registered backup repository id the one a
+// workspace backs up to.
+func (t *Tx) SetWorkspaceBackupRepository(workspace, id string) error {
+	if _, err := t.BackupRepository(id); err != nil {
+		return err
 	}
-	out := map[string]BackupRepository{}
-	for _, r := range repositories {
-		for _, name := range r.Workspaces {
-			out[name] = r
-		}
-	}
-	return out, nil
+	_, err := t.exec(`UPDATE workspaces SET backup_repository = ? WHERE name = ?`, id, workspace)
+	return err
 }
 
-// SetWorkspaceBackupRepository makes the registered backup repository id
-// the one a workspace backs up to, giving the workspace its data when it has
-// none.
-func (s *Store) SetWorkspaceBackupRepository(ctx context.Context, workspace, id string) error {
-	return s.Update(ctx, func(t *Tx) error {
-		if _, err := t.BackupRepository(id); err != nil {
-			return err
-		}
-		if err := t.AddWorkspace(workspace); err != nil {
-			return err
-		}
-		_, err := t.exec(`UPDATE workspaces SET backup_repository = ? WHERE name = ?`, id, workspace)
-		return err
-	})
+// BackupRepositoryAt is the registered backup repository with this URL, or
+// ErrNoBackupRepository.
+func (t *Tx) BackupRepositoryAt(url string) (BackupRepository, error) {
+	id, err := t.holder(`SELECT id FROM backup_repositories WHERE url = ? AND removed_at IS NULL`, url)
+	if err != nil {
+		return BackupRepository{}, err
+	}
+	if id == "" {
+		return BackupRepository{}, fmt.Errorf("%w: no repository is registered at the URL", ErrNoBackupRepository)
+	}
+	return t.BackupRepository(id)
 }
 
 // ErrBackupRepositoryChanged means the registered backup repository of an id
 // no longer has the URL a caller checked: it was removed, and another
 // registration took its id.
 var ErrBackupRepositoryChanged = errors.New("the backup repository is no longer registered at the URL that was checked")
-
-// SwitchWorkspaceBackupRepository makes the registered backup repository id
-// the one a workspace backs up to, as SetWorkspaceBackupRepository does,
-// only while id is still registered at url, read in the same transaction.
-// Otherwise it is ErrBackupRepositoryChanged, or ErrNoBackupRepository for
-// an id none has, and changes nothing.
-func (s *Store) SwitchWorkspaceBackupRepository(ctx context.Context, workspace, id, url string) error {
-	return s.Update(ctx, func(t *Tx) error {
-		r, err := t.BackupRepository(id)
-		if err != nil {
-			return err
-		}
-		if r.URL != url {
-			return fmt.Errorf("%w: %s", ErrBackupRepositoryChanged, id)
-		}
-		if err := t.AddWorkspace(workspace); err != nil {
-			return err
-		}
-		_, err = t.exec(`UPDATE workspaces SET backup_repository = ? WHERE name = ?`, id, workspace)
-		return err
-	})
-}
 
 // AdoptBackupRepository gives every workspace that has no backup repository
 // the registered backup repository id, and returns how many it gave it.

@@ -23,7 +23,7 @@ Menagerie needs no external database server:
 
 - **Workspace files and answers:** live in each workspace folder on the host, with template answers recorded in `.toha.json`.
 - **Containers:** live in the host Docker Engine, matched to folders solely by Docker's `devcontainer.local_folder` label. Unrelated containers on the host never appear in Menagerie.
-- **Persistent metadata:** registered templates, registered backup repositories, policy settings, workspace policy selections, and provisioned Wyrwood bindings and Xolotl keys live in SQLite at `/var/lib/menagerie/state/menagerie.db`.
+- **Persistent metadata:** registered templates, registered backup repositories, policy settings, workspace policy selections, and provisioned Wyrwood bindings and Xolotl keys live in SQLite in `/var/lib/menagerie/state`: `menagerie.db` holds what managers decided, and `agent.db` what this host holds for its workspaces.
 - **Jobs and sessions:** live strictly in memory. Restarting Menagerie signs managers out and clears job history while keeping all workspaces, containers, and SQLite state intact.
 
 ## Throwaway container isolation

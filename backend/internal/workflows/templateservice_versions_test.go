@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -173,10 +176,23 @@ func TestAnUnknownAppliedVersionUpgradesOnlyByDescentThroughTheTemplateService(t
 		t.Fatalf("template upgrade: %d %s", status, body)
 	}
 	ctx := context.Background()
-	for name, commit := range map[string]string{"ahead": first, "aside": side} {
-		if err := a.data.SetAppliedVersion(ctx, name, store.AppliedVersion{Commit: commit}); err != nil {
-			t.Fatal(err)
-		}
+	// The commit that one has gives no version, and the record of the other is of the side.
+	if err := a.data.Update(ctx, func(tx *store.Tx) error {
+		return tx.SetAppliedVersion("ahead", store.AppliedVersion{Commit: first})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(a.root, "aside", applied.FileName)
+	record, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(record), first) {
+		t.Fatalf("the applied record is %s, %v", record, err)
+	}
+	if err := os.WriteFile(path, []byte(strings.NewReplacer(first, side, "@1.0.0", "@side").Replace(string(record))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	controllertest.Look(t, a.hosts)
+	if version, err := a.data.AppliedVersion(ctx, "aside"); err != nil || version != (store.AppliedVersion{Commit: side}) {
+		t.Fatalf("the workspace has %+v, %v", version, err)
 	}
 	job, _ := a.drive(t, "upgrade", "aside", "", map[string]any{"extra": "added"})
 	snap := job.Snapshot()

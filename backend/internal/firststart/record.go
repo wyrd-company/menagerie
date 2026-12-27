@@ -3,7 +3,7 @@
 //   implements: menagerie
 // ---
 
-package provisioning
+package firststart
 
 import (
 	"encoding/json"
@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 )
 
 // DefaultRecords is the folder of the retirement records that earlier releases
@@ -25,7 +27,7 @@ const DefaultRecords = "/var/lib/menagerie/provisioning"
 // declaring, and the folder a delete began to remove. It holds no secret.
 type Record struct {
 	Names []string
-	Keys  []Key
+	Keys  []provisioning.Key
 	// Removing names the folder, by its device and inode, that a delete backed
 	// up and went on to remove.
 	Removing string
@@ -84,7 +86,7 @@ func (s Records) Read(workspace string) (Record, error) {
 	}
 	record := Record{Names: file.Names, Removing: file.Removing}
 	for _, k := range file.Keys {
-		record.Keys = append(record.Keys, Key{Policy: k.Policy, Name: k.Name})
+		record.Keys = append(record.Keys, provisioning.Key{Policy: k.Policy, Name: k.Name})
 	}
 	return record, nil
 }

@@ -31,7 +31,8 @@ type captureProgress struct {
 	buf bytes.Buffer
 }
 
-func (p *captureProgress) Phase(string) {}
+func (p *captureProgress) Phase(string) error { return nil }
+func (p *captureProgress) Here() error        { return nil }
 func (p *captureProgress) Log(prefix string) io.Writer {
 	return writerFunc(func(b []byte) (int, error) {
 		p.mu.Lock()

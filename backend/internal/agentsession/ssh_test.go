@@ -110,7 +110,7 @@ func TestASessionOverTheNetwork(t *testing.T) {
 		t.Fatal("the host is not connected")
 	}
 	result, err := Call(t.Context(), s, agentprotocol.StartJob{JobID: jobA, Operation: "start",
-		Assignment: agentprotocol.Assignment{Workspace: "sample", Role: agentprotocol.RoleActive}, Parameters: agentprotocol.NoParameters{}})
+		Assignment: agentprotocol.Assignment{Workspace: "sample", WorkspaceID: strings.Repeat("5", 32), Role: agentprotocol.RoleActive}, Parameters: agentprotocol.NoParameters{}})
 	if err != nil || result.JobID != jobA {
 		t.Errorf("%+v, %v", result, err)
 	}

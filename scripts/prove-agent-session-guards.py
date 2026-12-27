@@ -34,6 +34,7 @@ KEY = SESSION + "/key.go"
 
 CONTROLLER_CASES = "TestTheEndAtEachStepOfTheController"
 AGENT_CASES = "TestTheEndAtEachStepOfTheAgent"
+BEHIND_REPORTS = "TestAReplyIsHandedOverAfterTheReportsBeforeIt"
 
 # name, file, the text it replaces (once), its replacement, the test it fails.
 
@@ -212,8 +213,8 @@ PROMISES = [
      '\tdefer close(s.finished)\n\tloops.Go(s.write)\n\tsetUp := s.goesOn(stepStarting', "TestNothingIsSentUntilStartingReturned"),
     # Started can make requests and send reports.
     ('started-can-ask', RUNNING,
-     '\tloops.Go(s.read)\n\tloops.Go(s.write)\n\ts.goesOn(stepStarted, func() error {\n\t\tif s.handler.Started != nil {\n\t\t\ts.handler.Started(s.ctx, s)\n\t\t}\n\t\treturn nil\n\t})\n',
-     '\ts.goesOn(stepStarted, func() error {\n\t\tif s.handler.Started != nil {\n\t\t\ts.handler.Started(s.ctx, s)\n\t\t}\n\t\treturn nil\n\t})\n\tloops.Go(s.read)\n\tloops.Go(s.write)\n', AGENT_CASES),
+     '\tloops.Go(s.read)\n\tloops.Go(s.write)\n\t// Started waits for replies, and those for the reports before them.\n\tvar started sync.WaitGroup\n\tbegun := make(chan struct{})\n',
+     '\tvar started sync.WaitGroup\n\tbegun := make(chan struct{})\n\tloops.Go(func() { <-begun; started.Wait(); s.read() })\n\tloops.Go(func() { <-begun; started.Wait(); s.write() })\n', AGENT_CASES),
     ('started-can-report', RUNNING,
      '\treturn s.put(ctx, outgoing{line: line})\n}\n\n// Call makes',
      '\t_ = line\n\treturn nil\n}\n\n// Call makes', AGENT_CASES),
@@ -223,21 +224,21 @@ PROMISES = [
      '\t\ts.answer(m)\n\t\ts.answer(m)\n', CONTROLLER_CASES),
     ('answered-beside-started', RUNNING,
      '\t\ts.goesOn(stepAnswer, func() error {\n',
-     '\t\ttime.Sleep(1500 * time.Millisecond)\n\t\ts.goesOn(stepAnswer, func() error {\n', CONTROLLER_CASES),
+     '\t\ttime.Sleep(4500 * time.Millisecond)\n\t\ts.goesOn(stepAnswer, func() error {\n', CONTROLLER_CASES),
     # And Answer runs beside itself.
     ('answered-beside-itself', RUNNING,
      '\t\ts.answer(m)\n',
      '\t\ts.answer(m)\n\t\ts.answers.Wait()\n', CONTROLLER_CASES),
     # And beside Received.
     ('answered-beside-received', RUNNING,
-     '\t\ts.mu.Lock()\n\t\ts.reports = append(s.reports, m)\n\t\ts.mu.Unlock()\n\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n',
+     '\t\ts.mu.Lock()\n\t\ts.arrives(arrival{report: m})\n\t\ts.mu.Unlock()\n',
      '\t\tif s.handler.Received != nil {\n\t\t\ts.handler.Received(s.ctx, s, m)\n\t\t}\n', "TestAnswerRunsBesideEachOtherCall"),
     ('received-beside-answer', RUNNING,
      '\t\ts.goesOn(stepReceived, func() error {\n',
      '\t\ts.answers.Wait()\n\t\ts.goesOn(stepReceived, func() error {\n', "TestReceivedRunsBesideAnswer"),
     ('received-before-the-next-request', RUNNING,
-     '\t\ts.answer(m)\n\tcase agentprotocol.Report:\n\t\ts.mu.Lock()\n\t\ts.reports = append(s.reports, m)\n\t\ts.mu.Unlock()\n\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n',
-     '\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n\t\ts.answer(m)\n\tcase agentprotocol.Report:\n\t\ts.mu.Lock()\n\t\ts.reports = append(s.reports, m)\n\t\ts.mu.Unlock()\n', "TestAnswerRunsBesideEachOtherCall"),
+     '\t\ts.answer(m)\n\tcase agentprotocol.Report:\n\t\ts.mu.Lock()\n\t\ts.arrives(arrival{report: m})\n\t\ts.mu.Unlock()\n',
+     '\t\tselect {\n\t\tcase s.arrived <- struct{}{}:\n\t\tdefault:\n\t\t}\n\t\ts.answer(m)\n\tcase agentprotocol.Report:\n\t\ts.mu.Lock()\n\t\ts.inbox = append(s.inbox, arrival{report: m})\n\t\ts.mu.Unlock()\n', "TestAnswerRunsBesideEachOtherCall"),
     # Two sides can wait for each other's replies in Started.
     ('both-sides-can-ask', RUNNING,
      '\t\ts.goesOn(stepAnswer, func() error {\n',
@@ -246,16 +247,30 @@ PROMISES = [
     ('dropped-with-the-end', RUNNING,
      '\t\ts.goesOn(stepAnswer, func() error {\n',
      '\t\ts.watch(s.life, stepAnswer, false)\n\t\ts.watch(s.life, stepAnswer, true)\n\t\tfunc(_ step, do func() error) { _ = do() }(stepAnswer, func() error {\n', CONTROLLER_CASES),
-    # Received is called with one report at a time, in their order, after Started returned.
+    # Received is called with one report at a time, in their order.
     ('one-report-at-a-time', RUNNING,
      '\t\t\t\ts.handler.Received(s.ctx, s, report)\n',
      '\t\t\t\tgo s.handler.Received(s.ctx, s, report)\n', CONTROLLER_CASES),
     ('reports-in-order', RUNNING,
-     '\t\t\treport := s.reports[0]\n\t\t\ts.reports[0] = nil\n\t\t\ts.reports = s.reports[1:]\n',
-     '\t\t\treport := s.reports[len(s.reports)-1]\n\t\t\ts.reports = s.reports[:len(s.reports)-1]\n', CONTROLLER_CASES),
-    ('reports-after-started', RUNNING,
-     '\t\t\ts.handler.Started(s.ctx, s)\n',
-     '\t\t\tgo s.handler.Started(s.ctx, s)\n', CONTROLLER_CASES),
+     '\t\t\tnext := s.inbox[0]\n\t\t\ts.inbox[0] = arrival{}\n\t\t\ts.inbox = s.inbox[1:]\n',
+     '\t\t\tnext := s.inbox[len(s.inbox)-1]\n\t\t\ts.inbox = s.inbox[:len(s.inbox)-1]\n', CONTROLLER_CASES),
+    # A reply is handed over once the reports before it were taken.
+    ('a-reply-waits-for-the-reports-before-it', RUNNING,
+     '\tif len(s.inbox) == 0 && !s.handing {\n',
+     '\tif true {\n', BEHIND_REPORTS),
+    ('and-for-the-one-that-is-being-taken', RUNNING,
+     '\tif len(s.inbox) == 0 && !s.handing {\n',
+     '\tif len(s.inbox) == 0 {\n', BEHIND_REPORTS),
+    ('not-for-those-after-it', RUNNING,
+     '\ts.inbox = append(s.inbox, a)\n',
+     '\tat := len(s.inbox)\n\tfor a.report != nil && at > 0 && s.inbox[at-1].report == nil {\n\t\tat--\n\t}\n\ts.inbox = append(s.inbox[:at:at], append([]arrival{a}, s.inbox[at:]...)...)\n', BEHIND_REPORTS),
+    # Started waits for a reply behind a report, so the report is taken meanwhile.
+    ('reports-beside-started', RUNNING,
+     '\t<-begun\n\tfor report := s.next()',
+     '\t<-begun\n\tstarted.Wait()\n\tfor report := s.next()', BEHIND_REPORTS),
+    ('ended-after-started', RUNNING,
+     '\t\t\t\ts.handler.Started(s.ctx, s)\n',
+     '\t\t\t\tgo s.handler.Started(s.ctx, s)\n', CONTROLLER_CASES),
     # A connection that does not come as far as the replacement leaves the running session as it is.
     ('approval-before-the-replacement', CONTROLLER,
      '\t\tok, err := approved(s.ctx, peer)\n',

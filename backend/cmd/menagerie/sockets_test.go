@@ -46,19 +46,21 @@ func TestWorkspaceSocketsReachTheRuntime(t *testing.T) {
 	starter := commits.New(commits.Options{Root: root, Jobs: jobs.NewManager(context.Background(), jobs.Options{})})
 
 	var none devcontainer.Options
-	if s, err := workspaceSockets(context.Background(), &config.Config{}, root, starter, client, &none); s != nil || err != nil || none.WorkspaceSocket != nil {
+	if s, err := workspaceSockets(context.Background(), &config.Config{}, root, nil, starter, client, &none); s != nil || err != nil || none.WorkspaceSocket != nil {
 		t.Fatalf("without workspace-socket: %v %v", s, err)
 	}
 
 	var opts devcontainer.Options
 	cfg := &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: folder}}
-	sockets, err := workspaceSockets(context.Background(), cfg, root, starter, client, &opts)
+	sockets, err := workspaceSockets(context.Background(), cfg, root, []string{"alpha", "away"}, starter, client, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sockets.Close()
-	if info, err := os.Lstat(filepath.Join(folder, "alpha", devcontainer.WorkspaceSocketName)); err != nil || info.Mode()&os.ModeSocket == 0 {
-		t.Fatalf("alpha has no socket at start-up: %v", err)
+	for _, name := range []string{"alpha", "away"} {
+		if info, err := os.Lstat(filepath.Join(folder, name, devcontainer.WorkspaceSocketName)); err != nil || info.Mode()&os.ModeSocket == 0 {
+			t.Fatalf("%s has no socket at start-up: %v", name, err)
+		}
 	}
 	if _, err := os.Lstat(filepath.Join(folder, ".shared")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a dot folder got a socket folder at start-up: %v", err)
@@ -72,7 +74,7 @@ func TestWorkspaceSocketsReachTheRuntime(t *testing.T) {
 	if _, err := opts.WorkspaceSocket(filepath.Join(t.TempDir(), "alpha")); err == nil {
 		t.Fatal("a folder outside the root got a socket")
 	}
-	if _, err := workspaceSockets(context.Background(), cfg, root, starter, filepath.Join(dir, "missing"), &opts); err == nil {
+	if _, err := workspaceSockets(context.Background(), cfg, root, nil, starter, filepath.Join(dir, "missing"), &opts); err == nil {
 		t.Fatal("a missing client was accepted")
 	}
 }
@@ -122,7 +124,7 @@ func TestWorkspaceSocketStartUpErrorsNameNoPath(t *testing.T) {
 		}
 	}
 	var opts devcontainer.Options
-	_, err = workspaceSockets(context.Background(), &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: filepath.Join(dir, "missing")}}, root, starter, client, &opts)
+	_, err = workspaceSockets(context.Background(), &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: filepath.Join(dir, "missing")}}, root, nil, starter, client, &opts)
 	clean("missing folder", err)
 	// Socket paths are short: a Unix socket address has about 100 bytes.
 	folder, err := os.MkdirTemp("", sentinel)
@@ -133,12 +135,12 @@ func TestWorkspaceSocketStartUpErrorsNameNoPath(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "root", "alpha"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err = workspaceSockets(context.Background(), &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: folder}}, root, starter, filepath.Join(dir, "missing-client"), &opts)
+	_, err = workspaceSockets(context.Background(), &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: folder}}, root, nil, starter, filepath.Join(dir, "missing-client"), &opts)
 	clean("missing client", err)
 	var logged strings.Builder
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
-	sockets, err := workspaceSockets(context.Background(), &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: folder}}, root, starter, client, &opts)
+	sockets, err := workspaceSockets(context.Background(), &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: folder}}, root, nil, starter, client, &opts)
 	if err != nil {
 		t.Fatal(err)
 	}

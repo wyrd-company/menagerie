@@ -35,23 +35,24 @@ type ContainerRuntime interface {
 }
 
 // ContainerOperations returns start, stop and rebuild for workspaces under
-// root. Each requires an existing workspace folder.
-func ContainerOperations(root *workspace.Root, rt ContainerRuntime) Operations {
-	op := func(do func(context.Context, string, devcontainer.Progress) error) Operation {
+// root. Each requires an existing workspace folder. runtime is that of a job, which
+// works from the assignment of its command.
+func ContainerOperations(root *workspace.Root, runtime func(agentprotocol.Assignment) ContainerRuntime) Operations {
+	op := func(do func(ContainerRuntime, context.Context, string, devcontainer.Progress) error) Operation {
 		return func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
 			folder, err := ExistingFolder(root, command.Assignment.Workspace)
 			if err != nil {
 				return nil, err
 			}
 			return func(ctx context.Context, run *jobs.Run) error {
-				return ContainerFailure(do(ctx, folder, run))
+				return ContainerFailure(do(runtime(command.Assignment), ctx, folder, run))
 			}, nil
 		}
 	}
 	return Operations{
-		agentprotocol.OperationStart:   op(rt.Start),
-		agentprotocol.OperationStop:    op(rt.Stop),
-		agentprotocol.OperationRebuild: op(rt.Rebuild),
+		agentprotocol.OperationStart:   op(ContainerRuntime.Start),
+		agentprotocol.OperationStop:    op(ContainerRuntime.Stop),
+		agentprotocol.OperationRebuild: op(ContainerRuntime.Rebuild),
 	}
 }
 
@@ -98,6 +99,10 @@ func ContainerFailure(err error) error {
 	var initErr *devcontainer.InitializeError
 	if errors.As(err, &initErr) {
 		return &jobs.Failure{Kind: KindInitializeCommandFailed, Err: err}
+	}
+	var unusable *workspace.Unusable
+	if errors.As(err, &unusable) {
+		return &jobs.Failure{Kind: workspace.KindUnusable, Err: err}
 	}
 	var missing *devcontainer.HostPrerequisitesError
 	if errors.As(err, &missing) {

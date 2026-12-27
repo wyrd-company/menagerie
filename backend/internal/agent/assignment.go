@@ -9,49 +9,165 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // errOutdated is what a refusal for an assignment that is out of date wraps.
 var errOutdated = errors.New("the assignment is out of date")
 
-// current refuses an assignment that lacks what a job of the workspace changed. A
-// look that fails says neither, so it is made again until the session ends.
-func (a *Agent) current(ctx context.Context, given agentprotocol.Assignment) error {
-	var newest agentprotocol.Assignment
-	if err := retry.Until(ctx, func(err error) {
-		a.opts.Logf("menagerie: reading the assignment of workspace %s, which is tried again: %v", given.Workspace, err)
-	}, func(ctx context.Context) (err error) {
-		newest, err = a.opts.Assigned(ctx, given.Workspace)
+// assign stores the controller's assignments in place of the ones before. It needs no
+// workspace's slot: a job works from its command's, and one that waits for the
+// controller to record its repository waits for just this.
+func (a *Agent) assign(ctx context.Context, _ *agentsession.Session, p agentprotocol.Assign) (out agentprotocol.AssignResult, err error) {
+	var added []string
+	if err := retry.Until(ctx, a.logged("storing the assignments of this host"), func(ctx context.Context) (err error) {
+		out.Revision, added, err = a.opts.Data.Assign(ctx, p.Revision, p.Assignments, a.process)
 		return err
+	}); err != nil {
+		return out, err
+	}
+	for _, name := range added {
+		a.looks.at(name)
+	}
+	for _, assignment := range p.Assignments {
+		if !assignment.SelectionImported {
+			a.looks.at(assignment.Workspace)
+		}
+	}
+	return out, nil
+}
+
+// current refuses an assignment that lacks what a job of the workspace changed, and what
+// the controller is still to be told: that is reported before the refusal. A look at
+// the data that fails says neither, so it is made again until the session ends.
+func (a *Agent) current(ctx context.Context, operation string, given agentprotocol.Assignment) error {
+	name := given.Workspace
+	// The folder can have gone, or another can be there, since it was last looked at.
+	if _, _, _, ok := a.looks.folder(ctx, name); !ok {
+		return ctx.Err()
+	}
+	absent := false
+	var stored *agentprotocol.Assignment
+	var named agentstore.Named
+	var undecided, another bool
+	if err := retry.Until(ctx, a.logged("reading the assignment of workspace "+name), func(ctx context.Context) error {
+		return a.opts.Data.Update(ctx, func(tx *agentstore.Tx) (err error) {
+			stored, another, absent = nil, false, false
+			if operation != agentprotocol.OperationCreate {
+				if another, err = isAnother(tx, given); err != nil || another {
+					absent = given.Role == agentprotocol.RoleCreating
+					return err
+				}
+			}
+			assignment, err := tx.Assignment(name)
+			switch {
+			case err == nil && assignment.WorkspaceID == given.WorkspaceID:
+				stored = &assignment
+			case err != nil && !errors.Is(err, agentstore.ErrNotAssigned):
+				return err
+			}
+			if named, err = tx.Named(name); err != nil {
+				return err
+			}
+			undecided, err = tx.Undecided(name)
+			return err
+		})
 	}); err != nil {
 		return err
 	}
-	if part := outdated(given, newest); part != "" {
-		return fmt.Errorf("%w: %w", errOutdated, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated,
-			Message: fmt.Sprintf("a job has changed the %s of workspace %s since this command was made", part, given.Workspace)})
+	if absent {
+		// Its create has not made it, and a folder of its name is someone else's.
+		return &agentprotocol.Error{Kind: KindWorkspaceNotFound, Message: fmt.Sprintf("%v: %s", workspace.ErrNotFound, name)}
 	}
-	return nil
+	part := outdated(given, stored, named, a.record(name))
+	if another {
+		part = "folder"
+	}
+	switch {
+	case part != "":
+		a.looks.await(name)
+	case undecided:
+		part = "backup repository"
+	case !given.SelectionImported && changesBinding[operation]:
+		// The controller can have it once the binding is read.
+		if a.looks.await(name); a.looks.hasBinding(name) {
+			part = "policy selection"
+		}
+	}
+	if part == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errOutdated, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated,
+		Message: fmt.Sprintf("this host has a newer %s of workspace %s than this command", part, name)})
 }
 
-// outdated names the part of an assignment that a job has changed since it was
-// made, "" for none. These are the parts a job can change: a move-backup the backup
-// repository, a create, an upgrade and an apply-branch the applied version, and any
-// that provisions the selection it imports, the values and the Xolotl key. What
-// only a manager changes is not compared: the controller is the first to know it.
-func outdated(given, newest agentprotocol.Assignment) string {
+// isAnother says that the folder that is there is not the workspace that a command is of,
+// whose own has gone or is still to be made by its create. The folder is that workspace
+// otherwise, also when this host has not heard so before.
+func isAnother(tx *agentstore.Tx, given agentprotocol.Assignment) (bool, error) {
+	folder, err := tx.Folder(given.Workspace)
+	if err != nil || !folder.There {
+		return false, err
+	}
+	if ended, err := tx.Ended(given.WorkspaceID); err != nil || ended {
+		return ended, err
+	}
+	if given.Role == agentprotocol.RoleCreating {
+		return folder.ID != given.WorkspaceID, nil
+	}
+	_, err = tx.Take(given.Workspace, given.WorkspaceID, given.Role)
+	return false, err
+}
+
+// changesBinding are the operations that can change a workspace's binding, for which
+// the controller has to have its selection.
+var changesBinding = map[string]bool{
+	agentprotocol.OperationStart: true, agentprotocol.OperationRebuild: true, agentprotocol.OperationUpgrade: true,
+	agentprotocol.OperationApplyBranch: true, agentprotocol.OperationApplyPolicies: true,
+}
+
+// record is a workspace's applied record, nil for none that can be read.
+func (a *Agent) record(name string) *applied.Record {
+	folder, err := a.opts.HostRequests.Root.Folder(name)
+	if err != nil {
+		return nil
+	}
+	record, err := applied.Read(folder)
+	if err != nil {
+		return nil
+	}
+	return &record
+}
+
+// outdated names the part of a command's assignment that is older than what this host
+// has, "" for none. These are the parts a job can change: a move-backup the backup
+// repository, which the stored assignment has by the end of the job; a create, an
+// upgrade and an apply-branch the applied version, which the folder's record says; and
+// any that provisions the values and the Xolotl key, which this host named, and the
+// selection that is taken from the binding. What only a manager changes is not compared:
+// the controller is the first to know it.
+//
+// A command can also be newer than the stored assignment, which is on its way then. The
+// controller sends it again, and by then it is stored.
+func outdated(given agentprotocol.Assignment, stored *agentprotocol.Assignment, named agentstore.Named, record *applied.Record) string {
+	key, value := named.Lacks(given)
 	switch {
-	case repository(given) != repository(newest):
+	case stored != nil && repository(given) != repository(*stored):
 		return "backup repository"
-	case applied(given) != applied(newest):
-		return "applied version"
-	case given.SelectionRevision < newest.SelectionRevision, !maps.Equal(given.Values, newest.Values):
+	case stored != nil && given.SelectionRevision < stored.SelectionRevision:
 		return "policy selection"
-	case value(given.XolotlKey) != value(newest.XolotlKey):
+	case key:
 		return "Xolotl key"
+	case value:
+		return "set of values"
+	case record != nil && given.Template != nil && older(given.Applied, applied.Known(*record, given.Template.Source)):
+		return "applied version"
 	}
 	return ""
 }
@@ -63,11 +179,15 @@ func repository(a agentprotocol.Assignment) string {
 	return a.BackupRepository.ID
 }
 
-func applied(a agentprotocol.Assignment) [2]string {
-	if a.Applied == nil {
-		return [2]string{}
+// older says that the controller has not read the applied record that the folder has: it
+// has another commit, or another version of that commit. A version it does not know
+// is no older one.
+func older(given *agentprotocol.AppliedVersion, now applied.State) bool {
+	var has applied.State
+	if given != nil {
+		has = applied.State{Version: value(given.Version), Commit: value(given.Commit)}
 	}
-	return [2]string{value(a.Applied.Version), value(a.Applied.Commit)}
+	return has.Commit != now.Commit || has.Version != "" && now.Version != "" && has.Version != now.Version
 }
 
 func value(s *string) string {

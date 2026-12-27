@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -30,31 +32,39 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 	versions := []store.Version{{Version: "1.0.0", Tag: "1.0.0", Commit: strings.Repeat("a", 40)}, {Version: "1.1.0", Tag: "v1.1.0", Commit: strings.Repeat("b", 40)}}
 	if err := errors.Join(
 		f.data.Update(ctx, func(tx *store.Tx) error {
-			if err := tx.SetWorkspaceTemplate("alpha", "sample"); err != nil {
-				return err
-			}
-			return tx.SetAppliedVersion("alpha", store.AppliedVersion{Version: "0.9.0", Commit: strings.Repeat("9", 40)})
+			return errors.Join(
+				tx.ReadRecord("alpha", applied.Record{Source: "github.com/example-org/sample"}),
+				tx.SetAppliedVersion("alpha", store.AppliedVersion{Version: "0.9.0", Commit: strings.Repeat("9", 40)}),
+				tx.SetWorkspaceBackupRepository("alpha", "backups"))
 		}),
-		f.data.SetWorkspaceBackupRepository(ctx, "alpha", "backups"),
-		second(f.data.Identity(ctx, "alpha", []string{"team"}, &store.Key{Policy: "workspaces", Name: "alpha"})),
+		f.own.Update(ctx, func(tx *agentstore.Tx) error {
+			// Its first look can be still to come, which would give it its row.
+			return errors.Join(tx.Add(agentstore.Workspace{Name: "alpha"}), tx.SetNamed("alpha", agentstore.Named{Values: map[string]string{"team": "alpha"}, Key: "workspaces/alpha"}))
+		}),
 		second(f.data.SaveSelection(ctx, "alpha", []string{"ssh"}, 0, []string{"ssh"})),
 		second(f.data.RecordCheck(ctx, "sample", 0, versions, time.Now())),
 	); err != nil {
 		t.Fatal(err)
 	}
+	f.look(t)
 	commands := make(chan agentprotocol.StartJob, 1)
 	for name := range operations {
 		f.operations[name] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
 			commands <- command
-			return func(context.Context, *jobs.Run) error { return nil }, nil
+			return func(ctx context.Context, run *jobs.Run) error {
+				if command.Operation == agentprotocol.OperationCreate {
+					return run.Make(ctx, command.Assignment.WorkspaceID)
+				}
+				return nil
+			}, nil
 		}
 	}
 	const (
 		template = `"template":{"id":"sample","source":"github.com/example-org/sample","address":"gh:example-org/sample","runnerImage":"runner:sample","credential":{"githubApp":"example-org"}}`
 		backups  = `"backupRepository":{"id":"backups","name":"Backups","url":"https://github.com/example-org/backups.git","credential":{"sshKey":"ssh-ed25519 AAAA"}}`
-		alpha    = `{"workspace":"alpha","role":"active",` + template + `,` + backups + `,"policies":["ssh"],"selectionRevision":1,"values":{"team":"alpha"},"xolotlKey":"workspaces/alpha","applied":{"version":"0.9.0","commit":"9999999999999999999999999999999999999999"}}`
-		created  = `{"workspace":"new","role":"active",` + template + `,"backupRepository":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null},"policies":[],"selectionRevision":1,"values":{},"xolotlKey":null,"applied":null}`
-		bare     = `{"workspace":"beta","role":"active","template":null,"backupRepository":null,"policies":[],"selectionRevision":0,"values":{},"xolotlKey":null,"applied":null}`
+		alpha    = `{"workspace":"alpha","workspaceId":"","role":"active",` + template + `,` + backups + `,"policies":["ssh"],"selectionImported":true,"selectionRevision":1,"values":{"team":"alpha"},"xolotlKey":"workspaces/alpha","applied":{"version":"0.9.0","commit":"9999999999999999999999999999999999999999"}}`
+		created  = `{"workspace":"new","workspaceId":"","role":"creating",` + template + `,"backupRepository":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null},"policies":[],"selectionImported":true,"selectionRevision":1,"values":{},"xolotlKey":null,"applied":null}`
+		bare     = `{"workspace":"beta","workspaceId":"","role":"active","template":null,"backupRepository":null,"policies":[],"selectionImported":true,"selectionRevision":0,"values":{},"xolotlKey":null,"applied":null}`
 		current  = `{"version":"1.0.0","tag":"1.0.0","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
 		found    = `[` + current + `,{"version":"1.1.0","tag":"v1.1.0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`
 	)
@@ -82,6 +92,16 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		if snap := decode[jobs.Snapshot](t, data); command.JobID != snap.JobID || command.Operation != snap.Operation || command.MoveID != "" {
 			t.Errorf("%s: the host is told %s of %s, and the browser %s of %s", c.request, command.Operation, command.JobID, snap.Operation, snap.JobID)
 		}
+		if err := f.data.Update(t.Context(), func(tx *store.Tx) error {
+			id, err := tx.WorkspaceID(command.Assignment.Workspace)
+			if id == "" || id != command.Assignment.WorkspaceID {
+				t.Errorf("%s: the host is told of the workspace %q, not %q", c.request, command.Assignment.WorkspaceID, id)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		command.Assignment.WorkspaceID = ""
 		assignment, _ := json.Marshal(command.Assignment)
 		parameters, _ := json.Marshal(command.Parameters)
 		if string(assignment) != c.assignment || string(parameters) != c.parameters {
@@ -112,7 +132,7 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 			return nil, errors.New("asked twice")
 		}
 		asked++
-		if claimed, err := f.data.Claimed(ctx, "new"); err != nil || !claimed {
+		if creates, err := f.data.Creates(ctx); err != nil || len(creates) != 1 || creates[0].Workspace != "new" {
 			t.Errorf("the agent is asked before the name is taken: %v", err)
 		}
 		second = true
@@ -133,13 +153,61 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 	if asked != 2 {
 		t.Errorf("the agent was asked %d times", asked)
 	}
-	// A folder Menagerie's data does not have yet has the name too.
+	// A folder that someone else made has the name too.
 	if err := os.Mkdir(filepath.Join(f.root, "new"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	f.look(t)
 	if resp, data := f.do(t, "POST", "/api/jobs", request); resp.StatusCode != http.StatusConflict || asked != 2 {
 		t.Errorf("a name a folder has: %d %s", resp.StatusCode, data)
 	}
+	// So has one that is not discovered yet, because Docker Engine is away.
+	f.rt.fails(errors.New("no daemon"))
+	if err := os.Mkdir(filepath.Join(f.root, "later"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.look(t)
+	if resp, data := f.do(t, "POST", "/api/jobs", strings.Replace(request, `"new"`, `"later"`, 1)); resp.StatusCode != http.StatusConflict || asked != 2 {
+		t.Errorf("a name a folder has while Docker Engine is away: %d %s", resp.StatusCode, data)
+	}
+}
+
+// TestAJobOnAWorkspaceThatIsBeingCreatedIsForItsHostToRefuse asks for a job while a create
+// runs: before it has made the folder there is no such workspace, and from then on it is
+// busy, also before the agent has reported the folder.
+func TestAJobOnAWorkspaceThatIsBeingCreatedIsForItsHostToRefuse(t *testing.T) {
+	f := newFixture(t, nil)
+	f.register(t)
+	makes, made, ends := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	f.operations["create"] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+		return func(ctx context.Context, run *jobs.Run) error {
+			<-makes
+			err := run.Make(ctx, command.Assignment.WorkspaceID)
+			close(made)
+			select {
+			case <-ends:
+			case <-ctx.Done():
+			}
+			return err
+		}, nil
+	}
+	resp, data := f.do(t, "POST", "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample"}`)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("create: %d %s", resp.StatusCode, data)
+	}
+	create := decode[jobs.Snapshot](t, data).JobID
+	starts := func(status int, want string) {
+		t.Helper()
+		if resp, data := f.do(t, "POST", "/api/jobs", `{"operation":"start","workspace":"new"}`); resp.StatusCode != status || !strings.Contains(string(data), want) {
+			t.Errorf("start: %d %s, not %d with %s", resp.StatusCode, data, status, want)
+		}
+	}
+	starts(http.StatusNotFound, `"workspace-not-found"`)
+	close(makes)
+	<-made
+	starts(http.StatusConflict, `"activeJobId":"`+create+`"`)
+	close(ends)
+	f.settle(t)
 }
 
 // TestAHostThatIsAwayRefuses cuts the connection: a job, an answer and a
@@ -253,7 +321,9 @@ func TestACancelledCreateIsGoneWhenTheBrowserHearsIt(t *testing.T) {
 		t.Errorf("a job that does not wait: %d %s", resp.StatusCode, data)
 	}
 	job := f.waiting(t, "new")
-	if err := f.data.BeginCreateFrom(t.Context(), "new", job, "", ""); err != nil {
+	if err := f.data.Update(t.Context(), func(tx *store.Tx) error {
+		return tx.BeginCreate(store.Create{Workspace: "new", Host: "local", Job: job, Process: "process"}, "", "")
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if resp, data := f.do(t, "POST", "/api/jobs/"+job+"/cancel", ""); resp.StatusCode != http.StatusNoContent {

@@ -112,7 +112,7 @@ func TestAnSSHTemplateOffersOnlyItsOwnKeyThroughTheTemplateService(t *testing.T)
 	}
 	service := templates.New(socket)
 	hosts := connectTemplateTestHost(t, workspaces, service, &gitcreds.Source{Socket: agentPath})
-	r := &registry.Registry{Data: data, Hosts: hosts, Root: workspaces}
+	r := &registry.Registry{Data: data, Hosts: hosts}
 	address := host.URL("kit.git")
 	fingerprint := ssh.FingerprintSHA256(chosen)
 

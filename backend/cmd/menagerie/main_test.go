@@ -246,14 +246,13 @@ func TestServerServesTheEmbeddedUI(t *testing.T) {
 	}
 }
 
-// testData is Menagerie's data in a folder of the test's own.
 // sampleData is Menagerie's data with the template sample registered.
 func sampleData(t *testing.T) *store.Store {
 	t.Helper()
 	data := testData(t)
 	_, err := data.RegisterTemplate(context.Background(), store.Template{ID: "sample", Name: "Sample",
 		Address: "https://git.example.invalid/example-org/sample", Source: "https://git.example.invalid/example-org/sample",
-		CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil)
+		CurrentVersion: "1.0.0", CurrentTag: "1.0.0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,6 +264,7 @@ func sampleData(t *testing.T) *store.Store {
 	return data
 }
 
+// testData is the controller's data in a folder of the test's own.
 func testData(t *testing.T) *store.Store {
 	t.Helper()
 	data, err := store.Open(filepath.Join(t.TempDir(), "state", "menagerie.db"))

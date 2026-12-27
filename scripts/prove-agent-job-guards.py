@@ -17,11 +17,14 @@ JOBS = "backend/internal/jobs"
 API = "backend/internal/api"
 AGENT_JOBS = AGENT + "/jobs.go"
 ASSIGNMENT = AGENT + "/assignment.go"
+LOOKS = AGENT + "/looks.go"
 AGENT_EVENTS = AGENT + "/events.go"
 AGENT_MAIN = AGENT + "/agent.go"
-STORE = "backend/internal/store"
+NAMES = CONTROLLER + "/names.go"
+REPORTS = CONTROLLER + "/reports.go"
 ALERTS = "backend/internal/alerts"
 LIFE = CONTROLLER + "/life.go"
+ASSIGNER = CONTROLLER + "/assigner.go"
 COPY = CONTROLLER + "/job.go"
 CLOCK = CONTROLLER + "/clock.go"
 ALERTING = CONTROLLER + "/alerts.go"
@@ -41,6 +44,7 @@ SELECTION = API + "/selection.go"
 TABLE = "TestWhatHappensToAJob"
 # The same, of each two things that can happen in turn.
 TURN = "TestWhatHappensToAJobInTurn"
+RETURNED = "TestTheReturnOfTheRootHasItsPoliciesTried"
 
 # name, file, the text it replaces (once), its replacement, the test it fails,
 # and that test's package when it is not the file's.
@@ -53,16 +57,16 @@ MUTANTS = [
     ("an-interrupted-start-decides-nothing", AGENT_JOBS, "(ctx.Err() != nil || errors.Is(err, errOutdated))", "errors.Is(err, errOutdated)", "TestAStartTheSessionInterruptedIsDecidedAnew"),
     # A job never works from an assignment older than what a job has changed.
     ("an-outdated-assignment-decides-nothing", AGENT_JOBS, "(ctx.Err() != nil || errors.Is(err, errOutdated))", "ctx.Err() != nil", "TestAnOutdatedAssignmentDecidesNothing"),
-    ("compares-the-repository", ASSIGNMENT, "case repository(given) != repository(newest):", "case false:", "TestAnOutdatedAssignmentDecidesNothing"),
-    ("compares-the-applied-version", ASSIGNMENT, "case applied(given) != applied(newest):", "case false:", "TestAnOutdatedAssignmentDecidesNothing"),
-    ("compares-the-selection", ASSIGNMENT, "given.SelectionRevision < newest.SelectionRevision, ", "", "TestAnOutdatedAssignmentDecidesNothing"),
-    ("compares-the-values", ASSIGNMENT, ", !maps.Equal(given.Values, newest.Values):", ", false && !maps.Equal(given.Values, newest.Values):", "TestAnOutdatedAssignmentDecidesNothing"),
-    ("compares-the-key", ASSIGNMENT, "case value(given.XolotlKey) != value(newest.XolotlKey):", "case false:", "TestAnOutdatedAssignmentDecidesNothing"),
-    ("a-newer-selection-is-not-outdated", ASSIGNMENT, "given.SelectionRevision < newest.SelectionRevision", "given.SelectionRevision != newest.SelectionRevision", "TestAnOutdatedAssignmentDecidesNothing"),
+    ("compares-the-repository", ASSIGNMENT, "case stored != nil && repository(given) != repository(*stored):", "case false:", "TestAnOutdatedAssignmentDecidesNothing"),
+    ("compares-the-applied-version", ASSIGNMENT, "case record != nil && given.Template != nil && older(", "case false && older(", "TestAnOutdatedAssignmentDecidesNothing"),
+    ("compares-the-selection", ASSIGNMENT, "case stored != nil && given.SelectionRevision < stored.SelectionRevision:", "case false:", "TestAnOutdatedAssignmentDecidesNothing"),
+    ("compares-the-values", ASSIGNMENT, "\tcase value:\n", "\tcase false && value:\n", "TestAnOutdatedAssignmentDecidesNothing"),
+    ("compares-the-key", ASSIGNMENT, "\tcase key:\n", "\tcase false && key:\n", "TestAnOutdatedAssignmentDecidesNothing"),
+    ("a-newer-selection-is-not-outdated", ASSIGNMENT, "given.SelectionRevision < stored.SelectionRevision", "given.SelectionRevision != stored.SelectionRevision", "TestAnOutdatedAssignmentDecidesNothing"),
     ("an-assignment-holds-as-the-slot-is-taken", ENGINE, "if after != nil && m.ended[workspace] != *after {", "if false && after != nil {", "TestAnAssignmentHoldsAsTheJobTakesTheSlot", AGENT),
     ("a-job-rests-on-what-its-caller-found", ENGINE, "if after != nil && m.ended[workspace] != *after {", "if false && after != nil {", "TestAJobRestsOnWhatItsCallerFound"),
     ("a-free-slot-is-taken", ENGINE, "\treturn m.start(nil, id,", "\tended := m.Ended(workspace)\n\treturn m.start(&ended, id,", "TestAFreeSlotIsTaken"),
-    ("an-assignment-that-cannot-be-read-decides-nothing", ASSIGNMENT, "newest, err = a.opts.Assigned(ctx, given.Workspace)\n\t\treturn err\n", "newest, err = a.opts.Assigned(ctx, given.Workspace)\n\t\treturn nil\n", "TestAnAssignmentThatCannotBeReadDecidesNothing"),
+    ("an-assignment-that-cannot-be-read-decides-nothing", LOOKS, "\terr := retry.Until(ctx, l.a.logged(\"reading what the host holds for workspace \"+workspace), ", "\terr := func(do func(context.Context) error) error { return do(ctx) }(", "TestAnAssignmentThatCannotBeReadDecidesNothing"),
     ("busy-names-the-job", AGENT_JOBS, ", ActiveJobID: busy.ActiveJobID}", "}", "TestARepeatedStartIsAnsweredAsTheFirst"),
     # An answer is taken once.
     ("an-answer-is-taken-once", AGENT_JOBS, "\tgiven := a.answers[p.AnswerID]\n", "\tvar given *answer\n", "TestAnAnswerIsTakenOnce"),
@@ -104,8 +108,8 @@ MUTANTS = [
     ("a-process-that-is-gone-gets-no-job", COMMANDS, "\tif errors.Is(err, agentsession.ErrNotSent) {\n\t\tc.happen(job, happened{h: isCut})\n\t\treturn\n\t}\n", "", "TestAnAgentThatRestartsWhileItsCommandIsPreparedGetsNone"),
     ("a-replaced-process-settles-its-create", COMMANDS, "\tif errors.Is(err, agentsession.ErrNotSent) {\n\t\tc.happen(job, happened{h: isCut})\n\t\treturn\n\t}\n", "", "TestAnAgentIsReplacedWhileACreateIsAdmitted"),
     # The host of a workspace.
-    ("a-host-is-looked-up-until-it-is-found", SESSIONS, "errors.Is(err, workspace.ErrNotFound)", "(err != nil || errors.Is(err, workspace.ErrNotFound))", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
-    ("a-workspace-of-no-host-is-left-out", SESSIONS, "errors.Is(err, workspace.ErrNotFound)", "(false && errors.Is(err, workspace.ErrNotFound))", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
+    ("a-host-is-looked-up-until-it-is-found", SESSIONS, "\terr := retry.Until(ctx, c.logged(\"finding the host of workspace \"+name), ", "\t_ = retry.Until\n\terr := func(do func(context.Context) error) error { return do(ctx) }(", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
+    ("a-workspace-that-is-gone-is-its-hosts", SESSIONS, "(on == host || on == \"\")", "on == host", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
     ("a-command-needs-its-workspaces-host", COMMANDS, "\tif err != nil {\n\t\tc.happen(job, happened{h: cannotBeSent, refusal: err})\n\t\treturn job\n\t}\n\ts, open", "\t_ = err\n\ts, open", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
     # A cancellation needs the agent's word and the job's end, in either order.
     ("an-end-does-not-answer-a-cancellation", LIFE, "\t\tif s == cancelling {\n\t\t\treturn unanswered\n", "\t\tif false {\n\t\t\treturn unanswered\n", "TestAnInterviewThatEndedByItselfIsNotCancelled"),
@@ -124,31 +128,30 @@ MUTANTS = [
     ("an-ended-create-is-released", LIFE, "h == getsEnd || h == getsResult || ", "", TABLE),
     ("a-cancelled-create-is-released", LIFE, " || h == restarts && s == cancelled", "", TABLE),
     ("a-lost-create-keeps-its-name", LIFE, "h == restarts && s == cancelled", "h == restarts", TABLE),
-    ("a-create-releases-its-own-name", STORE + "/workspaces.go", "` AND created_by IS ?`", "` AND (1 OR created_by IS ?)`", TABLE, CONTROLLER),
-    ("an-earlier-create-leaves-a-later-one", STORE + "/workspaces.go", "` AND created_by IS ?`", "` AND (1 OR created_by IS ?)`", "TestAnEarlierCreateLeavesTheNameToALaterOne", CONTROLLER),
-    ("a-create-of-an-earlier-release-is-nobodys", STORE + "/workspaces.go", "` AND created_by IS ?`", "` AND (1 OR created_by IS ?)`", "TestSchemaEightUpgradesKeepingWorkspacesAndUnfinishedCreates"),
-    ("a-create-marks-its-own-folder", STORE + "/workspaces.go", "WHERE name = ? AND created_by IS ?`, name", "WHERE name = ? AND (1 OR created_by IS ?)`, name", "TestACreateEndsOnlyItsOwnData"),
-    ("released-before-the-end-is-shown", LIFE, "\t\tc.release(job, x)\n\t\treturn true\n", "\t\tjob.released = true\n\t\tc.spawn(func() { _ = c.opts.Data.AbandonCreate(c.ctx, job.workspace, job.id) })\n", TABLE),
-    ("a-busy-database-keeps-no-name", LIFE, "\t\tif err := retry.Until(c.ctx,", "\t\t_ = retry.Until\n\t\tonce := func(ctx context.Context, _ func(error), do func(context.Context) error) error { return do(ctx) }\n\t\tif err := once(c.ctx,", TABLE),
+    ("a-create-releases-its-own-name", NAMES, "\tcase x.host == \"\" && create.Job != x.job:\n", "\tcase false:\n", TABLE),
+    ("an-earlier-create-leaves-a-later-one", NAMES, "\tcase x.host == \"\" && create.Job != x.job:\n", "\tcase false:\n", "TestAnEarlierCreateLeavesTheNameToALaterOne"),
+    ("a-create-of-an-earlier-release-is-nobodys", NAMES, "create.Workspace != \"\" && create.Process != x.process", "create.Process != \"\" && create.Process != x.process", "TestACreateOfAnEarlierReleaseIsSettledByTheFirstInventory"),
+    ("released-before-the-end-is-shown", LIFE, "\t\tif before != nil {\n\t\t\tc.hold(job, x, before)\n\t\t\treturn true\n\t\t}\n", "\t\t_ = before\n", TABLE),
+    ("a-busy-database-keeps-no-name", REPORTS, "\t\tif err := retry.Until(r.c.ctx, r.c.logged(change.what), ", "\t\t_ = retry.Until\n\t\tif err := func(do func(context.Context) error) error { return do(r.c.ctx) }(", TABLE),
     ("what-follows-waits-behind-the-release", LIFE, "\tif job.held != nil {\n", "\tif false {\n", TURN),
     # Commands.
     ("a-command-outlives-who-sent-it", COMMANDS, "\tif err := c.settled(ctx, job); err != nil {\n\t\treturn nil, err\n\t}\n", "\tif err := c.settled(ctx, job); err != nil {\n\t\tjob.mu.Lock()\n\t\tdefer job.mu.Unlock()\n\t\tc.forget(job)\n\t\treturn nil, err\n\t}\n", TABLE),
     ("a-command-is-sent-again", COMMANDS, "if !errors.Is(err, agentsession.ErrEnded) && !errors.Is(err, agentsession.ErrNotSent) {", "if true {", "TestACommandOnASessionThatEndsIsNotLost"),
     ("a-lost-command-is-sent-again", COMMANDS, "\tif errors.Is(err, agentsession.ErrEnded) {\n", "\tif false {\n", "TestALostStartRunsOnce"),
     ("an-answer-only-to-the-same-process", COMMANDS, "\t\tif s.Hello().ProcessID != job.process {\n", "\t\tif false {\n", "TestARequestAboutAJobOfAGoneProcessIsRefused"),
-    ("a-command-has-the-present-assignment", COMMANDS, "\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tif start.Assignment, err = c.present(job.workspace); err != nil {\n", "\tfirst, unread := c.present(job.workspace)\n\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tif start.Assignment, err = first, unread; err != nil {\n", "TestARepeatedCommandHasThePresentAssignment"),
-    ("an-outdated-command-is-sent-again", COMMANDS, "refused.Kind == agentprotocol.KindAssignmentOutdated:", "refused.Kind == \"\":", TABLE),
+    ("a-command-has-the-present-assignment", COMMANDS, "\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = c.present(job.workspace)\n", "\tfirst, unread := c.present(job.workspace)\n\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = first, unread\n", "TestARepeatedCommandHasThePresentAssignment"),
+    ("an-outdated-command-is-sent-again", COMMANDS, "refused.Kind == agentprotocol.KindAssignmentOutdated && job.again():", "refused.Kind == \"\" && job.again():", TABLE),
     ("it-is-sent-each-time", LIFE, "\t\t\t\t\tc.sendStart(job, x.session)\n", "", "TestARepeatedCommandHasThePresentAssignment"),
-    ("a-busy-database-delays-a-command", COMMANDS, "\terr = retry.Until(c.ctx,", "\t_ = retry.Until\n\tonce := func(ctx context.Context, _ func(error), do func(context.Context) error) error { return do(ctx) }\n\terr = once(c.ctx,", "TestACommandWaitsForItsAssignment"),
+    ("a-busy-database-delays-a-command", COMMANDS, "\tif err := retry.Until(c.ctx, c.logged(\"reading the assignment", "\t_ = retry.Until\n\tonce := func(ctx context.Context, _ func(error), do func(context.Context) error) error { return do(ctx) }\n\tif err := once(c.ctx, c.logged(\"reading the assignment", "TestACommandWaitsForItsAssignment"),
     ("a-busy-job-can-be-opened", COMMANDS, "\t\tif err := c.settled(ctx, holder); err != nil {\n\t\t\treturn err\n\t\t}\n\t\tif _, known := holder.look(); known {\n\t\t\treturn refusal\n\t\t}\n", "\t\treturn refusal\n", "TestTheJobThatKeepsAWorkspaceBusyCanBeOpened"),
     ("no-id-that-cannot-be-opened", COMMANDS, "if _, known := holder.look(); known {", "if true {", TABLE),
     ("a-stop-answers-who-waits", COMMANDS, "\tcase <-c.ctx.Done():\n\t\terr = ErrOffline\n", "", TABLE),
     ("a-stop-answers-who-awaits-the-host", SESSIONS, "\t\tcase <-c.ctx.Done():\n\t\t\treturn nil, ErrOffline\n", "", "TestAStoppedControllerAnswersWhoWaits"),
-    ("offline-before-the-data", COMMANDS, "\tif !open {\n", "\tif !open {\n\t\t_ = c.opts.Data.Update(ctx, func(tx *store.Tx) error { _, err := command.Prepare(tx, job.id); return err })\n", "TestNothingIsRecordedForAHostThatIsAway"),
+    ("offline-before-the-data", COMMANDS, "\tif !open {\n", "\tif !open {\n\t\t_ = c.opts.Data.Update(ctx, func(tx *store.Tx) error { _, err := command.Prepare(tx, store.Create{Workspace: job.workspace, Host: host, Job: job.id}); return err })\n", "TestNothingIsRecordedForAHostThatIsAway"),
     ("asks-for-the-events-it-lacks", SESSIONS, "\t\tif !lacks {\n", "\t\tif after >= 0 || !lacks {\n", "TestTheStreamGoesOnAcrossACut"),
     ("a-restarted-controller-asks-too", SESSIONS, "\t\tif !lacks {\n", "\t\tif after == 0 || !lacks {\n", "TestARestartedControllerGetsTheJobsBack"),
     ("only-its-own-hosts-jobs", SESSIONS, "if job == nil || job.host != host || job.process != process {", "if false {", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
-    ("only-its-own-workspaces", SESSIONS, "!listed && c.holds(host, workspace)", "!listed", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
+    ("only-its-own-workspaces", SESSIONS, "!listed && c.holds(ctx, host, workspace)", "!listed", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
     # What the API says of a job is of one moment.
     ("shown-with-its-first-event", COMMANDS, "\t_, known := job.look()\n\treturn job, known\n", "\t_, _ = job.look()\n\treturn job, true\n", "TestALostStartRunsOnce"),
     ("the-active-job-has-not-ended", COMMANDS, "known && !snap.State.Terminal() &&", "known &&", "TestAJobIsShownAsItsAgentHasIt"),
@@ -157,24 +160,32 @@ MUTANTS = [
     ("the-newest-job-is-the-active-one", COMMANDS, "b.CreatedAt.Compare(a.CreatedAt)", "a.CreatedAt.Compare(b.CreatedAt)", "TestTheNewestUnfinishedJobIsTheActiveOne"),
     # What is queued.
     ("policies-are-tried-after-a-job", LIFE, "\tif to.over() && !from.over() || from == toldEnded && to == gone {\n", "\tif from == toldEnded && to == gone {\n", TABLE),
-    ("policies-are-tried-when-the-host-connects", SESSIONS, "\tc.policies.tryOn(s.Host())\n", "", TABLE),
+    ("policies-are-tried-when-the-host-connects", SESSIONS, "\tc.policies.tryOn(ctx, s.Host())\n", "", TABLE),
     # What was not sent, and what may have been.
     ("a-command-is-sent-from-its-first-write-on", COMMANDS, "\t\t\tif !c.happen(job, happened{h: isSent}) {\n\t\t\t\treturn errOver\n\t\t\t}\n", "", TABLE),
     ("the-session-decides-that-it-is-sent", COMMANDS, "\t\treturn agentsession.CallIf(c.ctx, s, start, func() error {\n\t\t\tif !c.happen(job, happened{h: isSent}) {", "\t\tsent := c.happen(job, happened{h: isSent})\n\t\treturn agentsession.CallIf(c.ctx, s, start, func() error {\n\t\t\tif !sent {", "TestACommandThatWasNeverSentGoesWithItsSession"),
     ("an-unsent-job-goes-with-its-session", SESSIONS, "\t\tc.happen(job, happened{h: isCut})\n", "\t\t_ = job\n", TABLE),
     ("an-unsent-job-goes-with-its-process", LIFE, "(h == isCut || h == restarts)", "h == isCut", "TestARestartBeforeTheCommandWasSentLeavesNoJob"),
     ("a-sent-job-does-not-go", LIFE, "return s == chosen && (h", "return (s == chosen || s == sent) && (h", TABLE),
-    ("an-unsent-create-is-released", LIFE, "s.unsent(h) || h == getsEnd", "h == getsEnd", TABLE),
-    ("an-unsent-policy-change-stays-queued", LIFE, "from.unsent(x.h) || errors.As", "errors.As", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("an-unsent-create-is-released", LIFE, "h == isRefused && !s.known() || s.unsent(h)", "h == isRefused && !s.known()", TABLE),
+    ("an-unsent-policy-change-stays-queued", LIFE, " || from.unsent(x.h) ||\n\t\terrors.As", " ||\n\t\terrors.As", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("so-does-one-that-lacks-the-root", LIFE, " && refused.Kind == kindWorkspaceBusy || lacksRoot(x.refusal)\n", " && refused.Kind == kindWorkspaceBusy\n", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("which-is-tried-when-the-root-is-back", REPORTS, "\t\t\t\tif m.Host.WorkspaceRootProblem == nil {\n\t\t\t\t\tr.c.spawn(", "\t\t\t\tif false {\n\t\t\t\t\tr.c.spawn(", "TestPoliciesWaitForTheRoot"),
+    ("and-not-before", REPORTS, "\t\t\t\tif m.Host.WorkspaceRootProblem == nil {\n\t\t\t\t\tr.c.spawn(", "\t\t\t\tif true {\n\t\t\t\t\tr.c.spawn(", RETURNED),
+    ("alone", QUEUE, "q != nil && q.rootless {", "q != nil {", RETURNED),
+    ("also-when-it-is-back-before-the-refusal", QUEUE, "q.rootless && q.back {", "false && q.back {", RETURNED),
+    ("and-one-whose-job-lost-the-root", LIFE, "x.lostRoot() {\n", "false && x.lostRoot() {\n", RETURNED),
+    ("nothing-starts-by-itself-before-the-first-assignments", COMMANDS, "command.Queued && p != nil {", "false && p != nil {", "TestPoliciesWaitForTheFirstAssignments"),
     ("who-waits-for-an-unsent-job-hears-of-the-host", LIFE, "\t\tif from.unsent(x.h) {\n\t\t\tjob.refusal = ErrOffline\n\t\t}\n", "", TABLE),
     ("an-outdated-command-is-unsent-again", LIFE, "\t\tif s == sent {\n\t\t\treturn chosen\n\t\t}\n", "", TABLE),
-    ("nothing-is-sent-for-an-ended-job", LIFE, "\tif x.h == isSent && from.over() {\n\t\treturn false\n\t}\n", "", TURN),
+    ("nothing-is-sent-for-an-ended-job", LIFE, "\tif x.h == isSent && from.over() {\n\t\treturn false\n\t}\n", "", "TestACommandOfAJobThatEndedIsNotSentAgain"),
     ("nothing-is-sent-while-a-name-is-released", LIFE, "\tif job.held != nil && x.h == isSent {\n\t\t// What holds the job ends it.\n\t\treturn false\n\t}\n", "", "TestNothingIsSentForAJobThatEnds"),
     ("an-outdated-reply-as-the-session-ends", LIFE, "\t\t\t\t\tc.sendStart(job, x.session)\n", "\t\t\t\t\tif now, open := c.sessions.Session(job.host); open {\n\t\t\t\t\t\tc.sendStart(job, now)\n\t\t\t\t\t}\n", "TestAnOutdatedReplyComesAsTheSessionEnds"),
     ("a-chosen-command-belongs-to-its-session", COMMANDS, "\tif errors.Is(err, agentsession.ErrNotSent) {\n\t\tc.happen(job, happened{h: isCut})\n\t\treturn\n\t}\n\tif errors.Is(err, agentsession.ErrEnded) {", "\tif errors.Is(err, agentsession.ErrNotSent) || errors.Is(err, agentsession.ErrEnded) {", "TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody"),
     ("a-command-is-not-sent-to-another-process", COMMANDS, "\t\tif s.Hello().ProcessID != job.process {\n", "\t\tif false {\n", "TestACommandOnASessionThatEndsIsNotLost"),
     ("policies-stay-queued-while-busy", LIFE, "refused.Kind == kindWorkspaceBusy", "refused.Kind == \"\"", "TestPoliciesAreOwnedUntilTheAgentDecides"),
-    ("policies-stay-queued-while-the-host-is-away", LIFE, "return x.h == cannotBeSent || ", "return ", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("policies-stay-queued-while-the-host-is-away", LIFE, "return x.h == cannotBeSent && ", "return false && ", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("policies-of-a-workspace-that-is-gone-are-dropped", LIFE, "!errors.Is(x.refusal, workspace.ErrNotFound)", "!errors.Is(nil, workspace.ErrNotFound)", "TestAQueuedSelectionIsAppliedOnce"),
     ("policies-stay-queued-without-their-manager", QUEUE, "\tcase <-ctx.Done():\n", "\tcase <-ctx.Done():\n\t\tc.policies.mu.Lock()\n\t\tdelete(c.policies.queued, workspace)\n\t\tc.policies.mu.Unlock()\n", "TestASelectionStaysQueuedWithoutItsManager"),
     ("decided-policies-are-not-tried-again", QUEUE, "q.wanted, q.tried, q.waiting = false, false, nil", "q.tried, q.waiting = false, nil", "TestPoliciesAreOwnedUntilTheAgentDecides"),
     ("a-slot-that-was-free-too-soon-counts", QUEUE, "\tq.tried = true\n\tif !q.trying {\n", "\tif !q.trying {\n\t\tq.tried = true\n", "TestPoliciesAreOwnedUntilTheAgentDecides"),
@@ -193,10 +204,12 @@ MUTANTS = [
     ("a-delivery-does-not-wait-for-a-record", WEBHOOK, "recording.Go(func() { a.attempted(w.stop) })", "a.attempted(w.stop)", "TestABusyDatabaseSendsNoAlertTwice", CONTROLLER),
     ("a-dropped-alert-was-not-attempted", WEBHOOK, "\t\tif w.stop.Err() == nil {\n", "\t\tif true {\n", "TestAnAlertSaysOnceItsDeliveryWasTried"),
     ("the-queue-is-bounded", WEBHOOK, "make(chan queued, QueueSize)", "make(chan queued, 10*QueueSize)", "TestAlertsThatFoundTheQueueFullAreSentByTheNextController", CONTROLLER),
-    ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "c.opts.Data.KeepAlerts(ctx, s.Host(), nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
-    ("records-go-with-the-agents-process", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
-    ("a-late-record-goes-with-the-next-process", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "error(nil)", "TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext"),
-    ("an-alert-is-remembered-while-the-controller-runs", SESSIONS, "\tif err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err", "\tc.mu.Lock()\n\tclear(c.raised)\n\tc.mu.Unlock()\n\tif err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err", "TestAReplacedAgentsHeldResultSendsNoAlertTwice"),
+    ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID)", "c.opts.Data.KeepJobs(ctx, s.Host(), \"\")", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("records-go-with-the-agents-process", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("a-late-record-goes-with-the-next-process", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID)", "error(nil)", "TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext"),
+    ("an-alert-is-remembered-while-the-controller-runs", SESSIONS, "\tif err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID); err", "\tc.mu.Lock()\n\tclear(c.raised)\n\tc.mu.Unlock()\n\tif err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID); err", "TestAReplacedAgentsHeldResultSendsNoAlertTwice"),
+    ("what-a-session-records-as-it-starts-is-of-its-process", LIFE, "c.alert(job.host, job.process, a)", "c.alert(job.host, \"\", a)", "TestWhatIsRecordedAsASessionStartsStays"),
+    ("so-is-what-became-of-a-request", ASSIGNER, "Process: process, ", "", "TestWhatIsRecordedAsASessionStartsStays"),
     ("only-a-failure-is-alerted", COPY, "if data.State == jobs.Failed {", "if true {", "TestAnAlertIsSentOnceForAJob"),
     # The time a job ran.
     ("the-start-is-the-first-events", COPY, "\t\tj.created = event.At\n", "\t\tj.created = time.Now()\n", "TestARestartedControllerGetsTheJobsBack"),
@@ -213,8 +226,8 @@ MUTANTS = [
     ("a-job-started-on-retry-is-judged", LIFE, "\tc.watch(job)\n", "", "TestAJobThatStartedOnRetryIsWatched"),
     ("judged-at-each-event", COPY, "\t\t\traised = j.warn(j.ran)\n", "", "TestAJobThatRunsForLongIsAlertedOnce"),
     # The API.
-    ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreateFrom(req.Workspace, req.job, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
-    ("a-name-is-taken-once", REQUESTS, "\tcase exists:\n", "\tcase false && exists:\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
+    ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreate(req.asked, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
+    ("a-folder-has-its-name-before-it-is-found", REQUESTS, "\tcase there && report.HasFolder() && (on == \"\" || on == req.asked.Host):\n", "\tcase false && there && report.HasFolder():\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     # What is chosen for a workspace is checked against its host's grant.
     ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(ctx, name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
     ("a-create-asks-for-its-own-workspace", SELECTION, "s.workspacePolicyNames(ctx, req.Workspace)", "s.workspacePolicyNames(ctx, \"alpha\")", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),

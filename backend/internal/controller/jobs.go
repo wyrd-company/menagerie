@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -18,6 +19,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // ErrNoJob means that no job has that ID.
@@ -36,11 +38,18 @@ var errOver = errors.New("the job has ended")
 type Command struct {
 	Workspace string
 	Operation string
+	// Host is where a create is to make the workspace, "" for the only host. The data
+	// say where any other workspace is.
+	Host string
 	// Prepare checks the request against the data, records what has to stand
 	// before the host is asked, and returns the operation's parameters. What it
-	// records belongs to the job. Its error is Start's. It is nil for a command
-	// with no parameters that needs none of this.
-	Prepare func(tx *store.Tx, job string) (agentprotocol.Parameters, error)
+	// records belongs to the job: asked names it as a create would. Its error is
+	// Start's. It is nil for a command with no parameters that needs none of this.
+	Prepare func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error)
+	// Queued says that it is started by itself, as something that it waited for has come. It
+	// waits until the first assignments of the host's session are over too: reports are taken
+	// before that, and the agent refuses what differs from the assignments that it had before.
+	Queued bool
 }
 
 // Start has the agent of the workspace's host run a job, and returns it when it
@@ -89,7 +98,10 @@ func wait[T any](ctx context.Context, c *Controller, done <-chan T) (T, error) {
 
 // ask makes a job of a command, which is the controller's from then on.
 func (c *Controller) ask(ctx context.Context, command Command) *Job {
-	host, err := c.opts.WorkspaceHost(ctx, command.Workspace)
+	host, err := command.Host, error(nil)
+	if host == "" {
+		host, err = c.WorkspaceHost(ctx, command.Workspace)
+	}
 	job := c.newJob(agentprotocol.NewID(), command.Workspace, host, "")
 	job.operation = command.Operation
 	if err != nil {
@@ -101,10 +113,19 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
 		return job
 	}
+	if p := c.on(host); command.Queued && p != nil {
+		select {
+		case <-p.assigned:
+		case <-c.ctx.Done():
+		}
+	}
 	job.process, job.session, job.parameters = s.Hello().ProcessID, s, agentprotocol.NoParameters{}
 	if command.Prepare != nil {
 		if err := c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
-			job.parameters, err = command.Prepare(tx, job.id)
+			if job.parameters, err = command.Prepare(tx, store.Create{Workspace: job.workspace, Host: host, Job: job.id, Process: job.process}); err != nil {
+				return err
+			}
+			job.of, err = tx.WorkspaceID(job.workspace)
 			return err
 		}); err != nil {
 			c.happen(job, happened{h: cannotBeSent, refusal: err})
@@ -123,7 +144,15 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 	send := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {
 		s = on
 		start := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
-		if start.Assignment, err = c.present(job.workspace); err != nil {
+		start.Assignment, err = c.present(job.workspace)
+		if err == nil && job.of != "" && job.of != start.Assignment.WorkspaceID {
+			err = fmt.Errorf("%w: %s, whose folder has gone; another of the name is there by now", workspace.ErrNotFound, job.workspace)
+		}
+		if now, _ := c.sessions.Session(job.host); errors.Is(err, workspace.ErrNotFound) && now != on {
+			// The host was away since, and what the agent reported when it was back ended it.
+			return none, agentsession.ErrNotSent
+		}
+		if err != nil {
 			return none, err
 		}
 		// The session calls this right before it writes, with no lock of its own. It
@@ -147,20 +176,33 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 	var refused *agentprotocol.Error
 	switch {
 	case err == nil, unheard(err), c.ctx.Err() != nil:
-	case errors.As(err, &refused) && refused.Kind == agentprotocol.KindAssignmentOutdated:
+	case errors.As(err, &refused) && refused.Kind == agentprotocol.KindAssignmentOutdated && job.again():
 		c.happen(job, happened{h: isOutdated, refusal: err, session: s})
 	default:
 		c.happen(job, happened{h: isRefused, refusal: err})
 	}
 }
 
-// present is the workspace's assignment as it is now.
-func (c *Controller) present(workspace string) (out agentprotocol.Assignment, err error) {
-	err = retry.Until(c.ctx, c.logged("reading the assignment of workspace "+workspace), func(ctx context.Context) error {
-		out, err = Assignment(ctx, c.opts.Data, workspace)
+// again says whether a command whose assignment was out of date is sent once more.
+func (j *Job) again() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.outdated < outdatedAgain
+}
+
+// present is the workspace's assignment as it is now, or workspace.ErrNotFound when no host
+// has the workspace any more.
+func (c *Controller) present(name string) (out agentprotocol.Assignment, err error) {
+	var gone error
+	if err := retry.Until(c.ctx, c.logged("reading the assignment of workspace "+name), func(ctx context.Context) (err error) {
+		if out, err = Assignment(ctx, c.opts.Data, name); errors.Is(err, workspace.ErrNotFound) {
+			gone, err = err, nil
+		}
 		return err
-	})
-	return out, err
+	}); err != nil {
+		return out, err
+	}
+	return out, gone
 }
 
 // openable returns the refusal of a job once the job it names can be opened, and
@@ -170,7 +212,7 @@ func (c *Controller) openable(ctx context.Context, job *Job, refusal error) erro
 	if !errors.As(refusal, &busy) || busy.ActiveJobID == "" {
 		return refusal
 	}
-	if holder := c.tell(job.host, job.process, busy.ActiveJobID, job.workspace, happened{h: isNamed}); holder != nil {
+	if holder := c.tell(c.ctx, job.host, job.process, busy.ActiveJobID, job.workspace, happened{h: isNamed}); holder != nil {
 		if err := c.settled(ctx, holder); err != nil {
 			return err
 		}

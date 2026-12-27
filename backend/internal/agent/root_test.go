@@ -1,0 +1,537 @@
+package agent_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
+)
+
+// These tests have the workspace root be away, or another folder in its place, and folders
+// come and go in it.
+
+// replaced puts another folder in the place of the workspace root, with these folders in it,
+// and returns what puts the root back.
+func (r *rig) replaced(folders ...string) (back func()) {
+	r.Helper()
+	root := r.root.Path()
+	away := root + ".away"
+	r.ok(os.Rename(root, away), os.Mkdir(root, 0o755))
+	r.makes(folders...)
+	return func() { r.ok(os.RemoveAll(root), os.Rename(away, root)) }
+}
+
+// TestAbsenceCountsOnlyInTheHostsRoot has another folder in the place of the workspace root.
+// One that has none of the host's workspaces, as a mountpoint has while its mount is
+// missing, is not the root: every workspace is unknown, and nothing runs. Neither is one in
+// which Docker made the sources of bind mounts, as it does for containers that it starts
+// again by itself. One that has a workspace of the host is, as after a reboot that numbered
+// the devices anew: the others are gone.
+func TestAbsenceCountsOnlyInTheHostsRoot(t *testing.T) {
+	for name, c := range map[string]struct {
+		has []string
+		// docker are folders that Docker made there.
+		docker   []string
+		reported string
+		is       bool
+	}{
+		"an empty one":                    {nil, nil, "[alpha=unknown beta=unknown]", false},
+		"one with other workspaces":       {[]string{"gamma"}, nil, "[alpha=unknown beta=unknown]", false},
+		"one with sources of bind mounts": {nil, []string{"alpha", "beta/.git"}, "[alpha=unknown beta=unknown]", false},
+		"one with a workspace":            {[]string{"beta"}, nil, "alpha gone, beta=no-container", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting, "create": r.waiting} }, func(r *rig) {
+				s := r.session()
+				r.wants("a new session", "[alpha=no-container beta=running]")
+				back := r.replaced(c.has...)
+				for _, name := range c.docker {
+					r.ok(os.MkdirAll(r.folder(name), 0o755))
+				}
+				r.with(func() { delete(r.states, "beta") })
+				r.containers <- "beta"
+				time.Sleep(5 * time.Second)
+				reports := r.reports()
+				if got := said(reports); c.is && got != "beta=no-container, alpha gone" && got != c.reported || !c.is && got != c.reported {
+					r.Errorf("the host reports %q", got)
+				}
+				_, known := r.data.BackedUp(r.Context(), "alpha")
+				if c.is {
+					if known == nil {
+						r.Error("the host backs up a workspace that is gone")
+					}
+					return
+				}
+				if known != nil {
+					r.Errorf("the host forgets where a workspace backs up to: %v", known)
+				}
+				if problem := rootProblem(r.T, reports); !strings.Contains(problem, r.root.Path()) || !strings.Contains(problem, workspace.AcceptName) {
+					r.Errorf("the problem is %q", problem)
+				}
+				for _, command := range []agentprotocol.StartJob{start(jobA, "stop", "alpha"), create(jobB)} {
+					if _, err := ask(r, s, command); kind(err) != workspace.KindUnusable {
+						r.Errorf("%s is answered %v", command.Operation, err)
+					}
+				}
+				if _, err := r.data.See(r.Context(), r.root); !errors.As(err, new(*workspace.Unusable)) {
+					r.Errorf("a commit sees %v", err)
+				}
+				r.again()
+				r.wants("the next session", "[alpha=unknown beta=unknown]")
+				back()
+				r.with(func() { r.states["beta"] = "running" })
+				time.Sleep(3 * time.Second)
+				reports = r.reports()
+				if got, problem := said(reports), rootProblem(r.T, reports); got != "[alpha=no-container beta=running]" || problem != "" {
+					r.Errorf("with its root back the host reports %q, and the problem %q", got, problem)
+				}
+				for _, name := range []string{"alpha", "beta"} {
+					if a, err := r.data.BackedUp(r.Context(), name); err != nil || a.BackupRepository.ID != "one" {
+						r.Errorf("%s backs up to %+v, %v", name, a.BackupRepository, err)
+					}
+				}
+				command := start(agentprotocol.NewID(), "stop", "alpha")
+				command.Assignment = at("alpha", "one")
+				if _, err := ask(r, r.session(), command); err != nil {
+					r.Errorf("a command then: %v", err)
+				}
+			}, func(r *rig) {
+				r.makes("alpha", "beta")
+				r.states["beta"] = "running"
+				r.assigned(at("alpha", "one"), at("beta", "one"))
+			})
+		})
+	}
+}
+
+// TestARootThatWasReplacedOnPurposeIsAccepted does what the problem says.
+func TestARootThatWasReplacedOnPurposeIsAccepted(t *testing.T) {
+	inBubble(t, none, func(r *rig) {
+		r.session()
+		r.reports()
+		r.replaced("fresh")
+		time.Sleep(3 * time.Second)
+		r.wants("it is replaced", "[alpha=unknown beta=unknown]")
+		r.ok(os.WriteFile(r.folder(workspace.AcceptName), nil, 0o644))
+		time.Sleep(3 * time.Second)
+		reports := r.reports()
+		if got := said(reports); got != "[fresh=no-container]" || rootProblem(r.T, reports) != "" {
+			r.Errorf("the host reports %q", got)
+		}
+		if _, err := os.Lstat(r.folder(workspace.AcceptName)); !os.IsNotExist(err) {
+			r.Errorf("the file stays: %v", err)
+		}
+	}, func(r *rig) {
+		r.makes("alpha", "beta")
+		r.assigned(assignment("alpha"), assignment("beta"))
+	})
+}
+
+// TestTheFileIsRemovedFromTheHostsOwnRoot has someone make the file in the root that is the
+// host's already, as after the disk that was missing is back. The next listing removes it, and so
+// does a look at one workspace before that. One that cannot be removed says nothing, and hides no
+// workspace. All the while the data say when the root was last there.
+func TestTheFileIsRemovedFromTheHostsOwnRoot(t *testing.T) {
+	for name, c := range map[string]struct{ looks, stays bool }{
+		"the next listing removes it":    {},
+		"a look at a workspace does":     {looks: true},
+		"it cannot be removed":           {stays: true},
+		"it cannot be removed by a look": {looks: true, stays: true},
+	} {
+		stays := c.stays
+		t.Run(name, func(t *testing.T) {
+			if stays && os.Getuid() == 0 {
+				t.Skip("root removes a file from any folder")
+			}
+			inBubble(t, none, func(r *rig) {
+				r.session()
+				r.wants("a new session", "[alpha=no-container]")
+				r.ok(os.WriteFile(r.folder(workspace.AcceptName), nil, 0o644))
+				if stays {
+					r.ok(os.Chmod(r.root.Path(), 0o555))
+					defer func() { r.ok(os.Chmod(r.root.Path(), 0o755)) }()
+				}
+				if c.looks {
+					r.containers <- "alpha"
+					synctest.Wait()
+				} else {
+					time.Sleep(3 * time.Second)
+				}
+				if _, err := os.Lstat(r.folder(workspace.AcceptName)); os.IsNotExist(err) == stays {
+					r.Errorf("the file: %v", err)
+				}
+				r.wants("then", "")
+				time.Sleep(3 * time.Minute)
+				r.wants("and later", "")
+				if known, err := r.data.Known(r.Context()); err != nil || time.Since(known.Seen) > agentstore.SeenEvery+3*time.Second {
+					r.Errorf("the root was last seen %s ago, %v", time.Since(known.Seen), err)
+				}
+			}, func(r *rig) {
+				r.makes("alpha")
+				r.assigned(assignment("alpha"))
+			})
+		})
+	}
+}
+
+// TestAProcessThatStartsWithoutItsRootConcludesNothing has another folder in the place of the
+// workspace root as the agent's process starts, whose data know the folders and, after the
+// first start of this release, no root yet.
+func TestAProcessThatStartsWithoutItsRootConcludesNothing(t *testing.T) {
+	for name, seen := range map[string]bool{"a root that was seen": true, "none yet": false} {
+		t.Run(name, func(t *testing.T) {
+			var back func()
+			inBubble(t, none, func(r *rig) {
+				reports := r.reports()
+				if got := said(reports); got != "[alpha=unknown held=unknown]" || rootProblem(r.T, reports) == "" {
+					r.Errorf("the host reports %q", got)
+				}
+				back()
+				time.Sleep(3 * time.Second)
+				r.wants("with its root back", "[alpha=no-container held=no-folder]")
+			}, func(r *rig) {
+				r.makes("alpha")
+				r.assigned(assignment("alpha"))
+				if seen {
+					if _, err := r.data.See(context.Background(), r.root); err != nil {
+						r.Fatal(err)
+					}
+				}
+				r.ok(r.data.Update(context.Background(), func(tx *agentstore.Tx) error { return tx.HasFolder("alpha") }), r.data.HoldName(context.Background(), "held", "held", "a", true))
+				back = r.replaced()
+			})
+		})
+	}
+}
+
+// TestARootThatCannotBeListedIsAProblem has the workspace root be there and not be a folder.
+func TestARootThatCannotBeListedIsAProblem(t *testing.T) {
+	inBubble(t, none, func(r *rig) {
+		r.session()
+		r.wants("a new session", "[alpha=no-container]")
+		// The root is there and cannot be read.
+		r.ok(os.Rename(r.root.Path(), r.root.Path()+".away"), os.WriteFile(r.root.Path(), nil, 0o644))
+		time.Sleep(3 * time.Second)
+		reports := r.reports()
+		if got := said(reports); got != "[alpha=unknown]" || !strings.HasPrefix(rootProblem(r.T, reports), "read workspace root: ") {
+			r.Errorf("the host reports %q, %q", got, rootProblem(r.T, reports))
+		}
+		r.ok(os.Remove(r.root.Path()), os.Rename(r.root.Path()+".away", r.root.Path()))
+		time.Sleep(3 * time.Second)
+		r.wants("it can be read", "[alpha=no-container]")
+	}, func(r *rig) {
+		r.makes("alpha")
+		r.assigned(assignment("alpha"))
+	})
+}
+
+// TestARootThatDoesNotAnswerIsAProblem has a listing of the workspace root hang, as on a share
+// whose server is away: before a session, whose inventory waits for it no longer than for a
+// look, and in one. A command is refused then, and each workspace is as it was afterwards.
+func TestARootThatDoesNotAnswerIsAProblem(t *testing.T) {
+	for _, when := range []string{"before a session", "in a session"} {
+		t.Run(when, func(t *testing.T) {
+			inBubble(t, moves, func(r *rig) {
+				s := r.session()
+				r.wants("a new session", "[alpha=no-container]")
+				let := make(chan struct{})
+				answers := sync.OnceFunc(func() { close(let) })
+				defer answers()
+				agent.Hang(r.agent, func(name string) {
+					if name == "" {
+						<-let
+					}
+				})
+				if when == "before a session" {
+					r.again()
+					s = r.session()
+				}
+				time.Sleep(9 * time.Second)
+				r.wants("while it can still answer", "")
+				time.Sleep(5 * time.Second)
+				if reports := r.reports(); rootProblem(r.T, reports) != "read workspace root: it does not answer" || said(reports[len(reports)-1:]) != "[alpha=unknown]" {
+					r.Errorf("the host reports %q, %q", said(reports), rootProblem(r.T, reports))
+				}
+				command := start(jobA, "rebuild", "alpha")
+				command.Assignment = at("alpha", "old")
+				if _, err := ask(r, s, command); kind(err) != workspace.KindUnusable {
+					r.Errorf("a command comes to %v", err)
+				}
+				answers()
+				time.Sleep(3 * time.Second)
+				reports := r.reports()
+				if rootProblem(r.T, reports) != "" || said(reports[len(reports)-1:]) != "[alpha=no-container]" {
+					r.Errorf("then the host reports %q, %q", said(reports), rootProblem(r.T, reports))
+				}
+				if known, err := r.data.Known(r.Context()); err != nil || len(known.Folders) != 1 {
+					r.Errorf("the host knows %+v, %v", known, err)
+				}
+			}, func(r *rig) { r.there(at("alpha", "old")) })
+		})
+	}
+}
+
+// TestAnAssignmentIsNotOfALaterFolder removes the folder of a workspace, and makes one of its
+// name again while the host has not heard that it is no longer the workspace's: neither the
+// assignments that it has, nor one that comes later or again, nor a command gives it the
+// backup repository, the key or the values of the one before. Assignments that name another
+// workspace do.
+func TestAnAssignmentIsNotOfALaterFolder(t *testing.T) {
+	inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting} }, func(r *rig) {
+		s := r.session()
+		r.reports()
+		of := func(what string, want *string, ended bool) {
+			r.Helper()
+			report := latest(r.T, r.reports(), "alpha")
+			if (report.WorkspaceID == nil) != (want == nil) || want != nil && *report.WorkspaceID != *want || (report.EndedWorkspaceID != nil) != ended || ended && *report.EndedWorkspaceID != idOf("alpha") {
+				r.Errorf("%s: the folder is reported as %s, with %s ended", what, orNone(report.WorkspaceID), orNone(report.EndedWorkspaceID))
+			}
+		}
+		if _, err := r.data.NameFor(r.Context(), at("alpha", "old"), []string{"team"}, "workspaces/alpha"); err != nil {
+			r.Fatal(err)
+		}
+		r.ok(os.RemoveAll(r.folder("alpha")))
+		time.Sleep(3 * time.Second)
+		r.wants("it is removed", "alpha gone")
+		r.makes("alpha")
+		time.Sleep(3 * time.Second)
+		of("a later folder", nil, true)
+		for _, what := range []string{"with the assignments it has", "with later ones", "and again"} {
+			if a, err := r.data.BackedUp(r.Context(), "alpha"); err == nil {
+				r.Errorf("%s a later folder backs up to %+v", what, a.BackupRepository)
+			}
+			if named, err := r.data.Named(r.Context(), "alpha"); err != nil || named.Key != "" || len(named.Values) != 0 {
+				r.Errorf("%s a later folder has %+v, %v", what, named, err)
+			}
+			r.assign(at("alpha", "old"))
+		}
+		r.wants("it stays so", "")
+		command := start(jobA, "stop", "alpha")
+		command.Assignment = at("alpha", "old")
+		if _, err := ask(r, s, command); kind(err) != agentprotocol.KindAssignmentOutdated {
+			r.Errorf("a command of the workspace before: %v", err)
+		}
+		next := at("alpha", "new")
+		next.WorkspaceID = idOf("the next alpha")
+		r.assign(next)
+		of("the next workspace", &next.WorkspaceID, false)
+		if a, err := r.data.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository.ID != "new" {
+			r.Errorf("the next workspace backs up to %+v, %v", a.BackupRepository, err)
+		}
+	}, func(r *rig) { r.there(at("alpha", "old")) })
+}
+
+// latest is the last report of a workspace.
+func latest(t *testing.T, reports []agentprotocol.Report, name string) (out agentprotocol.ReportedWorkspace) {
+	t.Helper()
+	for _, report := range reports {
+		switch m := report.(type) {
+		case agentprotocol.WorkspaceReport:
+			if m.Report.Workspace == name {
+				out = m.Report
+			}
+		case agentprotocol.Inventory:
+			for _, w := range m.Workspaces {
+				if w.Workspace == name {
+					out = w
+				}
+			}
+		}
+	}
+	if out.Workspace == "" {
+		t.Fatalf("%s is not reported: %s", name, said(reports))
+	}
+	return out
+}
+
+func orNone(s *string) string {
+	if s == nil {
+		return "none"
+	}
+	return *s
+}
+
+// TestAnAssignmentThatIsNotKnownIsTaken has a controller that lost its data name a workspace
+// anew, by its assignments and by a command that comes before them.
+func TestAnAssignmentThatIsNotKnownIsTaken(t *testing.T) {
+	for name, byCommand := range map[string]bool{"assignments": false, "a command": true} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting} }, func(r *rig) {
+				s := r.session()
+				if first := latest(r.T, r.reports(), "alpha"); orNone(first.WorkspaceID) != idOf("alpha") {
+					r.Fatalf("the folder is %s", orNone(first.WorkspaceID))
+				}
+				next := at("alpha", "new")
+				next.WorkspaceID = idOf("alpha by another controller")
+				if byCommand {
+					command := start(jobA, "stop", "alpha")
+					command.Assignment = next
+					if _, err := ask(r, s, command); err != nil {
+						r.Errorf("its command: %v", err)
+					}
+					if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Folder.ID != next.WorkspaceID {
+						r.Errorf("by its command the folder is %+v, %v", holding.Folder, err)
+					}
+				}
+				r.assign(next)
+				time.Sleep(time.Second)
+				if a, err := r.data.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository.ID != "new" {
+					r.Errorf("it backs up to %+v, %v", a.BackupRepository, err)
+				}
+				// The one before has ended.
+				r.assign(at("alpha", "old"))
+				if a, err := r.data.BackedUp(r.Context(), "alpha"); err == nil {
+					r.Errorf("by an assignment of the one before it backs up to %+v", a.BackupRepository)
+				}
+			}, func(r *rig) { r.there(at("alpha", "old")) })
+		})
+	}
+}
+
+// TestACreateIsOfTheWorkspaceThatItMakes looks for the folder of a create before it is there and
+// once it is made. The folder is the workspace of the create, which has not ended because it
+// was not there before.
+func TestACreateIsOfTheWorkspaceThatItMakes(t *testing.T) {
+	inBubble(t, func(r *rig) agent.Operations {
+		return agent.Operations{"create": func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+			return func(ctx context.Context, run *jobs.Run) error {
+				<-r.steps2
+				if err := run.Make(ctx, command.Assignment.WorkspaceID); err != nil {
+					return err
+				}
+				<-r.steps2
+				return nil
+			}, nil
+		}}
+	}, func(r *rig) {
+		s := r.session()
+		r.wants("a new session", "[]")
+		created := at("alpha", "one")
+		created.Role = agentprotocol.RoleCreating
+		r.assign(created)
+		command := create(jobA)
+		command.Assignment = created
+		if _, err := ask(r, s, command); err != nil {
+			r.Fatal(err)
+		}
+		r.agent.Look()
+		if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Ended != "" || holding.Folder.There {
+			r.Errorf("before it is made the host holds %+v, %v", holding, err)
+		}
+		r.steps2 <- struct{}{}
+		synctest.Wait()
+		r.agent.Look()
+		if got := latest(r.T, r.reports(), "alpha"); orNone(got.WorkspaceID) != idOf("alpha") {
+			r.Errorf("the folder is %s, not %s", orNone(got.WorkspaceID), idOf("alpha"))
+		}
+		if _, err := r.data.BackedUp(r.Context(), "alpha"); err != nil {
+			r.Errorf("it is not backed up: %v", err)
+		}
+		r.steps2 <- struct{}{}
+		r.wants("then", "alpha ended")
+	})
+}
+
+// TestAFolderThatSomeoneMakesIsNotTheOneOfTheCreate has a folder of the name come while its
+// workspace is being created, before the assignment that says so and after it. No look, no
+// document and no command makes it that workspace, and the create refuses to make it.
+func TestAFolderThatSomeoneMakesIsNotTheOneOfTheCreate(t *testing.T) {
+	created := at("alpha", "one")
+	created.Role = agentprotocol.RoleCreating
+	for name, order := range map[string]func(r *rig){
+		"before the assignment": func(r *rig) { r.makes("alpha"); r.agent.Look(); r.assign(created) },
+		"after the assignment":  func(r *rig) { r.assign(created); r.makes("alpha"); r.agent.Look() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) agent.Operations {
+				return agent.Operations{"stop": r.waiting, "create": func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+					return func(ctx context.Context, run *jobs.Run) error {
+						<-r.steps2
+						return run.Make(ctx, command.Assignment.WorkspaceID)
+					}, nil
+				}}
+			}, func(r *rig) {
+				s := r.session()
+				r.wants("a new session", "[]")
+				command := create(jobA)
+				command.Assignment = created
+				if _, err := ask(r, s, command); err != nil {
+					r.Fatal(err)
+				}
+				order(r)
+				is := func(what string) {
+					r.Helper()
+					r.agent.Look()
+					if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Folder != (agentstore.Folder{There: true}) {
+						r.Errorf("%s the folder is %+v, %v", what, holding.Folder, err)
+					}
+					if a, err := r.data.BackedUp(r.Context(), "alpha"); err == nil {
+						r.Errorf("%s it backs up to %+v", what, a.BackupRepository)
+					}
+				}
+				is("while the create waits")
+				other := start(jobB, "stop", "alpha")
+				other.Assignment = created
+				if _, err := ask(r, s, other); kind(err) != agent.KindWorkspaceNotFound {
+					r.Errorf("a command of the workspace is answered %v", err)
+				}
+				is("after a command")
+				r.steps2 <- struct{}{}
+				synctest.Wait()
+				if job, _ := r.jobs.Get(jobA); job.Snapshot().State != jobs.Failed {
+					r.Errorf("the create is %s", job.Snapshot().State)
+				}
+				is("after the create")
+				if got := latest(r.T, r.reports(), "alpha"); got.WorkspaceID != nil || got.EndedWorkspaceID != nil {
+					r.Errorf("it is reported as %s, with %s ended", orNone(got.WorkspaceID), orNone(got.EndedWorkspaceID))
+				}
+			})
+		})
+	}
+}
+
+// TestAFolderIsReportedGoneWhateverReportedIt has a folder be reported by a job or by Docker
+// Engine's word of its container and removed before the root is listed again.
+func TestAFolderIsReportedGoneWhateverReportedIt(t *testing.T) {
+	for _, by := range []string{"a job", "a container", "the inventory"} {
+		t.Run(by, func(t *testing.T) {
+			inBubble(t, func(r *rig) agent.Operations {
+				return agent.Operations{"create": func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+					return func(context.Context, *jobs.Run) error { r.makes("alpha"); return nil }, nil
+				}}
+			}, func(r *rig) {
+				s := r.session()
+				r.wants("a new session", "[]")
+				want := "alpha=no-container"
+				switch by {
+				case "a job":
+					want = "alpha=no-container, alpha ended"
+					if _, err := ask(r, s, create(jobA)); err != nil {
+						r.Fatal(err)
+					}
+				case "a container":
+					r.makes("alpha")
+					r.containers <- "alpha"
+				case "the inventory":
+					want = "[alpha=no-container]"
+					r.makes("alpha")
+					r.again()
+				}
+				r.wants(by, want)
+				r.ok(os.RemoveAll(r.folder("alpha")))
+				time.Sleep(3 * time.Second)
+				r.wants("it is removed", "alpha gone")
+			})
+		})
+	}
+}

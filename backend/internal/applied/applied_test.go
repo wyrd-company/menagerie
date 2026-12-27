@@ -1,8 +1,8 @@
-package registry
+package applied
 
 import "testing"
 
-func TestParseAppliedLineTwo(t *testing.T) {
+func TestParseLineTwo(t *testing.T) {
 	data := []byte(`{
 		"$schema": "https://wyrd.foo/toha/schemas/applied-record/2",
 		"applications": [
@@ -27,9 +27,9 @@ func TestParseAppliedLineTwo(t *testing.T) {
 			}
 		]
 	}`)
-	got, err := ParseApplied(data)
-	want := Applied{Source: "gh:example-org/kit#templates/kit", Ref: "v1.2.0", Commit: at120}
+	got, err := Parse(data)
+	want := Record{Source: "gh:example-org/kit#templates/kit", Ref: "v1.2.0", Commit: "c120000000000000000000000000000000000000"}
 	if err != nil || got != want {
-		t.Fatalf("ParseApplied(line 2) = %+v, %v, want %+v", got, err, want)
+		t.Fatalf("Parse(line 2) = %+v, %v, want %+v", got, err, want)
 	}
 }

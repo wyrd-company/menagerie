@@ -31,21 +31,24 @@ type queued struct {
 	// trying says that a command is under way, and tried that something it may
 	// be refused for has passed since it was sent.
 	trying, tried bool
+	// rootless says that the agent refused the last command because its workspace root was
+	// away, and back that it said since the command was sent that it has it.
+	rootless, back bool
 	// waiting get what the next command comes to.
-	waiting []chan applied
+	waiting []chan appliedPolicies
 }
 
-type applied struct {
+type appliedPolicies struct {
 	job *Job
 	err error
 }
 
 // ApplyPolicies starts an apply-policies on a workspace. While the workspace has
-// another job or its host is away it is queued instead, once for a workspace,
+// another job, or its host or the host's workspace root is away, it is queued instead, once for a workspace,
 // and no job is returned. It applies the selection of the moment it starts. When
 // ctx ends first, it stays queued.
 func (c *Controller) ApplyPolicies(ctx context.Context, workspace string) (*Job, error) {
-	outcome := make(chan applied, 1)
+	outcome := make(chan appliedPolicies, 1)
 	c.policies.want(workspace, outcome)
 	select {
 	case a := <-outcome:
@@ -57,8 +60,9 @@ func (c *Controller) ApplyPolicies(ctx context.Context, workspace string) (*Job,
 	}
 }
 
-// want queues a workspace's policies and tries them.
-func (p *policies) want(workspace string, outcome chan applied) {
+// want queues a workspace's policies and tries them. outcome gets what the next command
+// comes to, unless it is nil.
+func (p *policies) want(workspace string, outcome chan appliedPolicies) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	q := p.queued[workspace]
@@ -66,7 +70,10 @@ func (p *policies) want(workspace string, outcome chan applied) {
 		q = &queued{}
 		p.queued[workspace] = q
 	}
-	q.wanted, q.waiting = true, append(q.waiting, outcome)
+	q.wanted = true
+	if outcome != nil {
+		q.waiting = append(q.waiting, outcome)
+	}
 	p.tryLocked(workspace, q)
 }
 
@@ -79,16 +86,39 @@ func (p *policies) try(workspace string) {
 	}
 }
 
-// tryOn tries what is queued for the workspaces of a host.
-func (p *policies) tryOn(host string) {
+// tryOn tries what is queued for the workspaces of a host in a session, which ctx is of.
+// What it has not found the host of by the end, the next session tries.
+func (p *policies) tryOn(ctx context.Context, host string) {
+	for _, workspace := range p.on(ctx, host) {
+		p.try(workspace)
+	}
+}
+
+// hasRoot tries what a host refused because its workspace root was away, now that it has it.
+func (p *policies) hasRoot(host string) {
+	for _, workspace := range p.on(p.c.ctx, host) {
+		p.mu.Lock()
+		if q := p.queued[workspace]; q != nil && q.rootless {
+			p.tryLocked(workspace, q)
+		} else if q != nil {
+			// The refusal of the one under way may be older than this.
+			q.back = true
+		}
+		p.mu.Unlock()
+	}
+}
+
+// on are the workspaces of a host whose policies are queued.
+func (p *policies) on(ctx context.Context, host string) (out []string) {
 	p.mu.Lock()
 	waiting := slices.Collect(maps.Keys(p.queued))
 	p.mu.Unlock()
 	for _, workspace := range waiting {
-		if p.c.holds(host, workspace) {
-			p.try(workspace)
+		if p.c.holds(ctx, host, workspace) {
+			out = append(out, workspace)
 		}
 	}
+	return out
 }
 
 func (p *policies) tryLocked(workspace string, q *queued) {
@@ -107,17 +137,18 @@ func (p *policies) run(workspace string, q *queued) {
 	for q.wanted && q.tried {
 		waiting := q.waiting
 		q.wanted, q.tried, q.waiting = false, false, nil
+		q.rootless, q.back = false, false
 		p.mu.Unlock()
 
-		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies})
-		a := applied{job: job}
+		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
+		a := appliedPolicies{job: job}
 		if err := p.c.settled(p.c.ctx, job); err != nil {
 			// The controller stops, which whoever waits hears of too.
-			a = applied{}
+			a = appliedPolicies{}
 		} else if job.stays {
-			a = applied{}
+			a = appliedPolicies{}
 		} else if job.refusal != nil {
-			a = applied{err: job.refusal}
+			a = appliedPolicies{err: job.refusal}
 		}
 		for _, outcome := range waiting {
 			outcome <- a
@@ -128,6 +159,9 @@ func (p *policies) run(workspace string, q *queued) {
 
 		p.mu.Lock()
 		q.wanted = q.wanted || a.job == nil && a.err == nil
+		if q.rootless = lacksRoot(job.refusal); q.rootless && q.back {
+			q.tried = true
+		}
 	}
 	q.trying = false
 	if !q.wanted {

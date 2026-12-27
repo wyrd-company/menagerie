@@ -16,6 +16,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // The kinds of the refusals of a request about a job.
@@ -71,9 +72,12 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 		return &agentprotocol.Error{Kind: KindUnknownOperation, Message: fmt.Sprintf("operation %q is not available", p.Operation)}
 	}
 	workspace := p.Assignment.Workspace
+	if err := a.usable(ctx); err != nil {
+		return err
+	}
 	for {
 		ended := a.opts.Jobs.Ended(workspace)
-		if err := a.current(ctx, p.Assignment); err != nil {
+		if err := a.current(ctx, p.Operation, p.Assignment); err != nil {
 			return err
 		}
 		runner, err := operation(ctx, p)
@@ -90,6 +94,16 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 		}
 		return err
 	}
+}
+
+// usable refuses a command while the workspace root cannot be used.
+func (a *Agent) usable(ctx context.Context) error {
+	err := a.looks.usable(ctx)
+	var unusable *workspace.Unusable
+	if errors.As(err, &unusable) {
+		return &agentprotocol.Error{Kind: workspace.KindUnusable, Message: unusable.Message}
+	}
+	return err
 }
 
 // job is a job of this process.

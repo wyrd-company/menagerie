@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -67,10 +69,9 @@ func templateFixture(t *testing.T) (*fixture, *templateService) {
 	t.Helper()
 	f := newFixture(t, nil)
 	service := &templateService{definition: map[string]bool{"1.0.0": true, "1.1.0": true}}
-	f.hostOptions.Templates = registry.AgentChecks{Templates: service}
+	f.hostOptions.Templates = templatecheck.Checks{Templates: service}
 	f.connectLocal(t)
-	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: f.server.opts.Hosts, Root: f.server.opts.Root}
-	f.server.opts.AppliedRecord = registry.Join
+	f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: f.server.opts.Hosts}
 	return f, service
 }
 
@@ -107,10 +108,10 @@ func TestATemplateIsRegisteredListedEditedAndRemovedThroughTheAPI(t *testing.T) 
 	if edited := decode[templateBody](t, data); resp.StatusCode != 200 || edited.Name != "A kit" || edited.RunnerImage != nil || edited.Address != kitAddress {
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}
-	if _, err := f.data.RegisterTemplate(context.Background(), store.Template{ID: "zulu", Name: "A kit", Address: "gh:o/z", Source: "gh:o/z", CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+	if _, err := f.data.RegisterTemplate(context.Background(), store.Template{ID: "zulu", Name: "A kit", Address: "gh:o/z", Source: "gh:o/z", CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.data.RegisterTemplate(context.Background(), store.Template{ID: "alpha-kit", Name: "Zeta kit", Address: "gh:o/a", Source: "gh:o/a", CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+	if _, err := f.data.RegisterTemplate(context.Background(), store.Template{ID: "alpha-kit", Name: "Zeta kit", Address: "gh:o/a", Source: "gh:o/a", CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
 	_, data = f.do(t, "GET", "/api/templates", "")
@@ -211,9 +212,10 @@ func TestAWorkspaceListedForTheFirstTimeJoinsItsTemplateWhichItsUseKeeps(t *test
 		t.Fatal(err)
 	}
 	record := `{"applications":[{"target":".","template":"` + kitAddress + `@1.0.0","source":"` + kitAddress + `","commit":"` + commitOf("1.0.0") + `"}]}`
-	if err := os.WriteFile(filepath.Join(folder, registry.RecordName), []byte(record), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	f.look(t)
 	_, data := f.do(t, "GET", "/api/workspaces", "")
 	if !strings.Contains(string(data), `"template":{"id":"kit","name":"Kit"},"backupRepository":null,"appliedVersion":"1.0.0","appliedCommit":"`+commitOf("1.0.0")+`","needsUpgrade":true,"name":"delta"`) || !strings.Contains(string(data), `"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"alpha"`) {
 		t.Fatalf("%s", data)
@@ -338,21 +340,21 @@ func TestACheckOnRequestAnswersTheTemplateWhateverTheOutcome(t *testing.T) {
 // says, else an unknown version with the commit.
 func TestTheWorkspaceListShowsAppliedVersionsAndUpgrades(t *testing.T) {
 	f, _ := templateFixture(t)
-	ctx := context.Background()
-	for name, at := range map[string][2]string{
-		"delta":   {"1.0.0", commitOf("1.0.0")},
-		"echo":    {"main", commitOf("echo")},
-		"foxtrot": {"8.0.0", commitOf("1.0.0")},
-	} {
+	applies := func(name, ref, commit string) {
+		t.Helper()
 		folder := filepath.Join(f.root, name)
 		if err := os.MkdirAll(folder, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		record := `{"applications":[{"target":".","template":"` + kitAddress + `@` + at[0] + `","source":"` + kitAddress + `","commit":"` + at[1] + `"}]}`
-		if err := os.WriteFile(filepath.Join(folder, registry.RecordName), []byte(record), 0o644); err != nil {
+		record := `{"applications":[{"target":".","template":"` + kitAddress + `@` + ref + `","source":"` + kitAddress + `","commit":"` + commit + `"}]}`
+		if err := os.WriteFile(filepath.Join(folder, applied.FileName), []byte(record), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	applies("delta", "1.0.0", commitOf("1.0.0"))
+	applies("echo", "main", commitOf("echo"))
+	applies("foxtrot", "8.0.0", commitOf("1.0.0"))
+	f.look(t)
 	if resp, data := f.do(t, "POST", "/api/templates", `{"name":"Kit","address":"`+kitAddress+`@1.0.0"}`); resp.StatusCode != 201 {
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}
@@ -394,9 +396,8 @@ func TestTheWorkspaceListShowsAppliedVersionsAndUpgrades(t *testing.T) {
 	if !rows["delta"].NeedsUpgrade || rows["echo"].NeedsUpgrade {
 		t.Fatalf("%+v", rows)
 	}
-	if err := f.data.SetAppliedVersion(ctx, "delta", store.AppliedVersion{Version: "1.1.0", Commit: commitOf("1.1.0")}); err != nil {
-		t.Fatal(err)
-	}
+	applies("delta", "1.1.0", commitOf("1.1.0"))
+	f.look(t)
 	if r := list()["delta"]; r.NeedsUpgrade || *r.AppliedVersion != "1.1.0" {
 		t.Fatalf("%+v", r)
 	}
@@ -451,7 +452,7 @@ func TestATemplatesCredentialIsRegisteredShownAndChanged(t *testing.T) {
 	if resp.StatusCode != 404 {
 		t.Fatalf("absent %d", resp.StatusCode)
 	}
-	if _, err := f.data.RegisterTemplate(context.Background(), store.Template{ID: "zulu", Name: "Zulu", Address: "gh:o/z", Source: "gh:o/z", CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+	if _, err := f.data.RegisterTemplate(context.Background(), store.Template{ID: "zulu", Name: "Zulu", Address: "gh:o/z", Source: "gh:o/z", CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, data = f.do(t, "GET", "/api/templates", ""); !strings.Contains(string(data), `"id":"zulu","name":"Zulu","address":"gh:o/z","currentVersion":"1.0.0","runnerImage":null,"credential":null`) {
@@ -486,8 +487,8 @@ func TestTemplateServiceRefusalEnvelopesThroughSession(t *testing.T) {
 			default:
 				svc.listErr = refusal
 			}
-			c := hostController(t, f, nil, nil)
-			connectHost(t, c, "local", agent.HostRequests{Templates: registry.AgentChecks{Templates: svc}}, nil, nil, nil)
+			c := hostController(t, f, nil)
+			connectHost(t, c, "local", agent.HostRequests{Templates: templatecheck.Checks{Templates: svc}}, nil, nil, nil)
 			f.server.opts.Registry = &registry.Registry{Data: f.data, Hosts: c}
 			resp, body := f.do(t, "POST", "/api/templates", `{"name":"Kit","address":"`+kitAddress+`"}`)
 			kind := "template-check-failed"
@@ -557,7 +558,7 @@ func TestTemplateVersionRefusalEnvelopesThroughSession(t *testing.T) {
 		Name: "Kit", Address: kitAddress, Source: kitAddress,
 		CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: commitOf("1.0.0"), CheckedAt: time.Now(),
 		Versions: []store.Version{{Version: "1.1.0", Tag: "1.1.0", Commit: commitOf("1.1.0")}},
-	}, nil); err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	assertMoved("PUT", "/api/templates/kit/credential", credential, "1.0.0", "change the credential again")

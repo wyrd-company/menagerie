@@ -14,6 +14,9 @@
 // branch of the workspace repository, backs up every local change, brings
 // the branch into the workspace, backs up and rebuilds. Delete backs up and
 // removes the workspace from the host.
+//
+// The workspace root can go away while a job waits. README.md lists the waits of every
+// operation, also of those that other packages run, with the check after each.
 package workflows
 
 import (
@@ -27,13 +30,14 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
-	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
+	"github.com/wyrd-company/menagerie/backend/internal/credential"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registrycreds"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -69,23 +73,28 @@ type Runtime interface {
 	Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error
 }
 
-// Remotes reaches a backup repository. *backuprepos.Registry satisfies it.
+// Remotes reaches a backup repository. *backups.Repositories satisfies it.
 type Remotes interface {
 	// Remote is the repository repo, reached with its credential.
-	Remote(repo store.BackupRepository) *backup.Remote
+	Remote(repo agentprotocol.BackupRepository) *backup.Remote
 }
 
 // Options compose the workflows.
 type Options struct {
 	Root *workspace.Root
-	// Data is Menagerie's data, where a job records what it did to the
-	// workspace. What the job works from is in its command.
-	Data      *store.Store
+	// Holds says whether this host holds a container name or a key for a workspace,
+	// which a delete then removes also when the folder is gone.
+	Holds func(ctx context.Context, workspace string) (bool, error)
+	// Record has the controller record the backup repository that a job moved a
+	// workspace's backups to, and returns once this host knows that it has. A refusal is
+	// an *agentprotocol.Error.
+	Record    func(ctx context.Context, job string, of agentprotocol.Assignment, to agentprotocol.BackupRepository) error
 	Templates Templates
 	// Remotes reaches the backup repository the workspace's backups go to and
 	// Apply branch fetches from.
 	Remotes Remotes
-	Runtime Runtime
+	// Runtime is that of a job, which works from the assignment of its command.
+	Runtime func(agentprotocol.Assignment) Runtime
 	// Hooks runs the template service's hooks in throwaway containers.
 	// Nil refuses every hook.
 	Hooks *throwaway.HookRunner
@@ -172,8 +181,10 @@ func (w *Workflows) create(_ context.Context, command agentprotocol.StartJob) (j
 	if command.Assignment.Template == nil {
 		return nil, fmt.Errorf("the create of workspace %s names no template", name)
 	}
-	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(folder); err == nil {
 		return nil, &agentprotocol.Error{Kind: KindWorkspaceExists, Message: fmt.Sprintf("workspace %s already exists", name)}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("whether workspace %s exists cannot be read: %w", name, err)
 	}
 	return (&creation{w: w, name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
 		remote: w.backups(command.Assignment), assignment: command.Assignment}).run, nil
@@ -197,13 +208,24 @@ func (w *Workflows) upgrade(_ context.Context, command agentprotocol.StartJob) (
 	if command.Assignment.Template == nil {
 		return nil, fmt.Errorf("the upgrade of workspace %s names no template", name)
 	}
-	return (&upgrading{w: w, name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
+	return (&upgrading{w: w, runtime: w.opts.Runtime(command.Assignment), name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
 		remote: w.backups(command.Assignment), previous: appliedOf(command.Assignment), reanswer: parameters.Reanswer}).run, nil
 }
 
-// templateOf is the assignment's template at the version a command pins.
-func templateOf(assignment agentprotocol.Assignment, version agentprotocol.PinnedVersion) store.Template {
-	out := store.Template{CurrentVersion: version.Version, CurrentTag: version.Tag, CurrentCommit: given(version.Commit)}
+// template is the template of a job: that of the command's assignment at the version
+// that the command pins.
+type template struct {
+	ID          string
+	Source      string
+	Address     string
+	RunnerImage string
+	Credential  credential.Credential
+	// Version is the pinned version. Its commit is "" when no check has recorded one.
+	Version applied.Version
+}
+
+func templateOf(assignment agentprotocol.Assignment, version agentprotocol.PinnedVersion) template {
+	out := template{Version: applied.Version{Version: version.Version, Tag: version.Tag, Commit: given(version.Commit)}}
 	if t := assignment.Template; t != nil {
 		out.ID, out.Source, out.Address, out.RunnerImage, out.Credential = t.ID, t.Source, t.Address, given(t.RunnerImage), gitcreds.Assigned(t.Credential)
 	}
@@ -211,11 +233,11 @@ func templateOf(assignment agentprotocol.Assignment, version agentprotocol.Pinne
 }
 
 // appliedOf is the template version last applied to the workspace.
-func appliedOf(assignment agentprotocol.Assignment) store.AppliedVersion {
+func appliedOf(assignment agentprotocol.Assignment) applied.State {
 	if a := assignment.Applied; a != nil {
-		return store.AppliedVersion{Version: given(a.Version), Commit: given(a.Commit)}
+		return applied.State{Version: given(a.Version), Commit: given(a.Commit)}
 	}
-	return store.AppliedVersion{}
+	return applied.State{}
 }
 
 // given is what s points to, or "".
@@ -227,15 +249,15 @@ func given(s *string) string {
 }
 
 // backups gives a job the backup repository its command names, or a
-// *backuprepos.NoRepositoryError.
-type backups func() (*backup.Remote, error)
+// *backups.NoRepositoryError.
+type backupOf func() (*backup.Remote, error)
 
-func (w *Workflows) backups(assignment agentprotocol.Assignment) backups {
+func (w *Workflows) backups(assignment agentprotocol.Assignment) backupOf {
 	return func() (*backup.Remote, error) {
 		if assignment.BackupRepository == nil {
-			return nil, &backuprepos.NoRepositoryError{Workspace: assignment.Workspace}
+			return nil, &backups.NoRepositoryError{Workspace: assignment.Workspace}
 		}
-		return w.opts.Remotes.Remote(backuprepos.Repository(*assignment.BackupRepository)), nil
+		return w.opts.Remotes.Remote(*assignment.BackupRepository), nil
 	}
 }
 
@@ -247,16 +269,17 @@ func (w *Workflows) start(_ context.Context, command agentprotocol.StartJob) (jo
 	if err != nil {
 		return nil, err
 	}
+	runtime := w.opts.Runtime(command.Assignment)
 	return func(ctx context.Context, run *jobs.Run) error {
-		pending, err := backup.CreatePending(folder, name)
+		pending, err := backup.CreatePending(run.Own(folder), name)
 		if err != nil {
 			return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("reading the workspace repository failed: %w; the devcontainer was not started", err)}
 		}
 		if !pending {
-			return agent.ContainerFailure(w.opts.Runtime.Start(ctx, folder, run))
+			return agent.ContainerFailure(runtime.Start(ctx, folder, run))
 		}
 		fmt.Fprintf(run.Log(""), "the workspace's create did not finish; finishing it\n")
-		saving := &saving{w: w, name: name, folder: folder, remote: w.backups(command.Assignment),
+		saving := &saving{runtime: runtime, name: name, folder: folder, remote: w.backups(command.Assignment),
 			output:  backup.Output{Record: backup.RecordName},
 			message: fmt.Sprintf("Create workspace %s", name),
 		}
@@ -267,8 +290,8 @@ func (w *Workflows) start(_ context.Context, command agentprotocol.StartJob) (jo
 // selector names the workspace and the template version a job pinned: its
 // registered template's address with the current version's tag and commit,
 // and the template's credential.
-func (w *Workflows) selector(name, folder string, tpl store.Template) templates.Selector {
-	return templates.Selector{Workspace: name, Target: folder, Address: tpl.Address, Ref: tpl.CurrentTag, Commit: tpl.CurrentCommit,
+func (w *Workflows) selector(name, folder string, tpl template) templates.Selector {
+	return templates.Selector{Workspace: name, Target: folder, Address: tpl.Address, Ref: tpl.Version.Tag, Commit: tpl.Version.Commit,
 		Credential: templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key)}
 }
 
@@ -279,7 +302,7 @@ type hooks struct{ grant *throwaway.HookGrant }
 // grantHooks lets the template service run the template's hooks against
 // targets of kind, for the job's folder, in its runner image and console,
 // until revoke. The hooks stop when ctx, the job's, is cancelled.
-func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string, template store.Template, kind throwaway.TargetKind) (hooks, error) {
+func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string, tpl template, kind throwaway.TargetKind) (hooks, error) {
 	if w.opts.Hooks == nil {
 		return hooks{}, nil
 	}
@@ -287,12 +310,13 @@ func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string
 	grant, err := w.opts.Hooks.Grant(ctx, throwaway.HookJob{
 		ID:     run.JobID(),
 		Folder: folder,
+		Here:   run.Here,
 		Target: kind,
 		Image: func(ctx context.Context) (string, error) {
 			if image == nil {
 				return "", &throwaway.ImageError{Err: throwaway.Reason("no runner image is configured")}
 			}
-			return image(ctx, template.RunnerImage)
+			return image(ctx, tpl.RunnerImage)
 		},
 		Log: run.Log,
 	})

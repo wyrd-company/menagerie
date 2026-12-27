@@ -8,13 +8,15 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // Assignment is what the agent of a workspace's host needs to know about it, as it
-// is in the data now.
+// is in the data now, or workspace.ErrNotFound for a name that no host has.
 func Assignment(ctx context.Context, data *store.Store, workspace string) (out agentprotocol.Assignment, err error) {
 	err = data.Update(ctx, func(tx *store.Tx) error {
 		out, err = assignment(tx, workspace)
@@ -23,16 +25,50 @@ func Assignment(ctx context.Context, data *store.Store, workspace string) (out a
 	return out, err
 }
 
-// assignment is what the agent of a workspace's host needs to know about it. A
-// workspace with no data has a name alone.
-func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error) {
-	out := agentprotocol.Assignment{Workspace: workspace, Role: agentprotocol.RoleActive}
-	exists, err := tx.Exists(workspace)
-	if err != nil || !exists {
+// Assignments are those of all workspaces of a host with their number, which is above
+// every one before it and above the one its agent has.
+func Assignments(tx *store.Tx, host string, above int64) (revision int64, out []agentprotocol.Assignment, err error) {
+	if out, err = assignments(tx, host); err != nil {
+		return 0, nil, err
+	}
+	revision, err = tx.NextRevision(host, above)
+	return revision, out, err
+}
+
+func assignments(tx *store.Tx, host string) ([]agentprotocol.Assignment, error) {
+	names, err := tx.WorkspacesOf(host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]agentprotocol.Assignment, 0, len(names))
+	for _, name := range names {
+		a, err := assignment(tx, name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// assignment is what the agent of a workspace's host needs to know about it, or
+// workspace.ErrNotFound for a name that no host has.
+func assignment(tx *store.Tx, name string) (agentprotocol.Assignment, error) {
+	out := agentprotocol.Assignment{Workspace: name, Role: agentprotocol.RoleActive}
+	id, err := tx.WorkspaceID(name)
+	if err != nil {
 		return out, err
 	}
-	id, err := tx.WorkspaceTemplate(workspace)
-	if err != nil {
+	if id == "" {
+		return out, fmt.Errorf("%w: %s", workspace.ErrNotFound, name)
+	}
+	out.WorkspaceID = id
+	if _, creating, err := tx.Creating(name); err != nil {
+		return out, err
+	} else if creating {
+		out.Role = agentprotocol.RoleCreating
+	}
+	if id, err = tx.WorkspaceTemplate(name); err != nil {
 		return out, err
 	}
 	if id != "" {
@@ -43,7 +79,7 @@ func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error
 		out.Template = &agentprotocol.Template{ID: template.ID, Source: template.Source, Address: template.Address,
 			RunnerImage: optional(template.RunnerImage), Credential: credential(template.Credential)}
 	}
-	repository, ok, err := tx.WorkspaceBackupRepository(workspace)
+	repository, ok, err := tx.WorkspaceBackupRepository(name)
 	if err != nil {
 		return out, err
 	}
@@ -51,15 +87,16 @@ func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error
 		backups := BackupRepository(repository)
 		out.BackupRepository = &backups
 	}
-	selection, err := tx.Selection(workspace)
+	selection, err := tx.Selection(name)
 	if err != nil {
 		return out, err
 	}
-	out.Policies, out.SelectionRevision, out.Values = selection.Policies, selection.Revision, selection.Values
-	if selection.Key != nil {
-		out.XolotlKey = optional(selection.Key.String())
+	out.SelectionImported, out.SelectionRevision, out.Values = selection.Imported, selection.Revision, selection.Values
+	if selection.Imported {
+		out.Policies = selection.Policies
 	}
-	applied, err := tx.AppliedVersion(workspace)
+	out.XolotlKey = optional(selection.Key)
+	applied, err := tx.AppliedVersion(name)
 	if err != nil {
 		return out, err
 	}

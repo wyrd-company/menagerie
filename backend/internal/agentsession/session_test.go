@@ -61,7 +61,7 @@ func TestBothSidesCanAskInStarted(t *testing.T) {
 		}
 		a := newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
 			a.started = func(ctx context.Context, s *Session) {
-				if _, err := Call(ctx, s, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"}); err != nil {
+				if _, err := Call(ctx, s, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA}); err != nil {
 					t.Errorf("the agent's request: %v", err)
 				}
 				a.note("answered")
@@ -292,6 +292,72 @@ func TestAnswerRunsBesideEachOtherCall(t *testing.T) {
 	}
 }
 
+// TestAReplyIsHandedOverAfterTheReportsBeforeIt has the other side report, answer and report
+// again, and holds Received open at each. Whoever waits for the reply, Started too, has it once
+// the reports before it were taken, the one that is being taken as it arrives included, and
+// without waiting for the one after it.
+func TestAReplyIsHandedOverAfterTheReportsBeforeIt(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ inStarted, waits bool }{
+		"to a call":                             {},
+		"to a call, as a report is being taken": {waits: true},
+		"to Started":                            {inStarted: true},
+	} {
+		inStarted, waits := c.inStarted, c.waits
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, over transport) {
+				c := newRig(t)
+				release, called := make(chan struct{}), make(chan error, 1)
+				call := func(ctx context.Context, s *Session) {
+					_, err := Call(ctx, s, agentprotocol.CancelJob{JobID: jobA})
+					c.note("reply")
+					called <- err
+				}
+				open := make(chan *Session, 1)
+				c.started = func(ctx context.Context, s *Session) {
+					if open <- s; inStarted {
+						call(ctx, s)
+					}
+				}
+				c.received = func(context.Context, *Session, agentprotocol.Report) { <-release }
+				p := dialPeer(t, over.dial(t, c.Controller, testHost))
+				p.send(helloText)
+				p.expect(welcomeText)
+				if s := <-open; !inStarted {
+					go call(t.Context(), s)
+				}
+				var request struct{ ID string }
+				if err := json.Unmarshal([]byte(p.read()), &request); err != nil || request.ID == "" {
+					t.Fatalf("the request is %+v, %v", request, err)
+				}
+				reply := `{"type":"reply","id":"` + request.ID + `","method":"cancel-job","result":{}}`
+				after := [][]string{{"started"}, {"started", "event 1"}, {"started", "event 1", "event 2", "reply"}, {"started", "event 1", "event 2", "reply", "event 3"}}
+				if waits {
+					p.send(reportText(1))
+					synctest.Wait()
+					p.sendAtOnce(reply, reportText(2))
+					after = [][]string{{"started"}, {"started", "event 1", "reply"}, {"started", "event 1", "reply", "event 2"}}
+				} else {
+					p.sendAtOnce(reportText(1), reportText(2), reply, reportText(3))
+				}
+				for i, want := range after {
+					if i > 0 {
+						select {
+						case release <- struct{}{}:
+						case <-time.After(time.Second):
+							t.Fatalf("no report is being taken after %v", after[i-1])
+						}
+					}
+					c.expect(t, want...)
+				}
+				if err := <-called; err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
+}
+
 // TestReceivedRunsBesideAnswer holds Answer open and sends a report, which
 // Received has to take before the answer is given.
 func TestReceivedRunsBesideAnswer(t *testing.T) {
@@ -395,7 +461,7 @@ func TestAWrongLineEndsTheSession(t *testing.T) {
 		"a line over the limit":          {long, long, agentprotocol.ErrTooLarge},
 		"no JSON":                        {`hello`, `welcome`, nil},
 		"a message only this side sends": {welcomeText, `{"type":"job-event","jobId":"` + jobA + `","workspace":"sample","operation":"rebuild","event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log","data":{}}}`, nil},
-		"a request only this side makes": {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`, nil},
+		"a request only this side makes": {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","repositoryId":"backups","url":"u"}}`, nil},
 		"a reply to no request":          {reply(jobA, "cancel-job"), reply(jobA, "record-backup-repository"), nil},
 		"the first message, once more":   {helloText, welcomeText, nil},
 		"a request of an unknown method": {`{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, nil},
@@ -542,7 +608,7 @@ func TestTheEndOfASessionLeavesARequestUnknown(t *testing.T) {
 			errs <- err
 		}()
 		go func() {
-			_, err := Call(t.Context(), as, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"})
+			_, err := Call(t.Context(), as, agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA})
 			errs <- err
 		}()
 		synctest.Wait()
@@ -603,7 +669,7 @@ func TestAReplyHasItsRequestsMethod(t *testing.T) {
 			p.send(replyTo(t, p.read(), "take-over", `{"workspaces":[],"nameTaken":[],"kept":[]}`))
 			p.read()
 		}), nil)
-		_, err = a.session(t).call(t.Context(), agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"})
+		_, err = a.session(t).call(t.Context(), agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA})
 		a.stop()
 		refused(t, &a.side, err)
 	})
@@ -955,14 +1021,14 @@ type repeatedChange struct {
 	result agentprotocol.Result
 }
 
-var testAssignment = agentprotocol.Assignment{Workspace: "sample", Role: agentprotocol.RoleActive}
+var testAssignment = agentprotocol.Assignment{Workspace: "sample", WorkspaceID: strings.Repeat("5", 32), Role: agentprotocol.RoleActive}
 
 var repeatedChanges = []repeatedChange{
 	{agentprotocol.StartJob{JobID: jobA, Operation: "start", Assignment: testAssignment, Parameters: agentprotocol.NoParameters{}}, agentprotocol.StartJobResult{JobID: jobA}},
 	{agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: json.RawMessage(`{}`), Submission: json.RawMessage(`{}`)}, agentprotocol.AnswerJobResult{Reply: json.RawMessage(`{"complete":true}`)}},
 	{agentprotocol.CancelJob{JobID: jobA}, agentprotocol.CancelJobResult{}},
 	{agentprotocol.Assign{Revision: 12, Assignments: []agentprotocol.Assignment{testAssignment}}, agentprotocol.AssignResult{Revision: 12}},
-	{agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", URL: "https://example.org/b.git"}, agentprotocol.RecordBackupRepositoryResult{}},
+	{agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA, URL: "https://example.org/b.git"}, agentprotocol.RecordBackupRepositoryResult{}},
 	{agentprotocol.TakeOver{OfferID: idB, PolicySettings: json.RawMessage(`{}`)}, agentprotocol.TakeOverResult{Workspaces: []string{"sample"}}},
 }
 

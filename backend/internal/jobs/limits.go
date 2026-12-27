@@ -7,6 +7,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -91,6 +92,9 @@ type Timer interface {
 // Options configure a Manager. The zero value applies no limit.
 type Options struct {
 	Limits Limits
+	// Place opens the place where a job of this operation on this workspace works, once the
+	// job has the workspace's slot. Nil gives jobs none, for tests of what needs none.
+	Place func(ctx context.Context, workspace, operation string) (Place, error)
 	// Now and AfterFunc replace time.Now and time.AfterFunc in tests.
 	Now       func() time.Time
 	AfterFunc func(time.Duration, func()) Timer
@@ -229,10 +233,10 @@ func (j *Job) timeOutLocked(now time.Time, first due) {
 
 // outcomeLocked chooses how the job ends from its runner's error. A job
 // timed out before it ends fails as timed-out whatever its runner
-// returned, unless its final step succeeded (Run.Final).
+// returned. One whose final step has begun does not time out (Run.Final).
 func (j *Job) outcomeLocked(err error) (State, *Error) {
 	switch {
-	case j.timedOut != nil && !j.final:
+	case j.timedOut != nil:
 		return Failed, j.timedOut
 	case errors.Is(err, ErrEnded):
 		return Ended, nil

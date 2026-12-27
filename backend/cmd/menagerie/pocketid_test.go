@@ -29,6 +29,7 @@ import (
 	"github.com/docker/go-connections/nat"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
@@ -311,10 +312,11 @@ func TestSignInThroughPocketID(t *testing.T) {
 	rt := &recordingRuntime{release: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := jobs.NewManager(ctx, jobs.Options{})
-	t.Cleanup(func() { close(rt.release); manager.Wait(); cancel() })
+	t.Cleanup(func() { close(rt.release); cancel(); manager.Wait() })
 	data := testData(t)
-	hosts := controllertest.Connect(t, ctx, data, agent.Options{Jobs: manager, Operations: agent.ContainerOperations(root, rt)})
-	server := api.New(api.Options{Root: root, Data: data, Status: rt, Hosts: hosts,
+	hosts := controllertest.Connect(t, ctx, data, agent.Options{HostRequests: agent.HostRequests{Root: root, Status: rt}, Jobs: manager,
+		Operations: agent.ContainerOperations(root, func(agentprotocol.Assignment) agent.ContainerRuntime { return rt })})
+	server := api.New(api.Options{Data: data, Hosts: hosts,
 		UI: fstest.MapFS{"index.html": {Data: []byte("ui-index")}}})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

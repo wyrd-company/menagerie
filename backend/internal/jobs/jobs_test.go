@@ -490,7 +490,7 @@ func TestWatchSeesEachJobThatAllHas(t *testing.T) {
 			t.Errorf("%s is not listed yet, or has no first event", job.ID())
 		}
 		seen = append(seen, job.ID())
-	})
+	}, nil)
 	id := strings.Repeat("0", 32)
 	job, err := m.StartAs(id, "alpha", "start", func(context.Context, *Run) error { return nil })
 	if err != nil || job.ID() != id {

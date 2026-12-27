@@ -20,6 +20,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -355,7 +356,7 @@ const KindUnknownTemplate = "unknown-template"
 func writeRegistryError(w http.ResponseWriter, err error) {
 	var (
 		remote      *agentprotocol.Error
-		check       *registry.CheckError
+		check       *templatecheck.CheckError
 		invalid     *registry.InvalidError
 		exists      *store.TemplateExistsError
 		inUse       *store.TemplateInUseError

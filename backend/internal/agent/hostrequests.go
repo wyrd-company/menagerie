@@ -10,12 +10,11 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
-	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/t3code"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
@@ -36,8 +35,8 @@ type HostRequests struct {
 	}
 	Policies    PolicySource
 	Credentials gitcreds.ChoiceSource
-	Templates   registry.AgentChecks
-	Backups     *backuprepos.Registry
+	Templates   templatecheck.Checks
+	Backups     *backups.Repositories
 }
 
 func (a *Agent) pairingToken(ctx context.Context, _ *agentsession.Session, p agentprotocol.PairingToken) (agentprotocol.PairingTokenResult, error) {
@@ -98,6 +97,7 @@ func (a *Agent) policies(ctx context.Context, _ *agentsession.Session, _ agentpr
 	if err != nil {
 		return out, &agentprotocol.Error{Kind: "wyrwood-unavailable", Message: err.Error()}
 	}
+	a.looks.again()
 	out.Grant = &agentprotocol.Grant{Agents: grant.Agents, Policies: grant.Policies}
 	for _, action := range grant.Actions {
 		out.Grant.Actions = append(out.Grant.Actions, string(action))
@@ -122,14 +122,10 @@ func (a *Agent) checkTemplate(ctx context.Context, _ *agentsession.Session, p ag
 
 func (a *Agent) checkBackupRepository(ctx context.Context, _ *agentsession.Session, p agentprotocol.CheckBackupRepository) (agentprotocol.CheckBackupRepositoryResult, error) {
 	var result agentprotocol.CheckBackupRepositoryResult
-	var credential store.Credential
-	if p.Credential != nil {
-		credential = store.Credential{App: p.Credential.GitHubApp, Key: p.Credential.SSHKey}
-	}
 	ctx, cancel := context.WithTimeout(ctx, agentsession.BackupCheckWait+agentsession.AgentCheckGrace)
 	defer cancel()
-	err := a.opts.HostRequests.Backups.Check(ctx, store.BackupRepository{URL: p.URL, Credential: credential})
-	var failed *backuprepos.CheckError
+	err := a.opts.HostRequests.Backups.Check(ctx, agentprotocol.BackupRepository{URL: p.URL, Credential: p.Credential})
+	var failed *backups.CheckError
 	if errors.As(err, &failed) {
 		err = &agentprotocol.Error{Kind: "backup-repository-check-failed", Check: failed.Check, Message: failed.Message}
 	}

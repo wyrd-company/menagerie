@@ -7,7 +7,6 @@
 package controller
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"time"
@@ -15,7 +14,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/retry"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // state is where a job is at the controller, by its name in the table of the
@@ -169,17 +168,35 @@ func (s state) refuses(h happening, away bool) error {
 }
 
 // releases says whether the name a create reserved is given back before this
-// happens.
+// happens, unless the create made the folder.
 func (s state) releases(h happening) bool {
 	return h == isRefused && !s.known() || s.unsent(h) || h == getsEnd || h == getsResult || h == restarts && s == cancelled
 }
 
 // stays says that the policies that the job was to apply stay queued, because no
-// agent decided it.
+// agent decided it. Nobody can apply those of a workspace that no host has.
 func (x happened) stays(from state) bool {
 	var refused *agentprotocol.Error
-	return x.h == cannotBeSent || from.unsent(x.h) || errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy
+	return x.h == cannotBeSent && !errors.Is(x.refusal, workspace.ErrNotFound) || from.unsent(x.h) ||
+		errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy || lacksRoot(x.refusal)
 }
+
+// lacksRoot says that the agent refused a command because its workspace root was away.
+func lacksRoot(refusal error) bool {
+	var refused *agentprotocol.Error
+	return errors.As(refusal, &refused) && refused.Kind == workspace.KindUnusable
+}
+
+// lostRoot says that this is the end of a job that failed because the workspace root went.
+func (x happened) lostRoot() bool {
+	var data jobs.ResultData
+	return x.event.Type == jobs.EventResult && json.Unmarshal(x.event.Data, &data) == nil && data.Error != nil && data.Error.Kind == workspace.KindUnusable
+}
+
+// outdatedAgain is how often a command is sent again whose assignment was out of date. One
+// that is refused still, although it was made after what the agent reported was recorded,
+// is one on which the two databases do not agree, and its refusal is shown.
+const outdatedAgain = 2
 
 // KindAgentRestarted is the error kind of a job whose agent's process ended.
 const KindAgentRestarted = "agent-restarted"
@@ -187,10 +204,13 @@ const KindAgentRestarted = "agent-restarted"
 const kindWorkspaceBusy = "workspace-busy"
 
 // lost is the result of a job whose agent restarted. The agent had said how a
-// cancelled one ended.
-func (s state) lost() jobs.ResultData {
+// cancelled one ended, and what is recorded of a job is done.
+func (s state) lost(recorded bool) jobs.ResultData {
 	if s == cancelled {
 		return jobs.ResultData{State: jobs.Ended}
+	}
+	if recorded {
+		return jobs.ResultData{State: jobs.Succeeded}
 	}
 	return jobs.ResultData{State: jobs.Failed, Error: &jobs.Error{
 		Kind:    KindAgentRestarted,
@@ -244,9 +264,24 @@ func (c *Controller) take(job *Job, x happened) bool {
 		x.asker <- err
 		return true
 	}
-	if from.releases(x.h) && job.operation == agentprotocol.OperationCreate && !job.released {
-		c.release(job, x)
-		return true
+	recorded := c.isRecorded(job)
+	if x.h == getsResult && recorded {
+		x.event.Data = succeeded(x.event.Data)
+	}
+	if !job.settled {
+		// What its host reported before the end is recorded before it, and so is the end of
+		// what it reserved, in the order in which they came.
+		var before <-chan struct{}
+		switch {
+		case from.releases(x.h) && job.operation == agentprotocol.OperationCreate:
+			before = c.reports.release(job.host, job.workspace, job.id)
+		case x.h == getsEnd || x.h == getsResult:
+			before = c.reports.before(job.host)
+		}
+		if before != nil {
+			c.hold(job, x, before)
+			return true
+		}
 	}
 
 	to := from.after(x.h)
@@ -254,7 +289,7 @@ func (c *Controller) take(job *Job, x happened) bool {
 		// The agent's clock says nothing of the end, so what ran until then is
 		// not known.
 		job.since, job.open = time.Time{}, time.Time{}
-		raw, _ := json.Marshal(from.lost())
+		raw, _ := json.Marshal(from.lost(recorded))
 		x.event = jobs.Event{ID: job.next(), At: time.Now(), Type: jobs.EventResult, Data: raw}
 	}
 	job.state = to
@@ -266,7 +301,7 @@ func (c *Controller) take(job *Job, x happened) bool {
 		raised = job.warn(job.ran + time.Since(job.open))
 	}
 	for _, a := range raised {
-		c.alert(job.host, a)
+		c.alert(job.host, job.process, a)
 	}
 
 	// Who waits.
@@ -296,15 +331,24 @@ func (c *Controller) take(job *Job, x happened) bool {
 		c.spawn(func() { c.sendStart(job, s) })
 	case isOutdated:
 		if to == chosen {
-			// The next one has the present assignment. Only another job that ends
-			// while it is on its way makes that one old too.
+			// The next one has the present assignment, once what the agent reported
+			// before it refused is in the data. Only another job that ends while it is
+			// on its way makes that one old too.
 			c.opts.Logf("menagerie: the command of job %s is sent again: %v", job.id, x.refusal)
-			pause := min(job.outdated*100*time.Millisecond, 5*time.Second)
+			pause := time.After(time.Duration(job.outdated) * 100 * time.Millisecond)
 			job.outdated++
 			job.session = x.session
+			before := c.reports.before(job.host)
 			c.spawn(func() {
+				if before != nil {
+					select {
+					case <-before:
+					case <-c.ctx.Done():
+						return
+					}
+				}
 				select {
-				case <-time.After(pause):
+				case <-pause:
 					c.sendStart(job, x.session)
 				case <-c.ctx.Done():
 				}
@@ -322,6 +366,11 @@ func (c *Controller) take(job *Job, x happened) bool {
 	c.watch(job)
 	if to.over() && !from.over() || from == toldEnded && to == gone {
 		c.policies.try(job.workspace)
+		if job.operation == agentprotocol.OperationApplyPolicies && x.lostRoot() {
+			// The agent refuses them while the root is away, and says when it is back. When it
+			// is already, nobody else tries them.
+			c.policies.want(job.workspace, nil)
+		}
 	}
 	return true
 }
@@ -338,27 +387,43 @@ func (j *Job) howCancelled(from state, x happened) error {
 	return ErrNotWaiting
 }
 
-// release gives back the name that the job reserved for its create, unless it made
-// the folder, and then has x happen, and what came meanwhile. The controller's
-// context is that of the change, and not a session's or a request's: a job
-// outlives them.
-func (c *Controller) release(job *Job, x happened) {
+// hold keeps x, and what happens to the job meanwhile, until what comes before it is in the
+// data. When the controller stops before that, the next one gets the end again.
+func (c *Controller) hold(job *Job, x happened, before <-chan struct{}) {
 	job.held = []happened{x}
 	c.spawn(func() {
-		if err := retry.Until(c.ctx, c.logged("releasing the name of workspace "+job.workspace), func(ctx context.Context) error {
-			return c.opts.Data.AbandonCreate(ctx, job.workspace, job.id)
-		}); err != nil {
-			// The controller stops. The next one gets the end again.
+		select {
+		case <-before:
+		case <-c.ctx.Done():
 			return
 		}
 		job.mu.Lock()
 		defer job.mu.Unlock()
 		held := job.held
-		job.held, job.released = nil, true
+		job.held, job.settled = nil, true
 		for _, x := range held {
 			c.take(job, x)
 		}
 	})
+}
+
+// isRecorded says that the controller has recorded what the job did last, which decides
+// how it ended.
+func (c *Controller) isRecorded(job *Job) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recorded[jobOf{job.host, job.id}]
+}
+
+// succeeded is a job's result, with success in place of a failure: the agent's process was
+// ending when the controller had recorded what the job did.
+func succeeded(raw json.RawMessage) json.RawMessage {
+	var data jobs.ResultData
+	if json.Unmarshal(raw, &data) != nil || data.State != jobs.Failed {
+		return raw
+	}
+	out, _ := json.Marshal(jobs.ResultData{State: jobs.Succeeded, Apply: data.Apply})
+	return out
 }
 
 // logged returns a Retry's log of what is tried.

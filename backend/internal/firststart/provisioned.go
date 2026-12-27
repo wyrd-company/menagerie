@@ -4,7 +4,7 @@
 //   references: [menagerie-data-loss, provisioning-declaration]
 // ---
 
-package provisioning
+package firststart
 
 import (
 	"context"
@@ -13,109 +13,54 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
-// The first-start imports this package runs. Each has a mark in Menagerie's
-// data and runs at the first start whose schema has it, so a start that finds
-// no database runs every one.
-const (
-	// ImportWorkspaces gives each workspace folder its workspace.
-	ImportWorkspaces = 1
-	// ImportProvisioned takes over the container names and Xolotl keys that a
-	// host of an earlier release keeps in its retirement records, its
-	// definitions and its containers.
-	ImportProvisioned = 2
-)
-
-// ImportRuntime is what the import reads of the devcontainer runtime.
-// *devcontainer.Runtime satisfies it.
-type ImportRuntime interface {
-	Definition(folder string) (devcontainer.Definition, error)
-	ContainerHolder(ctx context.Context, name string) (folder string, found bool, err error)
-	ContainerNames(ctx context.Context, folder string) ([]string, error)
+// holder is a database that keeps what the workspaces of this host hold.
+type holder interface {
+	AddWorkspace(name string) error
+	SetRemoving(workspace, folder string) error
+	HoldName(workspace, name, agent string, current bool) error
+	HoldKey(workspace string, key provisioning.Key) error
 }
 
-// Workspaces lists the workspace folders under the root. *workspace.Root
-// satisfies it.
-type Workspaces interface {
-	Names() ([]string, error)
-	FolderPath(name string) (string, error)
+// undividedHolder is an undivided database as one.
+type undividedHolder struct{ store.UndividedTx }
+
+func (u undividedHolder) HoldKey(workspace string, key provisioning.Key) error {
+	return u.UndividedTx.HoldKey(workspace, store.HeldKey(key))
 }
 
-// ImportOptions compose Import.
-type ImportOptions struct {
-	Data       *store.Store
-	Runtime    ImportRuntime
-	Workspaces Workspaces
-	// Records are the retirement records of an earlier release.
-	Records Records
-	// Agent is provisioning.wyrwood.agent, or "" without that section.
-	Agent string
-	// Logf writes one line to the start log.
-	Logf func(format string, args ...any)
-}
-
-// Import runs, before the workspace service serves, the imports of the first
-// start that this package owns, each in one transaction with its mark, and
-// then records Agent on each container name imported without one. A start with
-// no database runs every import, so a lost data volume recovers what the
-// workspaces, their definitions, their containers and the records still hold.
-func Import(ctx context.Context, o ImportOptions) error {
-	folders, err := o.Workspaces.Names()
-	if err != nil {
-		return err
-	}
-	ran, err := o.Data.Import(ctx, ImportWorkspaces, func(tx *store.Tx) error {
-		for _, name := range folders {
-			if err := tx.AddWorkspace(name); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("import the workspaces: %w", err)
-	}
-	if ran {
-		o.Logf("menagerie: imported %d workspaces into Menagerie's data", len(folders))
-	}
-
+// importProvisioned takes over, once, the container names and Xolotl keys that this
+// host's retirement records, definitions and containers name. run runs it and
+// records its mark, in one transaction of the database that keeps them.
+func (o Options) importProvisioned(ctx context.Context, folders []string, still func() error, run func(func(holder) error) (bool, error)) error {
 	recorded, err := o.Records.Workspaces()
 	if err != nil {
 		return err
 	}
 	var plan *importPlan
-	ran, err = o.Data.Import(ctx, ImportProvisioned, func(tx *store.Tx) error {
-		plan, err = o.plan(ctx, folders, recorded)
+	ran, err := run(func(to holder) error {
+		plan, err = o.plan(ctx, folders, recorded, still)
 		if err != nil {
 			return err
 		}
-		return plan.write(tx, o.Agent)
+		return plan.write(to, o.WyrwoodAgent)
 	})
 	if err != nil {
 		return fmt.Errorf("import the provisioning records: %w", err)
 	}
-	if ran {
-		o.Logf("menagerie: imported %d container names and %d Xolotl keys of earlier provisioning into Menagerie's data", len(plan.names), len(plan.keys))
-		if o.Agent == "" && len(plan.names) > 0 {
-			o.Logf("menagerie: the imported container names have no Wyrwood agent, because the configuration has no provisioning.wyrwood; a job that would bind or unbind one fails until a start with that section records its agent")
-		}
-		for _, name := range recorded {
-			if err := o.Records.Remove(name); err != nil {
-				o.Logf("menagerie: %v", err)
-			}
-		}
+	if !ran {
+		return nil
 	}
-
-	if o.Agent != "" {
-		n, err := o.Data.RecordAgent(ctx, o.Agent)
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			o.Logf("menagerie: recorded Wyrwood agent %s on %d imported container names", o.Agent, n)
+	o.Logf("menagerie: imported %d container names and %d Xolotl keys of earlier provisioning into Menagerie's data", len(plan.names), len(plan.keys))
+	if o.WyrwoodAgent == "" && len(plan.names) > 0 {
+		o.Logf("menagerie: the imported container names have no Wyrwood agent, because the configuration has no provisioning.wyrwood; a job that would bind or unbind one fails until a start with that section records its agent")
+	}
+	for _, name := range recorded {
+		if err := o.Records.Remove(name); err != nil {
+			o.Logf("menagerie: %v", err)
 		}
 	}
 	return nil
@@ -141,7 +86,7 @@ type importPlan struct {
 	folders  map[string]string
 	removing map[string]string
 	names    map[string][]claim
-	keys     map[Key][]claim
+	keys     map[provisioning.Key][]claim
 	outside  []heldOutside
 	logf     func(format string, args ...any)
 	holder   func(name string) (string, bool, error)
@@ -160,13 +105,13 @@ func addClaim[K comparable](claims map[K][]claim, key K, workspace string, decla
 
 // plan reads what each workspace holds: the names and keys its retirement
 // record names, the name and the key its declaration names, a block that is not
-// valid included, and, when its definition cannot be read and Agent is set, the
+// valid included, and, when its definition cannot be read and WyrwoodAgent is set, the
 // names of its containers. A declared name that a container outside the
 // workspace holds is not taken.
-func (o ImportOptions) plan(ctx context.Context, folders, recorded []string) (*importPlan, error) {
+func (o Options) plan(ctx context.Context, folders, recorded []string, still func() error) (*importPlan, error) {
 	p := &importPlan{
 		folders: map[string]string{}, removing: map[string]string{},
-		names: map[string][]claim{}, keys: map[Key][]claim{}, logf: o.Logf,
+		names: map[string][]claim{}, keys: map[provisioning.Key][]claim{}, logf: o.Logf,
 		holder: func(name string) (string, bool, error) { return o.Runtime.ContainerHolder(ctx, name) },
 	}
 	all := slices.Sorted(slices.Values(slices.Concat(folders, recorded)))
@@ -194,7 +139,7 @@ func (o ImportOptions) plan(ctx context.Context, folders, recorded []string) (*i
 		if !slices.Contains(folders, name) {
 			continue
 		}
-		if err := o.declared(ctx, p, name, folder); err != nil {
+		if err := o.declared(ctx, p, name, folder, still); err != nil {
 			return nil, err
 		}
 	}
@@ -227,10 +172,13 @@ func (p *importPlan) dropHeldOutside() {
 
 // declared adds what a workspace's definition declares, or, when it cannot be
 // read, what its containers are called.
-func (o ImportOptions) declared(ctx context.Context, p *importPlan, name, folder string) error {
+func (o Options) declared(ctx context.Context, p *importPlan, name, folder string, still func() error) error {
 	def, err := o.Runtime.Definition(folder)
+	if gone := still(); gone != nil {
+		return gone
+	}
 	if err != nil {
-		if o.Agent == "" {
+		if o.WyrwoodAgent == "" {
 			return nil
 		}
 		containers, err := o.Runtime.ContainerNames(ctx, folder)
@@ -258,7 +206,7 @@ func (o ImportOptions) declared(ctx context.Context, p *importPlan, name, folder
 		}
 		addClaim(p.names, def.ContainerName, name, true)
 	}
-	if key, ok := declaredKey(def.Block); ok {
+	if key, ok := provisioning.DeclaredKey(def.Block); ok {
 		addClaim(p.keys, key, name, true)
 	}
 	return nil
@@ -267,7 +215,7 @@ func (o ImportOptions) declared(ctx context.Context, p *importPlan, name, folder
 // write records the plan: each workspace, the folder a delete began to remove,
 // and each name and key with the workspace that wins it. The name a winner's
 // declaration names is its current one.
-func (p *importPlan) write(tx *store.Tx, agent string) error {
+func (p *importPlan) write(tx holder, agent string) error {
 	for _, name := range p.workspaces {
 		if err := tx.AddWorkspace(name); err != nil {
 			return err
@@ -298,7 +246,7 @@ func (p *importPlan) write(tx *store.Tx, agent string) error {
 			return err
 		}
 	}
-	keys := slices.SortedFunc(maps.Keys(p.keys), func(a, b Key) int { return strings.Compare(a.String(), b.String()) })
+	keys := slices.SortedFunc(maps.Keys(p.keys), func(a, b provisioning.Key) int { return strings.Compare(a.String(), b.String()) })
 	for _, key := range keys {
 		won, err := p.arbitrate("Xolotl key "+key.String(), p.keys[key], nil)
 		if err != nil {

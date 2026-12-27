@@ -34,29 +34,31 @@ description: >-
   `running`, `stopped` or `no-container`. The service asks Docker only about
   root folders, so a container labelled for any other path, or without the
   label, never appears. Each folder is also joined to its workspace in
-  Menagerie's data, and gets one when it is first listed. A workspace in the
+  Menagerie's data, and gets one when its host first reports it. A workspace in the
   data whose folder is gone and that still holds a container name or a Xolotl
   key is listed too, in name order with the folders, with `state` `no-folder`
   and `containerId` null, so that a `delete` can remove what it holds; one
   that holds neither and that no create is making leaves the data.
+  The list has what each workspace's host last reported. Its agent lists the workspace root every two seconds and hears from Docker Engine of each container that changes, so a folder or a container that someone changed by hand shows as it is within seconds, an applied record that comes into a folder later within a minute, and what a job left shows before the job has ended.
   `template` is the workspace's registered template, `{id, name}`, or null.
-  A folder listed for the first time joins the registered template whose
+  A folder reported for the first time joins the registered template whose
   source its applied record `.toha.json` names for the workspace's root; a
   workspace whose record names a source no registered template has keeps
   working, with `template` null, and joins its template when a manager
   registers that source. `backupRepository` is the registered backup
   repository the workspace backs up to, `{id, name, url}`, or null for a
   workspace Menagerie found with no recorded repository. `appliedVersion` is the template version last
-  applied to the workspace: the version its create generated, its last
-  upgrade applied or its last Apply branch's record gives. Every path that
-  takes `appliedVersion` from a workspace's applied record, a join
-  (registration, a folder listed for the first time, the templates import),
+  applied to the workspace, as its applied record says: its create, each
+  upgrade and each Apply branch write that record. Every path that
+  takes `appliedVersion` from a workspace's applied record, a report of its
+  host with another record than the last, a join
+  (registration, a folder reported for the first time),
   the first start's import of applied versions and Apply branch, follows
   one rule: the record's source must be the template's source and its
   commit a full Git object id, and the version is the template's found
   version whose tag is at that commit; when the record's ref is a version
   it must be that version, and when it is not and several tags share the
-  commit, the version is the newest of them. A join and the import leave
+  commit, the version is the newest of them. A report, a join and the import leave
   `appliedVersion` null when the record gives no version, keeping the
   record's commit only when its source is the template's and the commit is
   well formed, and the template's next version check completes it.
@@ -64,8 +66,11 @@ description: >-
   neither is known. `needsUpgrade` is true while the workspace
   has a template whose current version is newer than its `appliedVersion`,
   and false while `appliedVersion` is null.
-  `activeJob` names the workspace's unfinished job. When Docker cannot
-  answer, the request fails with `docker-unavailable` (503).
+  `activeJob` names the workspace's unfinished job. While Docker cannot
+  answer the agent, the request fails with `docker-unavailable` (503), and while the agent cannot
+  use its workspace root, with `workspace-root-unreadable` (500), also when no workspace is known:
+  the root cannot be listed, or it is another folder in which none of the workspaces that were in it has its repository.
+  With several hosts, one that cannot say does not fail the request. Its workspaces are listed as it last reported them.
 
 
   `POST /api/workspaces/{name}/t3-code-pairing-tokens` mints a
@@ -137,15 +142,17 @@ description: >-
 
 
   `PUT /api/workspaces/{name}/policies` takes `policies` and its `revision`.
-  A pending selection is imported before checking the revision: an older
-  read is 409 `selection-changed`, and an unreadable Wyrwood during import
-  is 503 `wyrwood-unavailable` with nothing stored. Other errors are 400
+  While `selectionImported` is false the edit is 503 `wyrwood-unavailable` with
+  nothing stored: the workspace's host still has to read the selection from its
+  binding, which it asks Wyrwood for again each minute. The import changes the
+  revision, so an edit made from an older read is 409 `selection-changed` then. Other errors are 400
   `invalid-request`, 404 `workspace-not-found`, 409 `provisioning-unavailable`
   without Wyrwood, 422 `policy-required` naming a required policy removed,
   422 `policy-choice-required` naming a previously valid group made invalid,
   and 422 `policy-outside-grant` naming newly added policies. Success is
   200 `{selectionRevision, jobId}`, with the apply job's ID or null while
-  queued behind the workspace's running job. Each edit increments its
+  queued behind the workspace's running job, or until the workspace's host
+  or its workspace root is back. Each edit increments its
   revision, and can remove its last policy. Marking a policy required
   queues an apply on each selection it changes. Failed applies are retried
   by a manager, start-up, a selection change or a provisioning job.
@@ -410,7 +417,7 @@ description: >-
   `runner-image-unavailable`, `provisioning-invalid`, `provisioning-unavailable`,
   `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`,
   `binding-changed`, `binding-pending`, `binding-refused`, `host-prerequisites-missing`,
-  `delete-unfinished`, `operation-failed` or
+  `delete-unfinished`, `workspace-root-unreadable`, `operation-failed` or
   `internal-error`, and for interview operations
   `workspace-exists`, `template-refused`, `template-service-unavailable`,
   `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`
@@ -420,6 +427,14 @@ description: >-
   `not-applicable`, `template-service-unavailable` or `apply-failed`, and
   for `move-backup` `backup-move-failed` or `backup-branch-conflict`. Its message says what was written and
   what recovery is needed.
+
+
+  Workspace root. A job works in the workspace root that it began in. When that root goes away or is
+  replaced while the job runs or waits, the job fails as `workspace-root-unreadable`, whatever step it was in.
+  It begins no further change, nothing that Menagerie's data have of a workspace goes, and its message names what is
+  left in the folder that came instead. The same request succeeds when the root is back. Only the record that
+  `switch` makes stands, because it is the last step. The design's section `a-check-before-a-wait-is-no-check` in
+  `controller-and-agents` has the rule.
 
 
   Move backup. `move-backup` names an existing workspace folder and a
@@ -439,11 +454,13 @@ description: >-
   branch to the destination without force, so a branch another writer made
   after `verify` is never overwritten, reads the destination's branch back,
   and requires it at the commit it pushed. Only then does `switch` record
-  the destination in Menagerie's data, and only while its id is still
-  registered at the URL the job checked. The record is the job's final
+  the destination in Menagerie's data, and only while a repository is
+  registered at the URL the job checked. The controller records it once,
+  however often the job has to ask, and the job ends once its host knows the
+  repository; while the connection to the controller is away it waits. The record is the job's final
   step: a job past its time limit times out before it and records nothing,
   and no limit counts while it is made, so a record that commits decides the outcome
-  and a recorded switch never ends `timed-out`. Every later backup, commit and Apply branch uses it. Any other failure is `backup-move-failed`. A failed move keeps
+  and a recorded switch never ends `timed-out`, nor `agent-restarted`. Every later backup, commit and Apply branch uses it. Any other failure is `backup-move-failed`. A failed move keeps
   the workspace's repository, and its message says so. A move never
   changes the earlier repository's branch, which keeps the workspace's
   earlier backups for recovery.
@@ -568,7 +585,9 @@ description: >-
   malformed body 400 `invalid-request`, an unknown job 404. A template
   service refusal answers with its status and kind, such as 409
   `session-mismatch`, and an unreachable template service 503
-  `template-service-unavailable`; in both cases the job keeps waiting. A
+  `template-service-unavailable`; in both cases the job keeps waiting. An
+  answer to a job whose workspace root went meanwhile is 500
+  `workspace-root-unreadable`, and the job fails. A
   flow `stop` or `abort` ends the job as `ended` with nothing written.
 
   `POST /api/jobs/{id}/cancel` takes no body. For a create interview that is waiting for answers, with the same one-request-at-a-time rule as answers, it returns 204 once its host has said that it cancelled the job, the job has ended as `ended`, and the workspace name is available again. When the job ended by itself first, also as `ended`, it returns 409 `job-not-waiting`. For a `move` it answers as the section "Moves" says, and the workspace keeps its name. An unknown job returns 404 `job-not-found`; a job that is neither a create waiting for answers nor a move returns 409 `job-not-waiting`.
@@ -604,9 +623,10 @@ description: >-
 
   Create. The request writes the workspace's data, marked as
   being created, so the list keeps it while the interview waits and a second
-  create of the name is refused; the mark ends when the job creates the
-  folder, and the data of a create that is refused, or ends before it
-  created the folder, is removed. After the interview completes the service creates the workspace
+  create of the name is refused; the mark ends with the job, and the data
+  of a create that is refused, or ends without the folder that it created, is
+  removed. A folder of the name that someone else made is a discovered
+  workspace then, with none of the create's data. After the interview completes the service creates the workspace
   folder, refusing one that appeared meanwhile, and initializes in it a Git
   repository whose unborn HEAD names the branch called after the
   workspace. The template service then generates into it. Only `written`
@@ -632,7 +652,8 @@ description: >-
   holds for the workspace that the definition no longer declares, and revokes
   each key it no longer declares, every name and key when the definition has
   no declaration, and removes each from the data once Wyrwood or Xolotl
-  confirms it gone. An unbind names the binding by the agent and container
+  confirms it gone. A definition that is missing or cannot be read says nothing of that:
+  the job fails in `read-definition` and retires nothing. An unbind names the binding by the agent and container
   name the data recorded, never by what a read shows, and a recorded agent
   stays until its binding is confirmed gone: when the data holds the declared
   name on another agent than `provisioning.wyrwood.agent`, `bind` first
@@ -923,10 +944,13 @@ description: >-
   connection is closed after 60; the wait for the job has none, as the
   `commit` operation's time limit governs it. Refusals answer
   `{"error":{"kind"}}`: 400 `invalid-message` or `invalid-request`; 409
-  `workspace-busy` with `activeJobId`; 429 `rate-limited` with
+  `workspace-busy`, with `activeJobId` when a job holds the workspace, and
+  without one when Menagerie restarted while it moved the workspace's backups
+  and does not know yet where they go, or when it cannot use the workspace root now; 429 `rate-limited` with
   `retryAfterSeconds` and `Retry-After` when the workspace's last accepted
   commit is within `workspace-socket.min-interval`; 404
-  `workspace-not-found` when the workspace's folder is gone; 500
+  `workspace-not-found` when the workspace's folder is gone or its name is
+  that of a workspace on another host; 500
   `internal-error`. Any other path answers 404 `not-found` and any other
   method 405 `method-not-allowed`. A refused request does not count toward
   the interval. No reply carries a message: the job's console has the
@@ -1025,7 +1049,7 @@ description: >-
   `/workspaces/{name}/upgrade`.
 
 
-  Hosts. A workspace has `host`, `{name, connected, reportedAt}`, and its other members are as that host last reported them. `POST /api/jobs` with `create` takes `host`, which may be left out while one host is approved; without it otherwise the request is 400 `invalid-request`. A name that a workspace on any host has is 409 `workspace-exists`. A request that needs a host that is not connected is 503 `host-offline`, and one that needs a credential the host does not offer is 409 `host-lacks-credential`, both before any job. The policies of a create and of a saved selection are checked against the grant of the workspace's host, which is asked for it each time. A host that is lost before it answers is 503 `host-offline` too, and nothing is stored. A check that no connected host can run is 503 `host-unavailable`. A request about a job whose answer is lost with the connection is answered when the host is back: `POST /api/jobs` then answers as the host did, or 202 with the job failed as `agent-restarted` when the agent's process ended meanwhile. A command that had not been sent when the connection was lost is 503 `host-offline`, and nothing of it is kept. The command, answer or cancellation goes on when its client leaves before that, and so does a change of a workspace's policies that waits for a job to end. A job whose agent's process ended fails as `agent-restarted`, except a `move-backup` whose switch is recorded, which has succeeded. `GET /api/hosts` answers `{controllerHostKey, hosts, pending}`. A host has `name`, `fingerprint`, `connected`, `reportedAt`, `updateNeeded`, `menagerieVersion`, `architecture`, `freeBytes`, `credentials`, `workspaces`, `nameTaken`, `copies` and `takeover`, which is null or has `state`, `waiting` or `done`, what it waits for, and its report. A pending key has `name`, `fingerprint`, `address` and `replaces`, whether an approved host has the name. `POST /api/hosts/{name}/approvals` takes `fingerprint` and answers 204, or 404 `unknown-host` when no such key is pending. `DELETE /api/hosts/{name}/approvals/{fingerprint}` rejects a pending key with 204. `POST /api/hosts/{name}/takeover` takes the `offerId` the report names, confirms a takeover that leaves names taken, and answers 204. `DELETE /api/hosts/{name}` removes a host with 204. While the host has a workspace, a copy or an unfinished move it is 409 `host-in-use`, connected or not. Each template and backup repository has `unusableOn`, the names of the hosts that do not offer its credential. Each policy has `notGrantedOn`, the names of the connected hosts whose grant does not cover it, and `inGrant` is true when one covers it. `GET /api/credentials` answers the credentials all connected hosts offer, each with `hosts`.
+  Hosts. A workspace has `host`, `{name, connected, reportedAt}`, and its other members are as that host last reported them. `POST /api/jobs` with `create` takes `host`, which may be left out while one host is approved; without it otherwise the request is 400 `invalid-request`. A name that a workspace on any host has is 409 `workspace-exists`. A request that needs a host that is not connected is 503 `host-offline`, and one that needs a credential the host does not offer is 409 `host-lacks-credential`, both before any job. The policies of a create and of a saved selection are checked against the grant of the workspace's host, which is asked for it each time. A host that is lost before it answers is 503 `host-offline` too, and nothing is stored. A check that no connected host can run is 503 `host-unavailable`. A request about a job whose answer is lost with the connection is answered when the host is back: `POST /api/jobs` then answers as the host did, or 202 with the job failed as `agent-restarted` when the agent's process ended meanwhile. A command that had not been sent when the connection was lost is 503 `host-offline`, and nothing of it is kept. While a host cannot use its workspace root, each `POST /api/jobs` for it and `PUT` of a workspace's policies is 500 `workspace-root-unreadable`, before any job. A command that the host refused three times because what it knows of the workspace differs from the controller's data is 409 `assignment-outdated`; nothing was run, and the message says what differs. The command, answer or cancellation goes on when its client leaves before that, and so does a change of a workspace's policies that waits for a job to end. A job whose agent's process ended fails as `agent-restarted`, except a `move-backup` whose switch is recorded, which has succeeded. `GET /api/hosts` answers `{controllerHostKey, hosts, pending}`. A host has `name`, `fingerprint`, `connected`, `reportedAt`, `updateNeeded`, `menagerieVersion`, `architecture`, `freeBytes`, `credentials`, `workspaces`, `nameTaken`, `copies` and `takeover`, which is null or has `state`, `waiting` or `done`, what it waits for, and its report. A pending key has `name`, `fingerprint`, `address` and `replaces`, whether an approved host has the name. `POST /api/hosts/{name}/approvals` takes `fingerprint` and answers 204, or 404 `unknown-host` when no such key is pending. `DELETE /api/hosts/{name}/approvals/{fingerprint}` rejects a pending key with 204. `POST /api/hosts/{name}/takeover` takes the `offerId` the report names, confirms a takeover that leaves names taken, and answers 204. `DELETE /api/hosts/{name}` removes a host with 204. While the host has a workspace, a copy or an unfinished move it is 409 `host-in-use`, connected or not. Each template and backup repository has `unusableOn`, the names of the hosts that do not offer its credential. Each policy has `notGrantedOn`, the names of the connected hosts whose grant does not cover it, and `inGrant` is true when one covers it. `GET /api/credentials` answers the credentials all connected hosts offer, each with `hosts`.
 
 
   Moves. `POST /api/workspaces/{name}/move-plans` takes `host` and answers 200 with `{refusals, bytes, sourceArchitecture, architecture, bindSources, volumes, externalVolumes}`, where each refusal is `{kind, message}` and each volume `{name, bytes, selected}`. `POST /api/jobs` with `move` takes `host` and `volumes`, a list of names from the plan. It makes the plan again and answers 409 `move-refused` with its refusals in the message when there are any. The workspace's own host is 409 `host-unchanged`. The job's phases are `check`, `copy`, `build`, `stop`, `final-copy`, `start`, `switch`, `release` and `undo`, and it is `running` in each. While it is unfinished, every other operation on the workspace is 409 `workspace-moving` with the move's job ID. `POST /api/jobs/{id}/cancel` on a move answers 202 and undoes it, and the job ends as `ended`; from `switch` on it is 409 `move-switched`. A move that failed and was undone fails with the `error.kind` of the step that failed, or `move-failed`. While an undo waits for a destination that is away, the job has `waitingFor` `destination`, and `POST /api/jobs/{id}/destination-off` answers 204 and lets the undo go on; at any other time it is 409 `job-not-waiting`. A workspace has `copies`, each `{host, state, bytes, volumes, at}` with `state` `old` or `incomplete`. `POST /api/jobs` with `remove-copy` takes `workspace`, the copy's name, and `host`, and also removes a `nameTaken` folder. Its phases are `unbind`, `remove-container` and `remove-folder`. A name with no copy there is 404 `unknown-copy`.
@@ -1071,10 +1095,12 @@ validation-criteria: >-
   one another. Where the first of two releases a create's name they run once more
   while the database is busy until both have happened. The two rows that cannot follow
   one another are listed in the test with the reason, and any other that does not
-  happen fails it. A test keeps the jobs of 39 workspaces from being read and asks for
+  happen fails it. A second table there has what happens to a workspace's name,
+  and its tests run each row from each state, and each two rows, with what
+  another host has of the name. A test keeps the jobs of 39 workspaces from being read and asks for
   the unfinished job of another.
-  `scripts/prove-agent-job-guards.py` breaks each guard of these in turn and
-  requires a test to fail. `go test ./backend/cmd/menagerie/` runs a
+  `scripts/prove-agent-job-guards.py` and `scripts/prove-agent-data-guards.py`
+  break each guard of these in turn and require a test to fail. `go test ./backend/cmd/menagerie/` runs a
   start whose `initializeCommand` hangs past a 100 ms phase limit through
   the composed server and receives its `job-failed` alert. `go test
   ./backend/internal/workflows/` runs create and upgrade through the API

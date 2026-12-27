@@ -1364,6 +1364,7 @@ components:
             - not-applicable
             - apply-failed
             - delete-unfinished
+            - workspace-root-unreadable
         message:
           type: string
     StateEvent:
@@ -1522,6 +1523,7 @@ components:
                 - not-found
                 - docker-unavailable
                 - workspace-root-unreadable
+                - assignment-outdated
                 - host-offline
                 - host-unavailable
                 - internal-error

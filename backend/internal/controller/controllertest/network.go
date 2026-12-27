@@ -204,7 +204,9 @@ func (c *conn) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Close closes the pipe before a held reader goes on, which would take one more line.
 func (c *conn) Close() error {
+	err := c.pipe.Close()
 	c.once.Do(func() { close(c.closed) })
-	return c.pipe.Close()
+	return err
 }

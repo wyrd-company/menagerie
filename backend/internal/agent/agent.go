@@ -36,6 +36,55 @@
 // names. An event can thereby be sent twice, and events after a gap can come
 // before those that fill it: the controller takes a job's next event and no
 // other, and whatever it left out follows.
+//
+// # What is on the host
+//
+// The agent reports what its host has of each workspace: of all of them once a session
+// has opened, and of one again when that has changed. A workspace is looked at when a job
+// on it ends, when Docker Engine tells of its container and when its folder appears or
+// goes, for which the workspace root is listed again and again. One that a look did not
+// find whole is looked at again every minute.
+//
+//   - What a job left is reported before the job gives back its workspace's slot, and in
+//     each session before its end is sent, also when the inventory still waits for
+//     another workspace. Without a session the job goes on.
+//   - The inventory says what was last found of each workspace as it is sent, and a report
+//     and an inventory are sent one at a time. One workspace is looked at by one look after
+//     another. So what is sent later says what was found later: an inventory that waited has
+//     the report of a job that ended meanwhile, and takes nothing of it back.
+//   - A report says only what the host answered. A folder or a Docker Engine that does not
+//     answer gives the state unknown.
+//   - A folder is gone only when it is not in the host's workspace root. The agent stores
+//     which folder the root is, by its device and inode, and which workspaces were in it.
+//     Another folder is the root when it has one of them with its repository, as after a
+//     reboot that numbered the devices anew, or when there were none, or when an operator
+//     says so with a file. One that has none of them is not: a mount is missing, or somebody
+//     replaced it. A folder without a repository proves nothing, because Docker makes the
+//     sources of bind mounts that are missing. Then, and while the root cannot be listed, every
+//     workspace is unknown, the inventory says why, and no command and no commit is begun.
+//   - A look that hangs holds up nothing but the looks at the same workspace, of which
+//     there is one at a time.
+//
+// # Which workspace a folder is
+//
+// An assignment and a command are of one workspace, by an ID that no later one of its name
+// has. A folder is that workspace once an assignment, a command or the create that made it
+// says so. When it is found gone the workspace has ended here, which is stored before it is
+// reported: from then on nothing that names the ID gives a folder of the name its backup
+// repository, its key or its values. A folder that comes there later is reported without an
+// ID, and with the one that has ended while the assignments still name it, so that the
+// controller makes it another workspace. An ID that the host has not heard of is taken: the
+// controller, or this host, has lost its data.
+//
+// # What the controller decides
+//
+// The agent stores the assignments of the controller as they come, without a
+// workspace's slot, and works from them when it starts a job itself. A job that has
+// moved a workspace's backups asks the controller to record that, in each session until
+// it answers, and keeps the slot so long. That it asks is stored first. A process that
+// starts without the answer does not commit or back up the workspace, and takes no
+// command for it, until the assignments of its first session say where its backups go. The
+// request names the repository that the job verified, by its registration.
 package agent
 
 import (
@@ -46,7 +95,9 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/retry"
 )
 
 // Interviews takes what an interview job waits for. *workflows.Workflows
@@ -67,9 +118,18 @@ type Options struct {
 	Host func() agentprotocol.Host
 	// Jobs runs every job of the host. The agent watches it.
 	Jobs *jobs.Manager
-	// Assigned is the newest assignment of a workspace that this host has, with
-	// what its jobs have changed.
-	Assigned func(ctx context.Context, workspace string) (agentprotocol.Assignment, error)
+	// Data is the agent's own: the assignments the controller sent, and what the host
+	// holds.
+	Data *agentstore.Store
+	// Records asks the controller to record what a job did last, for a job that has to know
+	// that it has. Nil is for operations that have none.
+	Records *Records
+	// Containers calls changed with a container's workspace folder when it may have changed,
+	// and with "" when any may have, until ctx ends. Nil watches none.
+	Containers func(ctx context.Context, changed func(folder string))
+	// Binding reads what the binding of a workspace's current name holds, or what stands
+	// for it when it has none. Nil reads none.
+	Binding func(ctx context.Context, workspace string) (agentprotocol.Binding, error)
 	// Operations are what a start-job can name.
 	Operations Operations
 	Interviews Interviews
@@ -94,6 +154,8 @@ type Agent struct {
 	answers    map[string]*answer
 	// cancelled are the jobs a cancel-job ended.
 	cancelled map[string]bool
+
+	looks *looks
 }
 
 // New returns an agent that is not connected. ctx is that of its jobs: a session
@@ -115,13 +177,21 @@ func New(ctx context.Context, opts Options) *Agent {
 	agentsession.Answers(a.requests, a.jobEvents)
 	agentsession.Answers(a.requests, a.answerJob)
 	agentsession.Answers(a.requests, a.cancelJob)
-	opts.Jobs.Watch(a.began)
+	agentsession.Answers(a.requests, a.assign)
+	a.looks = newLooks(a)
+	if opts.Records != nil {
+		opts.Records.of(a)
+	}
+	opts.Jobs.Watch(a.began, a.looks.await)
 	return a
 }
 
 // Run keeps the agent's session with the controller that dial reaches until ctx
 // ends, and returns when the last call of it has.
 func (a *Agent) Run(ctx context.Context, dial agentsession.Dial) {
+	looking, stop := context.WithCancel(ctx)
+	defer stop()
+	go a.looks.keep(looking)
 	agentsession.Run(ctx, agentsession.AgentOptions{
 		Dial:  dial,
 		Hello: a.hello,
@@ -136,13 +206,12 @@ func (a *Agent) Run(ctx context.Context, dial agentsession.Dial) {
 }
 
 func (a *Agent) hello() agentprotocol.Hello {
-	host := a.opts.Host()
-	if source := a.opts.HostRequests.Credentials; source != nil {
-		for _, app := range source.AppChoices() {
-			host.Credentials = append(host.Credentials, agentprotocol.Credential{GitHubApp: app.Name})
-		}
-	}
-	hello := agentprotocol.Hello{At: time.Now(), Host: host, ProcessID: a.process}
+	hello := agentprotocol.Hello{At: time.Now(), Host: a.describe(), ProcessID: a.process}
+	// The controller numbers its assignments above the ones that are stored here.
+	_ = retry.Until(a.ctx, a.logged("reading which assignments the host has"), func(ctx context.Context) (err error) {
+		hello.AssignmentRevision, err = a.opts.Data.Revision(ctx)
+		return err
+	})
 	for _, job := range a.opts.Jobs.All() {
 		snap := job.Snapshot()
 		if !agentprotocol.ValidWorkspaceName(snap.Workspace) {
@@ -154,4 +223,23 @@ func (a *Agent) hello() agentprotocol.Hello {
 		})
 	}
 	return hello
+}
+
+// describe is what the host is, with the GitHub Apps it has.
+func (a *Agent) describe() agentprotocol.Host {
+	host := a.opts.Host()
+	a.looks.mu.Lock()
+	host.WorkspaceRootProblem = problem(a.looks.problem)
+	a.looks.mu.Unlock()
+	if source := a.opts.HostRequests.Credentials; source != nil {
+		for _, app := range source.AppChoices() {
+			host.Credentials = append(host.Credentials, agentprotocol.Credential{GitHubApp: app.Name})
+		}
+	}
+	return host
+}
+
+// logged returns a Retry's log of what is tried.
+func (a *Agent) logged(what string) func(error) {
+	return func(err error) { a.opts.Logf("menagerie: %s, which is tried again: %v", what, err) }
 }

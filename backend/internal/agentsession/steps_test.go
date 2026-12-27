@@ -35,7 +35,7 @@ const (
 	removed      = `{"type":"goodbye","reason":"host-removed"}`
 	replaced     = `{"type":"goodbye","reason":"replaced"}`
 	differs      = `{"type":"goodbye","reason":"protocol-differs"}`
-	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`
+	requestText  = `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","workspaceId":"` + jobA + `","repositoryId":"backups","url":"u"}}`
 	cancelText   = `{"type":"request","id":"` + jobA + `","method":"cancel-job","params":{"jobId":"` + jobA + `"}}`
 )
 
@@ -150,8 +150,11 @@ type scene struct {
 	dialing string
 	lives   map[*life]string
 	brought bool
-	// allowed is the call that the end comes during.
-	allowed  string
+	// asked counts the steps of ours that came to their decision before the end, by the call
+	// that belongs to them, and decided those of them that were taken and whose call has not
+	// begun. The end finds these under way. Several can be at once.
+	asked    map[string]int
+	decided  map[string]int
 	log      []seen
 	stopped  bool
 	gone     map[string]bool
@@ -240,7 +243,11 @@ func (c *scene) watch(l *life, at step, begins bool) {
 			c.dialing = "another" // It dials by itself.
 		}
 	}
-	name := c.lives[l]
+	name, call := c.lives[l], c.callAt(at)
+	if name == "ours" && begins && c.asked[call] > 0 {
+		c.asked[call]--
+		c.decided[call]++
+	}
 	c.mu.Unlock()
 	if !slices.Contains(c.rows, at) {
 		c.fail("the step %s of the %s has no row in the table", at, c.side)
@@ -251,6 +258,11 @@ func (c *scene) watch(l *life, at step, begins bool) {
 			time.Sleep(time.Second)
 		}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if name == "ours" && !begins && !c.stopped && !c.gone[name] {
+		c.asked[call]++
+	}
 }
 
 // comes makes the end come, once.
@@ -258,9 +270,6 @@ func (c *scene) comes() {
 	c.mu.Lock()
 	again := c.brought
 	c.brought = true
-	if c.moment == during {
-		c.allowed = c.callAt(c.at)
-	}
 	c.mu.Unlock()
 	if again {
 		return
@@ -328,11 +337,11 @@ func (c *scene) lastStep() int {
 func (c *scene) call(ctx context.Context, name, what string, do func()) {
 	c.mu.Lock()
 	over := c.stopped || c.gone[name]
-	if over && what != "Ended" {
-		if name != "ours" || c.allowed != what {
-			c.fail("%s of %s was called after the end", what, name)
-		}
-		c.allowed = ""
+	if over && what != "Ended" && (name != "ours" || c.decided[what] <= 0) {
+		c.fail("%s of %s was called after the end", what, name)
+	}
+	if name == "ours" {
+		c.decided[what]--
 	}
 	c.log = append(c.log, seen{name, what + " called"})
 	c.mu.Unlock()
@@ -360,7 +369,7 @@ func (c *scene) carries(s *Session, where string, want error) {
 	if want == nil && c.side == "controller" {
 		sent = nil // It has no report to send.
 	}
-	if name := nameOf(s); want == nil && (c.isGone(name) || name == "ours" && c.wasBrought() && c.atOnce() || name == "later" && !c.isGone("ours")) {
+	if name := nameOf(s); want == nil && (c.ends(name) || name == "later" && !c.isGone("ours")) {
 		return // The end came meanwhile, or ours took the place of later.
 	}
 	if !errors.Is(asked, want) {
@@ -400,6 +409,12 @@ func (c *scene) probe() {
 	if slices.Contains(c.hosts(), testHost) && !slices.ContainsFunc(slices.Collect(maps.Keys(sessions)), usable) {
 		c.fail("Hosts lists the host without a session that is set up and has not ended")
 	}
+}
+
+// ends says that the end has come to a session, or is on its way: whoever waits there can hear of
+// it before the case has noted it.
+func (c *scene) ends(name string) bool {
+	return c.isGone(name) || c.wasBrought() && (c.end == aStop || c.end == aRemoval && name != "later" || name == "ours" && c.atOnce())
 }
 
 func (c *scene) wasBrought() bool {
@@ -611,9 +626,6 @@ func (c *scene) judge() {
 				c.fail("%s: %q %d times", name, what, got)
 			}
 		}
-		if at := first(name, "Received called"); at >= 0 && (first(name, "Started returned") < 0 || at < first(name, "Started returned")) {
-			c.fail("Received of %s was called before Started returned", name)
-		}
 		if two := first(name, "report 2"); two >= 0 && (first(name, "report 1") < 0 || two < first(name, "report 1") || count(name, "Received returned") < 1 || first(name, "Received returned") > two) {
 			c.fail("Received of %s did not get one report at a time, in order", name)
 		}
@@ -770,7 +782,7 @@ func cases(t *testing.T, side string, ends []string, leftOut func(c *scene) stri
 							t.Parallel()
 							c := &scene{
 								side: side, over: over, rows: rows, at: at, end: end, moment: when, other: other,
-								lives: map[*life]string{}, gone: map[string]bool{}, sessions: map[string]*Session{}, parties: map[string]*party{}, causes: map[string]error{},
+								lives: map[*life]string{}, asked: map[string]int{}, decided: map[string]int{}, gone: map[string]bool{}, sessions: map[string]*Session{}, parties: map[string]*party{}, causes: map[string]error{},
 							}
 							if why := leftOut(c); why != "" {
 								t.Skip(why)
@@ -976,7 +988,7 @@ func TestTheEndAtEachStepOfTheAgent(t *testing.T) {
 	}
 	cases(t, "agent", ends, leftOut, func(t *testing.T, c *scene) {
 		ctx, stop := context.WithCancel(context.Background())
-		c.ask, c.answer = agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample"}, `{}`
+		c.ask, c.answer = agentprotocol.RecordBackupRepository{JobID: jobA, Workspace: "sample", WorkspaceID: jobA}, `{}`
 		dials := 0
 		current := func() string {
 			c.mu.Lock()

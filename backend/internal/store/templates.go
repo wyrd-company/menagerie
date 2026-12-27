@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 )
 
 // Template is a registered template: its permanent id, its display name,
@@ -51,9 +53,8 @@ type Template struct {
 	CheckFailure string
 }
 
-// Version is a version of a template's repository: its numbers as
-// MAJOR.MINOR.PATCH, the tag that gives it and that tag's commit.
-type Version struct{ Version, Tag, Commit string }
+// Version is a version of a template's repository.
+type Version = applied.Version
 
 // The failures a version check records.
 const (
@@ -81,6 +82,11 @@ func (t Template) Found(v string) (Version, bool) {
 	return Version{}, false
 }
 
+// ForRecord is what an applied record is compared with of the template.
+func (t Template) ForRecord() applied.Template {
+	return applied.Template{ID: t.ID, Source: t.Source, Versions: t.Versions}
+}
+
 // CurrentMoved says that the last version check found the current
 // version's tag at another commit than the recorded one, so that jobs
 // refuse the current version until a manager upgrades the template to it
@@ -90,14 +96,9 @@ func (t Template) CurrentMoved() bool {
 	return ok && t.CurrentCommit != "" && found.Commit != t.CurrentCommit
 }
 
-// AppliedVersion is what Menagerie knows of the template version last
-// applied to a workspace: the version, "" while unknown, and the commit, "" when no
-// record names one.
-type AppliedVersion struct{ Version, Commit string }
-
-// ErrAppliedVersionChanged means a job's snapshot no longer matches the
-// workspace's stored applied version and commit.
-var ErrAppliedVersionChanged = errors.New("the workspace's applied version or commit changed during the job")
+// AppliedVersion is what Menagerie knows of the template version last applied to a
+// workspace.
+type AppliedVersion = applied.State
 
 // ErrTemplateExists means a template of that source is registered. A
 // *TemplateExistsError carries it.
@@ -266,10 +267,10 @@ func slug(name string) string {
 // is taken, or an imported template's own id. A template whose source is
 // registered is a *TemplateExistsError. Its Versions, with its CheckedAt,
 // are the versions its registration listed, recorded as its last version
-// check; none for an imported template. It joins the template to each
-// workspace of joins that has no template, with the applied version and
-// commit joins gives it, and returns the template as recorded.
-func (t *Tx) RegisterTemplate(tpl Template, joins map[string]AppliedVersion) (Template, error) {
+// check; none for an imported template. Each workspace that has no template and
+// whose applied record names the source joins it, with the applied version that
+// record gives. It returns the template as recorded.
+func (t *Tx) RegisterTemplate(tpl Template) (Template, error) {
 	var existing, existingName string
 	err := t.tx.QueryRowContext(t.ctx, `SELECT id, name FROM templates WHERE source = ?`, tpl.Source).Scan(&existing, &existingName)
 	switch {
@@ -303,17 +304,13 @@ func (t *Tx) RegisterTemplate(tpl Template, joins map[string]AppliedVersion) (Te
 			return Template{}, err
 		}
 	}
-	for name, applied := range joins {
-		result, err := t.exec(`UPDATE workspaces SET template = ? WHERE name = ? AND template IS NULL`, tpl.ID, name)
-		if err != nil {
+	joining, err := t.names(`SELECT name FROM workspaces WHERE template IS NULL AND record_source = ? ORDER BY name`, tpl.Source)
+	if err != nil {
+		return Template{}, err
+	}
+	for _, name := range joining {
+		if err := t.join(name, tpl); err != nil {
 			return Template{}, err
-		}
-		if n, err := result.RowsAffected(); err != nil {
-			return Template{}, fmt.Errorf("Menagerie's data: %w", err)
-		} else if n > 0 {
-			if err := t.SetAppliedVersion(name, applied); err != nil {
-				return Template{}, err
-			}
 		}
 	}
 	return t.Template(tpl.ID)
@@ -349,17 +346,10 @@ func (t *Tx) completeApplied(id string) error {
 	return err
 }
 
-// Workspaces lists the workspaces Menagerie's data holds, in name order.
-func (t *Tx) Workspaces() ([]string, error) {
-	return t.names(`SELECT name FROM workspaces ORDER BY name`)
-}
-
 // SetAppliedVersion records the version and commit last applied to a workspace,
-// "" for unknown; the workspace gets its data when it has none.
+// "" for unknown. The next version check of its template completes an unknown
+// version from the commit.
 func (t *Tx) SetAppliedVersion(workspace string, applied AppliedVersion) error {
-	if err := t.AddWorkspace(workspace); err != nil {
-		return err
-	}
 	_, err := t.exec(`UPDATE workspaces SET applied_version = ?, applied_commit = ? WHERE name = ?`,
 		nullable(applied.Version), nullable(applied.Commit), workspace)
 	return err
@@ -376,34 +366,6 @@ func (t *Tx) AppliedVersion(workspace string) (AppliedVersion, error) {
 	return AppliedVersion{Version: version.String, Commit: commit.String}, nil
 }
 
-// SetAppliedVersion records the version and commit last applied to a
-// workspace; see Tx.SetAppliedVersion. A version "" leaves it unknown, and
-// the next version check of its template completes it from the commit.
-func (s *Store) SetAppliedVersion(ctx context.Context, workspace string, applied AppliedVersion) error {
-	return s.Update(ctx, func(t *Tx) error { return t.SetAppliedVersion(workspace, applied) })
-}
-
-// SetAppliedVersionIfUnchanged records applied only while the workspace's
-// stored version and commit both match previous, or is ErrAppliedVersionChanged.
-func (s *Store) SetAppliedVersionIfUnchanged(ctx context.Context, workspace string, previous, applied AppliedVersion) error {
-	return s.Update(ctx, func(t *Tx) error {
-		result, err := t.exec(`UPDATE workspaces SET applied_version = ?, applied_commit = ?
-			WHERE name = ? AND applied_version IS ? AND applied_commit IS ?`,
-			nullable(applied.Version), nullable(applied.Commit), workspace, nullable(previous.Version), nullable(previous.Commit))
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("Menagerie's data: %w", err)
-		}
-		if n == 0 {
-			return ErrAppliedVersionChanged
-		}
-		return nil
-	})
-}
-
 // AppliedVersion reads what Menagerie knows of the version last applied to a
 // workspace.
 func (s *Store) AppliedVersion(ctx context.Context, workspace string) (applied AppliedVersion, err error) {
@@ -411,27 +373,54 @@ func (s *Store) AppliedVersion(ctx context.Context, workspace string) (applied A
 	return applied, err
 }
 
-// AppliedVersions maps every workspace in the data to what Menagerie knows of the
-// version last applied to it.
-func (s *Store) AppliedVersions(ctx context.Context) (out map[string]AppliedVersion, err error) {
-	out = map[string]AppliedVersion{}
-	err = s.Update(ctx, func(t *Tx) error {
-		rows, err := t.tx.QueryContext(t.ctx, `SELECT name, coalesce(applied_version, ''), coalesce(applied_commit, '') FROM workspaces`)
-		if err != nil {
-			return fmt.Errorf("Menagerie's data: %w", err)
+// ReadRecord takes the version last applied to a workspace from its folder's applied
+// record, by the one rule of applied.Reading, when the record is another one than the
+// one it was last taken from. A workspace with no template joins the registered one
+// that the record names. A record that says what the version recorded so far does
+// leaves that version, which can be known although no found tag is at its commit any
+// more.
+func (t *Tx) ReadRecord(workspace string, record applied.Record) error {
+	var source, ref, commit, last string
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT coalesce(record_source, ''), coalesce(record_ref, ''), coalesce(record_commit, ''), coalesce(applied_commit, '') FROM workspaces WHERE name = ?`,
+		workspace).Scan(&source, &ref, &commit, &last); err != nil {
+		return fmt.Errorf("Menagerie's data: %w", err)
+	}
+	if record == (applied.Record{Source: source, Ref: ref, Commit: commit}) {
+		return nil
+	}
+	if _, err := t.exec(`UPDATE workspaces SET record_source = ?, record_ref = ?, record_commit = ? WHERE name = ?`, record.Source, record.Ref, record.Commit, workspace); err != nil {
+		return err
+	}
+	id, err := t.WorkspaceTemplate(workspace)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		if id, err = t.holder(`SELECT id FROM templates WHERE source = ?`, record.Source); err != nil || id == "" {
+			return err
 		}
-		for rows.Next() {
-			var name string
-			var a AppliedVersion
-			if err := rows.Scan(&name, &a.Version, &a.Commit); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("Menagerie's data: %w", err)
-			}
-			out[name] = a
-		}
-		return errors.Join(rows.Err(), rows.Close())
-	})
-	return out, err
+	} else if source == "" && last != "" && last == record.Commit {
+		// The first record that is read of a workspace whose version is known.
+		return nil
+	}
+	tpl, err := t.Template(id)
+	if err != nil {
+		return err
+	}
+	return t.join(workspace, tpl)
+}
+
+// join makes a template the workspace's, with the applied version that the workspace's
+// applied record gives it.
+func (t *Tx) join(workspace string, tpl Template) error {
+	var record applied.Record
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT record_source, record_ref, record_commit FROM workspaces WHERE name = ?`, workspace).Scan(&record.Source, &record.Ref, &record.Commit); err != nil {
+		return fmt.Errorf("Menagerie's data: %w", err)
+	}
+	if _, err := t.exec(`UPDATE workspaces SET template = ? WHERE name = ?`, tpl.ID, workspace); err != nil {
+		return err
+	}
+	return t.SetAppliedVersion(workspace, applied.Reading(record, tpl.ForRecord()))
 }
 
 // RecordCheck records a template's successful version check, which
@@ -499,15 +488,15 @@ func (s *Store) RecordCheckFailure(ctx context.Context, id string, changes int, 
 }
 
 // RegisterTemplate records a template; see Tx.RegisterTemplate.
-func (s *Store) RegisterTemplate(ctx context.Context, tpl Template, joins map[string]AppliedVersion) (recorded Template, err error) {
-	err = s.Update(ctx, func(t *Tx) error { recorded, err = t.RegisterTemplate(tpl, joins); return err })
+func (s *Store) RegisterTemplate(ctx context.Context, tpl Template) (recorded Template, err error) {
+	err = s.Update(ctx, func(t *Tx) error { recorded, err = t.RegisterTemplate(tpl); return err })
 	return recorded, err
 }
 
 // TryRegisterTemplate answers what RegisterTemplate would record, its id
 // and joined workspaces included, and its refusals, and stores nothing.
-func (s *Store) TryRegisterTemplate(ctx context.Context, tpl Template, joins map[string]AppliedVersion) (recorded Template, err error) {
-	err = s.Dry(ctx, func(t *Tx) error { recorded, err = t.RegisterTemplate(tpl, joins); return err })
+func (s *Store) TryRegisterTemplate(ctx context.Context, tpl Template) (recorded Template, err error) {
+	err = s.Dry(ctx, func(t *Tx) error { recorded, err = t.RegisterTemplate(tpl); return err })
 	return recorded, err
 }
 
@@ -617,16 +606,6 @@ func (s *Store) RemoveTemplate(ctx context.Context, id string) error {
 	})
 }
 
-// SetWorkspaceTemplate records a workspace's template, giving the workspace
-// its data when it has none.
-func (t *Tx) SetWorkspaceTemplate(workspace, id string) error {
-	if err := t.AddWorkspace(workspace); err != nil {
-		return err
-	}
-	_, err := t.exec(`UPDATE workspaces SET template = ? WHERE name = ?`, id, workspace)
-	return err
-}
-
 // WorkspaceTemplate is a workspace's template id, or "".
 func (t *Tx) WorkspaceTemplate(workspace string) (string, error) {
 	return t.holder(`SELECT coalesce(template, '') FROM workspaces WHERE name = ?`, workspace)
@@ -636,80 +615,4 @@ func (t *Tx) WorkspaceTemplate(workspace string) (string, error) {
 func (s *Store) WorkspaceTemplate(ctx context.Context, workspace string) (id string, err error) {
 	err = s.Update(ctx, func(t *Tx) error { id, err = t.WorkspaceTemplate(workspace); return err })
 	return id, err
-}
-
-// WorkspaceTemplates maps each workspace that has a template to it.
-func (s *Store) WorkspaceTemplates(ctx context.Context) (out map[string]Template, err error) {
-	out = map[string]Template{}
-	err = s.Update(ctx, func(t *Tx) error {
-		templates, err := t.Templates()
-		if err != nil {
-			return err
-		}
-		for _, tpl := range templates {
-			for _, name := range tpl.Workspaces {
-				out[name] = tpl
-			}
-		}
-		return nil
-	})
-	return out, err
-}
-
-// Untemplated lists the workspaces that have no template, in name order.
-func (s *Store) Untemplated(ctx context.Context) (names []string, err error) {
-	err = s.Update(ctx, func(t *Tx) error {
-		names, err = t.names(`SELECT name FROM workspaces WHERE template IS NULL ORDER BY name`)
-		return err
-	})
-	return names, err
-}
-
-// JoinTemplates joins each workspace that has no template to the
-// registered template whose source read gives it, with the applied version
-// read's version gives against that template, read in the same
-// transaction, and returns how many it joined. read answers "" for a
-// workspace it cannot read.
-func (s *Store) JoinTemplates(ctx context.Context, names []string, read func(name string) (source string, version func(Template) AppliedVersion)) (joined int, err error) {
-	type record struct {
-		source  string
-		version func(Template) AppliedVersion
-	}
-	records := map[string]record{}
-	for _, name := range names {
-		if source, version := read(name); source != "" {
-			records[name] = record{source, version}
-		}
-	}
-	err = s.Update(ctx, func(t *Tx) error {
-		joined = 0
-		for name, r := range records {
-			result, err := t.exec(`UPDATE workspaces SET template = (SELECT id FROM templates WHERE source = ?)
-				WHERE name = ? AND template IS NULL AND EXISTS (SELECT 1 FROM templates WHERE source = ?)`, r.source, name, r.source)
-			if err != nil {
-				return err
-			}
-			n, err := result.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("Menagerie's data: %w", err)
-			}
-			if n == 0 {
-				continue
-			}
-			joined++
-			id, err := t.WorkspaceTemplate(name)
-			if err != nil {
-				return err
-			}
-			tpl, err := t.Template(id)
-			if err != nil {
-				return err
-			}
-			if err := t.SetAppliedVersion(name, r.version(tpl)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return joined, err
 }

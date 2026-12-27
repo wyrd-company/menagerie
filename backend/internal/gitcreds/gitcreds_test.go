@@ -26,8 +26,8 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
+	"github.com/wyrd-company/menagerie/backend/internal/credential"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 type keySigner struct{ key *rsa.PrivateKey }
@@ -155,22 +155,22 @@ func TestFitRefusesACredentialThatDoesNotFitTheURL(t *testing.T) {
 	elsewhere := "https://elsewhere.example.invalid/example-org/backups.git"
 	cases := []struct {
 		name, url string
-		c         store.Credential
+		c         credential.Credential
 		want      string
 	}{
-		{"ssh key", sshURL, store.Credential{Key: key}, ""},
-		{"ssh none", sshURL, store.Credential{}, "choose the SSH key"},
-		{"ssh app", sshURL, store.Credential{App: "first-org"}, "an SSH URL takes an SSH key"},
-		{"ssh not a key", sshURL, store.Credential{Key: "ssh-ed25519 nonsense"}, "not a public key"},
-		{"ssh operator key", sshURL, store.Credential{Key: authorized(operator)}, "provisioning's operator key"},
-		{"https app", onFirst, store.Credential{App: "first-org"}, ""},
-		{"https app any case", onFirst, store.Credential{App: "FIRST-ORG"}, ""},
-		{"https none on a server", onFirst, store.Credential{}, "choose the GitHub App for the repository: first-org"},
-		{"https another server's app", onFirst, store.Credential{App: "second-org"}, "GitHub App second-org does not serve the URL"},
-		{"https unknown app", onFirst, store.Credential{App: "absent-org"}, "no GitHub App named absent-org is configured"},
-		{"https key", onFirst, store.Credential{Key: key}, "an https URL takes a GitHub App"},
-		{"https elsewhere none", elsewhere, store.Credential{}, ""},
-		{"https elsewhere app", elsewhere, store.Credential{App: "first-org"}, "does not serve the URL"},
+		{"ssh key", sshURL, credential.Credential{Key: key}, ""},
+		{"ssh none", sshURL, credential.Credential{}, "choose the SSH key"},
+		{"ssh app", sshURL, credential.Credential{App: "first-org"}, "an SSH URL takes an SSH key"},
+		{"ssh not a key", sshURL, credential.Credential{Key: "ssh-ed25519 nonsense"}, "not a public key"},
+		{"ssh operator key", sshURL, credential.Credential{Key: authorized(operator)}, "provisioning's operator key"},
+		{"https app", onFirst, credential.Credential{App: "first-org"}, ""},
+		{"https app any case", onFirst, credential.Credential{App: "FIRST-ORG"}, ""},
+		{"https none on a server", onFirst, credential.Credential{}, "choose the GitHub App for the repository: first-org"},
+		{"https another server's app", onFirst, credential.Credential{App: "second-org"}, "GitHub App second-org does not serve the URL"},
+		{"https unknown app", onFirst, credential.Credential{App: "absent-org"}, "no GitHub App named absent-org is configured"},
+		{"https key", onFirst, credential.Credential{Key: key}, "an https URL takes a GitHub App"},
+		{"https elsewhere none", elsewhere, credential.Credential{}, ""},
+		{"https elsewhere app", elsewhere, credential.Credential{App: "first-org"}, "does not serve the URL"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,7 +197,7 @@ func TestAuthUsesOnlyTheCredentialsApp(t *testing.T) {
 	f := backuptest.New(t)
 	s := &Source{Apps: githubapp.Apps{first, second}, Socket: f.AgentPath}
 	ctx := context.Background()
-	token := func(c store.Credential, url string) (string, error) {
+	token := func(c credential.Credential, url string) (string, error) {
 		auth, release, err := s.Auth(c)(ctx, url)
 		if err != nil {
 			return "", err
@@ -210,26 +210,26 @@ func TestAuthUsesOnlyTheCredentialsApp(t *testing.T) {
 		return basic.Password, nil
 	}
 	onSecond := second.Server + "/example-org/backups.git"
-	if got, err := token(store.Credential{App: "second-org"}, onSecond); err != nil || got != "sample-token-second-org" {
+	if got, err := token(credential.Credential{App: "second-org"}, onSecond); err != nil || got != "sample-token-second-org" {
 		t.Fatalf("its own App: %q %v", got, err)
 	}
 	var credentials *backup.CredentialsError
-	if _, err := token(store.Credential{App: "first-org"}, onSecond); !errors.As(err, &credentials) || !strings.Contains(err.Error(), "GitHub App first-org does not serve the repository's URL") {
+	if _, err := token(credential.Credential{App: "first-org"}, onSecond); !errors.As(err, &credentials) || !strings.Contains(err.Error(), "GitHub App first-org does not serve the repository's URL") {
 		t.Fatalf("an App that does not serve the URL: %v", err)
 	}
-	if _, err := token(store.Credential{App: "absent-org"}, onSecond); !errors.As(err, &credentials) || !strings.Contains(err.Error(), "no GitHub App named absent-org is configured") {
+	if _, err := token(credential.Credential{App: "absent-org"}, onSecond); !errors.As(err, &credentials) || !strings.Contains(err.Error(), "no GitHub App named absent-org is configured") {
 		t.Fatalf("an App no longer configured: %v", err)
 	}
-	if got, err := token(store.Credential{}, onSecond); err != nil || got != "sample-token-second-org" {
+	if got, err := token(credential.Credential{}, onSecond); err != nil || got != "sample-token-second-org" {
 		t.Fatalf("the earlier rule: %q %v", got, err)
 	}
-	if got, err := token(store.Credential{}, "https://elsewhere.example.invalid/example-org/backups.git"); err != nil || got != "<nil>" {
+	if got, err := token(credential.Credential{}, "https://elsewhere.example.invalid/example-org/backups.git"); err != nil || got != "<nil>" {
 		t.Fatalf("the earlier rule off the Apps' servers: %q %v", got, err)
 	}
-	if got, err := token(store.Credential{}, f.URL("backups.git")); err != nil || got != fmt.Sprintf("%T", &gitssh.PublicKeysCallback{}) {
+	if got, err := token(credential.Credential{}, f.URL("backups.git")); err != nil || got != fmt.Sprintf("%T", &gitssh.PublicKeysCallback{}) {
 		t.Fatalf("the earlier rule over SSH: %q %v", got, err)
 	}
-	if got, err := token(store.Credential{Key: authorized(f.UserKey)}, f.URL("backups.git")); err != nil || got != fmt.Sprintf("%T", &gitssh.PublicKeysCallback{}) {
+	if got, err := token(credential.Credential{Key: authorized(f.UserKey)}, f.URL("backups.git")); err != nil || got != fmt.Sprintf("%T", &gitssh.PublicKeysCallback{}) {
 		t.Fatalf("a key: %q %v", got, err)
 	}
 }
@@ -244,7 +244,7 @@ func TestAStalledAgentFailsDiscoveryAndTheFitInTime(t *testing.T) {
 	}
 	// The key may be the operator key, which only the agent's list names.
 	err = backuptest.Within(t, 2*time.Second, func() error {
-		return s.Fit(ctx, "git@git.example.test:example-org/backups.git", store.Credential{Key: key})
+		return s.Fit(ctx, "git@git.example.test:example-org/backups.git", credential.Credential{Key: key})
 	})
 	var fit *FitError
 	if !errors.As(err, &fit) || !strings.Contains(fit.Message, "could not check that the SSH key is not provisioning's operator key") {
@@ -262,11 +262,11 @@ func TestAuthRefusesASavedKeyThatIsNowTheOperatorKey(t *testing.T) {
 	operator := sampleKey(t, keyring, "sample-operator-key")
 	s := &Source{Socket: f.ServeAgent(t, keyring), Excluded: "sample-operator-key"}
 	url := "ssh://git@git.example.invalid/example-org/backups.git"
-	_, _, err := s.Auth(store.Credential{Key: authorized(operator)})(context.Background(), url)
+	_, _, err := s.Auth(credential.Credential{Key: authorized(operator)})(context.Background(), url)
 	if err == nil || !strings.Contains(err.Error(), "the repository's key "+ssh.FingerprintSHA256(operator)+" is provisioning's operator key") {
 		t.Fatalf("the operator key: %v", err)
 	}
-	_, release, err := s.Auth(store.Credential{Key: authorized(git)})(context.Background(), url)
+	_, release, err := s.Auth(credential.Credential{Key: authorized(git)})(context.Background(), url)
 	if err != nil {
 		t.Fatalf("a Git key: %v", err)
 	}
@@ -346,18 +346,18 @@ func TestAuthenticateMintsFromTheNamedApp(t *testing.T) {
 	refused := githubapp.App{Name: "refused-org", Server: github.URL, Minter: m}
 	s := &Source{Apps: githubapp.Apps{first, refused}}
 	ctx := context.Background()
-	if err := s.Authenticate(ctx, first.Server+"/example-org/kit.git", store.Credential{App: "first-org"}); err != nil {
+	if err := s.Authenticate(ctx, first.Server+"/example-org/kit.git", credential.Credential{App: "first-org"}); err != nil {
 		t.Fatalf("an App that mints: %v", err)
 	}
-	err = s.Authenticate(ctx, github.URL+"/example-org/kit.git", store.Credential{App: "refused-org"})
+	err = s.Authenticate(ctx, github.URL+"/example-org/kit.git", credential.Credential{App: "refused-org"})
 	var fit *FitError
 	if !errors.As(err, &fit) || !strings.HasPrefix(err.Error(), "GitHub App refused-org could not get a token for the repository: ") || strings.Contains(err.Error(), "sample refusal") || minted != 1 {
 		t.Fatalf("an App GitHub refuses: %v, %d token requests", err, minted)
 	}
-	if err := s.Authenticate(ctx, github.URL+"/example-org/kit.git", store.Credential{App: "absent-org"}); !errors.As(err, &fit) || !strings.Contains(err.Error(), "no GitHub App named absent-org") {
+	if err := s.Authenticate(ctx, github.URL+"/example-org/kit.git", credential.Credential{App: "absent-org"}); !errors.As(err, &fit) || !strings.Contains(err.Error(), "no GitHub App named absent-org") {
 		t.Fatalf("an App not configured: %v", err)
 	}
-	for _, c := range []store.Credential{{}, {Key: "ssh-ed25519 AAAA"}} {
+	for _, c := range []credential.Credential{{}, {Key: "ssh-ed25519 AAAA"}} {
 		if err := s.Authenticate(ctx, "git@git.example.invalid:example-org/kit.git", c); err != nil {
 			t.Fatalf("%+v: %v", c, err)
 		}

@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -28,32 +27,15 @@ import (
 
 	"github.com/distribution/reference"
 
-	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // Definition is the file a template's content folder must hold.
 const Definition = ".devcontainer/devcontainer.json"
-
-// The registration checks, in the order they run.
-const (
-	CheckAddress    = "address"
-	CheckCredential = "credential"
-	CheckFetch      = "fetch"
-	CheckVersion    = "version"
-	CheckRead       = "read"
-	CheckDefinition = "definition"
-)
-
-// TemplateService is the template service. *templates.Client satisfies it.
-type TemplateService interface {
-	ReadAddress(ctx context.Context, address string) (*templates.Address, error)
-	CheckSince(context.Context, string, string, string, *templates.Credential) (*templates.Checked, error)
-	templates.RepositoryChecks
-}
 
 // HostChecks selects agent sessions for checks the controller cannot do locally.
 type HostChecks interface {
@@ -61,28 +43,6 @@ type HostChecks interface {
 	SelectTemplateHost(context.Context, store.Credential, []string, bool) (templates.RepositoryChecks, error)
 	CredentialRound(context.Context, func(string, ...any)) context.Context
 }
-
-// Credentials checks that a credential fits a template's URL and
-// authenticates to it. *gitcreds.Source satisfies it.
-type Credentials interface {
-	// Fit refuses, with a *gitcreds.FitError, a credential a template at
-	// url cannot have.
-	Fit(ctx context.Context, url string, c store.Credential) error
-	// Authenticate refuses, with a *gitcreds.FitError, a credential that
-	// fits url but cannot authenticate to it: a GitHub App that cannot
-	// mint a token for the repository, which a public repository's fetch
-	// never asks it for.
-	Authenticate(ctx context.Context, url string, c store.Credential) error
-}
-
-// CheckError refuses a template that failed a check. Its message names what
-// failed and never quotes the address.
-type CheckError struct {
-	Check   string
-	Message string
-}
-
-func (e *CheckError) Error() string { return e.Message }
 
 // InvalidError refuses a request value: a name or a runner image.
 type InvalidError struct{ Message string }
@@ -99,7 +59,6 @@ var ErrNotNewer = errors.New("the version is not a found version of the template
 type Registry struct {
 	Data  *store.Store
 	Hosts HostChecks
-	Root  *workspace.Root
 	// Now is the clock of the version checks; nil is time.Now.
 	Now func() time.Time
 	// CheckWait bounds one version check; zero is DefaultCheckWait.
@@ -152,7 +111,7 @@ func ValidRunnerImage(image string) error {
 // check. Every fetch uses the credential, and a refused fetch names it. A
 // template whose source is registered is a *store.TemplateExistsError. It
 // joins each workspace that has no template
-// and whose applied record names the template's source. With check, it runs
+// and whose applied record, as its host reported it, names the template's source. With check, it runs
 // the same checks and refuses the same way, and answers the template it
 // would record, storing nothing; without, it trusts no earlier check.
 func (r *Registry) Register(ctx context.Context, name, address, runnerImage string, credential store.Credential, check bool) (store.Template, error) {
@@ -164,9 +123,9 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 	}
 	read, err := r.Hosts.ReadAddress(ctx, address)
 	if err != nil {
-		return store.Template{}, refusal(CheckAddress, err, "")
+		return store.Template{}, templatecheck.Refusal(templatecheck.CheckAddress, err, "")
 	}
-	if credential, err = normalizedCredential(credential); err != nil {
+	if credential, err = templatecheck.NormalCredential(credential); err != nil {
 		return store.Template{}, err
 	}
 	existing, err := r.Data.Templates(ctx)
@@ -182,12 +141,12 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 	if err != nil {
 		return store.Template{}, err
 	}
-	versions, err := checks.ListVersions(ctx, read.Base, requested(credential))
+	versions, err := checks.ListVersions(ctx, read.Base, templatecheck.Requested(credential))
 	if err != nil {
-		return store.Template{}, refusal(CheckFetch, err, gitcreds.Phrase(credential))
+		return store.Template{}, templatecheck.Refusal(templatecheck.CheckFetch, err, gitcreds.Phrase(credential))
 	}
 	if len(versions.Versions) == 0 {
-		return store.Template{}, &CheckError{Check: CheckVersion, Message: "the repository has no version: a version is a tag MAJOR.MINOR.PATCH, with an optional leading v"}
+		return store.Template{}, &templatecheck.CheckError{Check: templatecheck.CheckVersion, Message: "the repository has no version: a version is a tag MAJOR.MINOR.PATCH, with an optional leading v"}
 	}
 	current := versions.Versions[len(versions.Versions)-1]
 	if read.Reference != nil {
@@ -198,7 +157,7 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 			}
 		}
 		if !found {
-			return store.Template{}, &CheckError{Check: CheckVersion, Message: "the address's ref is not a version's tag: a version is a tag MAJOR.MINOR.PATCH, with an optional leading v"}
+			return store.Template{}, &templatecheck.CheckError{Check: templatecheck.CheckVersion, Message: "the address's ref is not a version's tag: a version is a tag MAJOR.MINOR.PATCH, with an optional leading v"}
 		}
 	}
 	checked, err := checkVersion(ctx, checks, read.Base, credential, current, "register the template again")
@@ -210,51 +169,11 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 		CurrentVersion: current.Version, CurrentTag: current.Tag, CurrentCommit: checked.Commit,
 		Versions: found(versions.Versions), CheckedAt: r.now(),
 	}
-	joins, err := r.joins(ctx, tpl)
-	if err != nil {
-		return store.Template{}, err
-	}
 	record := r.Data.RegisterTemplate
 	if check {
 		record = r.Data.TryRegisterTemplate
 	}
-	return record(ctx, tpl, joins)
-}
-
-func normalizedCredential(c store.Credential) (store.Credential, error) {
-	c, err := gitcreds.NormalCredential(c)
-	var fit *gitcreds.FitError
-	if errors.As(err, &fit) {
-		return c, &CheckError{Check: CheckCredential, Message: fit.Message}
-	}
-	return c, err
-}
-
-// fit is credential in the form a template records, once it fits url, or
-// a *CheckError of the credential check.
-func fit(ctx context.Context, source Credentials, url string, credential store.Credential) (store.Credential, error) {
-	credential, err := normalizedCredential(credential)
-	if err != nil {
-		return credential, err
-	}
-	switch {
-	case source != nil:
-		if err = source.Fit(ctx, url, credential); err == nil {
-			err = source.Authenticate(ctx, url, credential)
-		}
-	case !credential.IsZero():
-		err = &gitcreds.FitError{Message: "Menagerie cannot check credentials here"}
-	}
-	var fit *gitcreds.FitError
-	if errors.As(err, &fit) {
-		return credential, &CheckError{Check: CheckCredential, Message: fit.Message}
-	}
-	return credential, err
-}
-
-// requested is c as the template service's requests name it.
-func requested(c store.Credential) *templates.Credential {
-	return templates.CredentialOf(c.App, c.Key)
+	return record(ctx, tpl)
 }
 
 // found is the template service's versions as Menagerie's data keeps them.
@@ -278,37 +197,17 @@ func (r *Registry) now() time.Time {
 // commit means the tag moved since, which fails version, and again says
 // what to do then.
 func checkVersion(ctx context.Context, checks templates.RepositoryChecks, address string, credential store.Credential, v templates.Version, again string) (*templates.Checked, error) {
-	checked, err := checks.Check(ctx, address, v.Tag, requested(credential))
+	checked, err := checks.Check(ctx, address, v.Tag, templatecheck.Requested(credential))
 	if err != nil {
-		return nil, refusal(CheckFetch, err, gitcreds.Phrase(credential))
+		return nil, templatecheck.Refusal(templatecheck.CheckFetch, err, gitcreds.Phrase(credential))
 	}
 	if checked.Commit != v.Commit {
-		return nil, &CheckError{Check: CheckVersion, Message: fmt.Sprintf("the tag of version %s moved after its versions were listed: it was at commit %s and is now at %s; %s", v.Version, v.Commit, checked.Commit, again)}
+		return nil, &templatecheck.CheckError{Check: templatecheck.CheckVersion, Message: fmt.Sprintf("the tag of version %s moved after its versions were listed: it was at commit %s and is now at %s; %s", v.Version, v.Commit, checked.Commit, again)}
 	}
 	if !checked.Definition {
-		return nil, &CheckError{Check: CheckDefinition, Message: fmt.Sprintf("the template's files at version %s have no %s", v.Version, Definition)}
+		return nil, &templatecheck.CheckError{Check: templatecheck.CheckDefinition, Message: fmt.Sprintf("the template's files at version %s have no %s", v.Version, Definition)}
 	}
 	return checked, nil
-}
-
-// joins maps the workspaces with no template whose applied record names
-// tpl's source to the applied version their record gives tpl.
-func (r *Registry) joins(ctx context.Context, tpl store.Template) (map[string]store.AppliedVersion, error) {
-	names, err := r.Data.Untemplated(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]store.AppliedVersion{}
-	for _, name := range names {
-		folder, err := r.Root.Folder(name)
-		if err != nil {
-			continue
-		}
-		if source, version := Join(folder); source == tpl.Source {
-			out[name] = version(tpl)
-		}
-	}
-	return out, nil
 }
 
 // Upgrade makes version, a found version of the template newer than its
@@ -325,7 +224,7 @@ func (r *Registry) Upgrade(ctx context.Context, id, version string, check bool) 
 	}
 	target, ok := tpl.Found(version)
 	again := version == tpl.CurrentVersion && tpl.CurrentMoved()
-	if !ok || !again && !Newer(target.Version, tpl.CurrentVersion) {
+	if !ok || !again && !applied.Newer(target.Version, tpl.CurrentVersion) {
 		return store.Template{}, ErrNotNewer
 	}
 	checks, err := r.Hosts.SelectTemplateHost(ctx, tpl.Credential, tpl.Workspaces, false)
@@ -341,7 +240,7 @@ func (r *Registry) Upgrade(ctx context.Context, id, version string, check bool) 
 	if check {
 		advance = r.Data.TryAdvanceTemplate
 	}
-	tpl, err = advance(ctx, id, target.Version, target.Tag, checked.Commit, Newer)
+	tpl, err = advance(ctx, id, target.Version, target.Tag, checked.Commit, applied.Newer)
 	if errors.Is(err, store.ErrNotNewer) {
 		return store.Template{}, ErrNotNewer
 	}
@@ -370,7 +269,7 @@ func (r *Registry) Edit(ctx context.Context, id string, name, runnerImage *strin
 func (r *Registry) URL(ctx context.Context, address string) (string, error) {
 	read, err := r.Hosts.ReadAddress(ctx, address)
 	if err != nil {
-		return "", refusal(CheckAddress, err, "")
+		return "", templatecheck.Refusal(templatecheck.CheckAddress, err, "")
 	}
 	return read.URL, nil
 }
@@ -386,16 +285,16 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 	if err != nil {
 		return store.Template{}, err
 	}
-	if tpl.Credential, err = normalizedCredential(credential); err != nil {
+	if tpl.Credential, err = templatecheck.NormalCredential(credential); err != nil {
 		return store.Template{}, err
 	}
 	checks, err := r.Hosts.SelectTemplateHost(ctx, tpl.Credential, tpl.Workspaces, true)
 	if err != nil {
 		return store.Template{}, err
 	}
-	versions, err := checks.ListVersions(ctx, tpl.Address, requested(tpl.Credential))
+	versions, err := checks.ListVersions(ctx, tpl.Address, templatecheck.Requested(tpl.Credential))
 	if err != nil {
-		return store.Template{}, refusal(CheckFetch, err, gitcreds.Phrase(tpl.Credential))
+		return store.Template{}, templatecheck.Refusal(templatecheck.CheckFetch, err, gitcreds.Phrase(tpl.Credential))
 	}
 	var current *templates.Version
 	for i, v := range versions.Versions {
@@ -404,7 +303,7 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 		}
 	}
 	if current == nil {
-		return store.Template{}, &CheckError{Check: CheckVersion, Message: fmt.Sprintf("the repository no longer has the tag %s of the current version %s", tpl.CurrentTag, tpl.CurrentVersion)}
+		return store.Template{}, &templatecheck.CheckError{Check: templatecheck.CheckVersion, Message: fmt.Sprintf("the repository no longer has the tag %s of the current version %s", tpl.CurrentTag, tpl.CurrentVersion)}
 	}
 	if _, err := checkVersion(ctx, checks, tpl.Address, tpl.Credential, *current, "change the credential again"); err != nil {
 		return store.Template{}, err
@@ -413,54 +312,4 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 		return tpl, nil
 	}
 	return r.Data.SetTemplateCredential(ctx, id, tpl.Credential, found(versions.Versions), r.now())
-}
-
-// refusal is the check a template service failure fails: a refused address
-// fails address; a template Toha cannot load, or whose folder or link
-// leaves its checkout, fails read; anything else the template service
-// refuses fails check. Its message is chosen here for the refusal's kind,
-// so it never quotes the address. An unreachable template service is its
-// *templates.UnavailableError, unchanged, and a fault, a 5xx reply, is no
-// failed check but one too, naming the status and kind alone. A refused
-// fetch names the credential it used by phrase, gitcreds.Phrase's.
-func refusal(check string, err error, phrase string) error {
-	var remote *agentprotocol.Error
-	if errors.As(err, &remote) {
-		if remote.Kind == store.CheckServiceUnavailable {
-			return &templates.UnavailableError{Err: remote}
-		}
-		if remote.Check != "" {
-			return &CheckError{Check: remote.Check, Message: remote.Message}
-		}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return &templates.UnavailableError{Err: err}
-	}
-	var unavailable *templates.UnavailableError
-	if errors.As(err, &unavailable) {
-		return err
-	}
-	var refused *templates.Error
-	if !errors.As(err, &refused) {
-		return err
-	}
-	if refused.Status >= http.StatusInternalServerError {
-		return &templates.UnavailableError{Err: fmt.Errorf("the template service failed the request (%d %s)", refused.Status, refused.Kind)}
-	}
-	switch refused.Kind {
-	case templates.KindInvalidAddress:
-		// The template service's admission refusals are fixed sentences
-		// that never quote the address.
-		return &CheckError{Check: CheckAddress, Message: "the address is refused: " + refused.Message}
-	case "template-invalid":
-		return &CheckError{Check: CheckRead, Message: "the template could not be read: Toha refused its manifest or its folder is not in its repository"}
-	case "unsafe-template-link":
-		return &CheckError{Check: CheckRead, Message: "the template could not be read: its folder, or a symbolic link in it, leads outside its repository"}
-	case "template-not-found":
-		return &CheckError{Check: check, Message: "the template could not be fetched" + phrase + ": the Git host has no such repository"}
-	}
-	if check == CheckAddress {
-		return &CheckError{Check: CheckAddress, Message: "the address could not be read (" + refused.Kind + ")"}
-	}
-	return &CheckError{Check: check, Message: "the template could not be fetched" + phrase + ": the Git host refused or failed the request (" + refused.Kind + ")"}
 }

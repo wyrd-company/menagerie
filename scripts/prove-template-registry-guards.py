@@ -46,7 +46,8 @@ TESTS = {
 REGISTRY = "backend/internal/registry/registry.go"
 API = "backend/internal/api/templates.go"
 STORE = "backend/internal/store/store.go"
-SCREEN = "web/src/screens/Templates.tsx"
+TEMPLATE_CHECKS = "backend/internal/templatecheck/checks.go"
+SCREEN = "web/src/ui/useValidated.ts"
 TEMPLATES = "backend/internal/store/templates.go"
 
 # Each mutant: a name, the source file, the text it replaces (exactly once),
@@ -63,7 +64,7 @@ MUTANTS = [
      "\treturn fn(&Tx{ctx: ctx, tx: tx})\n}\n\nfunc (t *Tx) exec(",
      "\tif err := fn(&Tx{ctx: ctx, tx: tx}); err != nil {\n\t\treturn err\n\t}\n\treturn tx.Commit()\n}\n\nfunc (t *Tx) exec(",
      ["check-register", "check-upgrade"]),
-    ("fault-is-unavailable", REGISTRY,
+    ("fault-is-unavailable", TEMPLATE_CHECKS,
      "\tif refused.Status >= http.StatusInternalServerError {\n",
      "\tif refused.Status >= http.StatusInternalServerError && false {\n", ["fault"]),
     ("exists-before-fetch", REGISTRY,
@@ -73,11 +74,11 @@ MUTANTS = [
     ("list-then-by-name", TEMPLATES,
      "ORDER BY name COLLATE NOCASE, name, id", "ORDER BY name COLLATE NOCASE, id", ["list-order"]),
     ("upgrade-refuses-before-checks", REGISTRY,
-     "\tif !ok || !again && !Newer(target.Version, tpl.CurrentVersion) {\n",
+     "\tif !ok || !again && !applied.Newer(target.Version, tpl.CurrentVersion) {\n",
      "\t_ = again\n\tif !ok {\n", ["upgrade-refuses-first"]),
     ("foreign-key-keeps-used", STORE,
-     "\tALTER TABLE workspaces ADD COLUMN template TEXT REFERENCES templates(id);\n",
-     "\tALTER TABLE workspaces ADD COLUMN template TEXT;\n", ["foreign-key"]),
+     "\t\ttemplate TEXT REFERENCES templates(id),\n",
+     "\t\ttemplate TEXT,\n", ["foreign-key"]),
     ("advance-newer-in-tx", TEMPLATES,
      "\tif !again && !newer(version, current.CurrentVersion) {\n",
      "\tif !again && !newer(version, current.CurrentVersion) && false {\n", ["advance-in-tx"]),

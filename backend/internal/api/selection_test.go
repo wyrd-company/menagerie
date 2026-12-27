@@ -9,73 +9,66 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
-	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/wyrwood/operator"
 )
 
-type selectionApplication struct {
-	data      *store.Store
-	importing bool
-	importErr error
-	applied   chan string
-}
+// selectionApplication applies the policies of a workspace's folder.
+type selectionApplication struct{ applied chan string }
 
-func (a *selectionApplication) EnsureImported(ctx context.Context, folder string) error {
-	if a.importErr != nil {
-		return a.importErr
-	}
-	if a.importing {
-		return a.data.ImportSelection(ctx, "alpha", []string{"one"}, nil, nil)
-	}
-	return nil
-}
-func (a *selectionApplication) ApplyPolicies(_ context.Context, folder string, _ devcontainer.Progress) error {
+func (a *selectionApplication) ApplyPolicies(folder string) error {
 	if a.applied != nil {
 		a.applied <- folder
 	}
 	return nil
 }
 
-func TestSelectionHTTPImportsBeforeRevisionAndStoresNothingOnOutage(t *testing.T) {
+// TestASelectionIsEditedOnceItIsImported edits a selection that the workspace's binding still
+// has, while Wyrwood does not answer the agent and after it has.
+func TestASelectionIsEditedOnceItIsImported(t *testing.T) {
 	f := newFixture(t, nil)
-	_ = policyCall(f.server, "GET", "/api/workspaces", "")
+	f.binding = func(context.Context, string) (agentprotocol.Binding, error) {
+		return agentprotocol.Binding{}, errors.New("controller unavailable")
+	}
 	f.usePolicies(t, &policyFixture{policies: []operator.Policy{{Name: "one"}, {Name: "two"}}})
-	if _, err := f.data.Import(context.Background(), 99, func(tx *store.Tx) error { return tx.PrepareSelectionImport("alpha", nil, nil, nil) }); err != nil {
+	if err := f.data.Update(t.Context(), func(tx *store.Tx) error { return tx.LackSelection("alpha") }); err != nil {
 		t.Fatal(err)
 	}
-	before, err := f.data.Selection(context.Background(), "alpha")
+	f.look(t)
+	before, err := f.data.Selection(t.Context(), "alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := &selectionApplication{data: f.data, importing: true, importErr: errors.New("controller unavailable")}
-	f.server.opts.PolicyApplication = app
 	body := fmt.Sprintf(`{"policies":["two"],"revision":%d}`, before.Revision)
 	response := policyCall(f.server, "PUT", "/api/workspaces/alpha/policies", body)
-	assertRefusal(t, response.Code, response.Body.Bytes(), 503, "wyrwood-unavailable", "", "controller unavailable")
-	current, err := f.data.Selection(context.Background(), "alpha")
+	assertRefusal(t, response.Code, response.Body.Bytes(), 503, "wyrwood-unavailable", "", "The workspace's policy selection is still to be imported from Wyrwood. Try again.")
+	current, err := f.data.Selection(t.Context(), "alpha")
 	if err != nil || current.Revision != before.Revision || current.Imported {
-		t.Fatalf("%+v %v", current, err)
-	}
-	app.importErr = nil
-	response = policyCall(f.server, "PUT", "/api/workspaces/alpha/policies", body)
-	assertRefusal(t, response.Code, response.Body.Bytes(), 409, "selection-changed", "", "The workspace's policies changed. Reload them and try again.")
-	current, err = f.data.Selection(context.Background(), "alpha")
-	if err != nil || len(current.Policies) != 1 || current.Policies[0] != "one" {
 		t.Fatalf("%+v %v", current, err)
 	}
 	if len(f.manager.List()) != 0 {
 		t.Fatal("refused edit started a job")
 	}
+	f.binding = holds("one")
+	f.connectLocal(t)
+	f.look(t) // The import follows the inventory of the session.
+	response = policyCall(f.server, "PUT", "/api/workspaces/alpha/policies", body)
+	assertRefusal(t, response.Code, response.Body.Bytes(), 409, "selection-changed", "", "The workspace's policies changed. Reload them and try again.")
+	current, err = f.data.Selection(t.Context(), "alpha")
+	if err != nil || !current.Imported || len(current.Policies) != 1 || current.Policies[0] != "one" {
+		t.Fatalf("%+v %v", current, err)
+	}
+	f.settle(t)
 }
 
 func TestSelectionHTTPQueuesAfterBusyJobAndAcceptsLastRemoval(t *testing.T) {
 	f := newFixture(t, nil)
 	_ = policyCall(f.server, "GET", "/api/workspaces", "")
 	f.usePolicies(t, &policyFixture{policies: []operator.Policy{{Name: "one"}}})
-	app := &selectionApplication{data: f.data, applied: make(chan string, 1)}
-	f.server.opts.PolicyApplication = app
+	app := &selectionApplication{applied: make(chan string, 1)}
+	f.application = app
 	before, err := f.data.Selection(context.Background(), "alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +157,6 @@ func TestCreateWithNoPoliciesIsAccepted(t *testing.T) {
 func TestSelectionHTTPDoesNotRequireListingTheFolderFirst(t *testing.T) {
 	f := newFixture(t, nil)
 	f.usePolicies(t, &policyFixture{policies: []operator.Policy{{Name: "one"}}})
-	f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
 	response := policyCall(f.server, "PUT", "/api/workspaces/alpha/policies", `{"policies":["one"],"revision":0}`)
 	if response.Code != 200 {
 		t.Fatalf("%d %s", response.Code, response.Body.String())
@@ -176,53 +168,50 @@ func TestSelectionHTTPDoesNotRequireListingTheFolderFirst(t *testing.T) {
 	}
 }
 
+// TestStartupRetriesARevisionWhoseLaterBindingAttemptFailed starts the controller with a
+// selection that is applied, and with one that a later attempt failed for.
 func TestStartupRetriesARevisionWhoseLaterBindingAttemptFailed(t *testing.T) {
 	f := newFixture(t, nil)
-	_ = policyCall(f.server, "GET", "/api/workspaces", "")
-	ctx := context.Background()
-	before, err := f.data.Selection(ctx, "alpha")
+	before, err := f.data.Selection(t.Context(), "alpha")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.data.Applied(ctx, "alpha", before.Revision); err != nil {
-		t.Fatal(err)
-	}
-	app := &selectionApplication{data: f.data}
-	f.server.opts.PolicyApplication = app
-	// The already-applied revision has no work at startup.
-	if err = f.server.ApplyPending(ctx); err != nil {
-		t.Fatal(err)
-	}
-	f.settle(t)
-	for _, job := range f.manager.List() {
-		if job.Workspace == "alpha" {
-			t.Fatal("applied revision was retried")
+	applies := func() (n int) {
+		t.Helper()
+		f.stopLocal()
+		f.network.Reach(hostController(t, f, nil))
+		f.connectLocal(t)
+		f.settle(t)
+		for _, job := range f.manager.List() {
+			if job.Workspace == "alpha" && job.Operation == agentprotocol.OperationApplyPolicies {
+				n++
+			}
 		}
+		return n
 	}
-	if err = f.data.ApplyFailed(ctx, "alpha", before.Revision, store.ApplyFailure{Kind: "binding-refused", Message: "choose a policy"}); err != nil {
+	if err = f.own.Applied(t.Context(), "alpha", before.Revision); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.server.ApplyPending(ctx); err != nil {
+	if n := applies(); n != 0 {
+		t.Fatal("applied revision was retried")
+	}
+	if err = f.own.ApplyFailed(t.Context(), "alpha", before.Revision, agentstore.ApplyFailure{Kind: "binding-refused", Message: "choose a policy"}); err != nil {
 		t.Fatal(err)
 	}
-	f.settle(t)
-	for _, job := range f.manager.List() {
-		if job.Workspace == "alpha" && job.Operation == agentprotocol.OperationApplyPolicies {
-			return
-		}
+	if n := applies(); n != 1 {
+		t.Fatalf("startup tried the failed revision %d times", n)
 	}
-	t.Fatal("startup skipped the failed revision")
 }
 
 func TestSettingsApplySkipsWorkspacesWithNoFolder(t *testing.T) {
 	f := newFixture(t, nil)
 	ctx := context.Background()
 	_ = policyCall(f.server, "GET", "/api/workspaces", "")
-	if err := f.data.HoldName(ctx, "gone", "container-gone", "host", true); err != nil {
+	if err := f.own.HoldName(ctx, "gone", "container-gone", "host", true); err != nil {
 		t.Fatal(err)
 	}
+	f.binding = holds()
 	f.usePolicies(t, &policyFixture{policies: []operator.Policy{{Name: "one"}}})
-	f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
 	response := policyCall(f.server, "PUT", "/api/policies/settings", `{"required":["one"],"groups":[],"revision":0}`)
 	if response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
@@ -238,14 +227,13 @@ func TestSettingsApplySkipsWorkspacesWithNoFolder(t *testing.T) {
 		}
 	}
 	gone, err := f.data.Selection(ctx, "gone")
-	if err != nil || len(gone.Policies) != 1 || gone.Policies[0] != "one" || gone.AppliedRevision != nil {
+	if err != nil || len(gone.Policies) != 1 || gone.Policies[0] != "one" {
 		t.Fatalf("no-folder selection: %+v %v", gone, err)
 	}
 }
 
 func TestWorkspacePolicyRefusalEnvelopesThroughSession(t *testing.T) {
 	f := newFixture(t, nil)
-	f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
 	const path = "/api/workspaces/alpha/policies"
 	const valid = `{"policies":[],"revision":0}`
 	r := policyCall(f.server, "PUT", path, valid)

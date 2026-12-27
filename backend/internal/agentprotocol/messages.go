@@ -147,9 +147,18 @@ type Host struct {
 	Architecture     string `json:"architecture"`
 	WorkspaceRoot    string `json:"workspaceRoot"`
 	// FreeBytes is the free space of the workspace root's filesystem.
-	FreeBytes       int64        `json:"freeBytes"`
-	XolotlKeyPolicy *string      `json:"xolotlKeyPolicy"`
-	Credentials     []Credential `json:"credentials"`
+	FreeBytes int64 `json:"freeBytes"`
+	// WorkspaceRootProblem is why the workspace root cannot be used now, nil while it
+	// can. The state of every workspace is StateUnknown then.
+	WorkspaceRootProblem *WorkspaceRootProblem `json:"workspaceRootProblem"`
+	XolotlKeyPolicy      *string               `json:"xolotlKeyPolicy"`
+	Credentials          []Credential          `json:"credentials"`
+}
+
+// WorkspaceRootProblem says that a workspace root cannot be listed, or that it is another
+// folder than before in which none of the host's workspaces has its repository.
+type WorkspaceRootProblem struct {
+	Message string `json:"message"`
 }
 
 // Job is a job the agent's process knows, with its last event.
@@ -174,6 +183,9 @@ type Event struct {
 // The roles of an assignment's folder.
 const (
 	RoleActive = "active"
+	// RoleCreating is that of a workspace whose create has not ended. No folder is that
+	// workspace but the one that the create makes.
+	RoleCreating = "creating"
 	// RoleHeld is the source of a move that has switched, until its release.
 	RoleHeld = "held"
 	// RoleOldCopy is what stays there.
@@ -182,11 +194,18 @@ const (
 
 // Assignment is what an agent needs to know about one workspace on its host.
 type Assignment struct {
-	Workspace         string            `json:"workspace"`
-	Role              string            `json:"role"`
-	Template          *Template         `json:"template"`
-	BackupRepository  *BackupRepository `json:"backupRepository"`
-	Policies          []string          `json:"policies"`
+	Workspace string `json:"workspace"`
+	// WorkspaceID is the workspace itself, where Workspace is a name that another can
+	// have later. What the assignment gives is for the folder of this one alone.
+	WorkspaceID      string            `json:"workspaceId"`
+	Role             string            `json:"role"`
+	Template         *Template         `json:"template"`
+	BackupRepository *BackupRepository `json:"backupRepository"`
+	Policies         []string          `json:"policies"`
+	// SelectionImported is false while the controller does not have the
+	// workspace's selection. Policies says nothing then: the agent changes no
+	// binding, and reports what the workspace's binding holds.
+	SelectionImported bool              `json:"selectionImported"`
 	SelectionRevision int64             `json:"selectionRevision"`
 	Values            map[string]string `json:"values"`
 	// XolotlKey is the key's policy and name, as policy/name.
@@ -228,21 +247,57 @@ type PinnedVersion struct {
 	Commit  *string `json:"commit"`
 }
 
+// The states of a reported workspace.
+const (
+	StateRunning     = "running"
+	StateStopped     = "stopped"
+	StateNoContainer = "no-container"
+	// StateNoFolder is that of a workspace whose folder is gone. It is no longer on
+	// the host when the report names nothing that it holds.
+	StateNoFolder = "no-folder"
+	// StateUnknown is that of a workspace of which the host cannot say more: Docker Engine
+	// or the folder does not answer, or the workspace root cannot be used. Nothing is
+	// concluded from it.
+	StateUnknown = "unknown"
+)
+
 // ReportedWorkspace is what a host holds for one workspace.
 type ReportedWorkspace struct {
-	Workspace     string         `json:"workspace"`
-	State         string         `json:"state"`
-	ContainerID   *string        `json:"containerId"`
-	AppliedRecord *AppliedRecord `json:"appliedRecord"`
-	BoundNames    []string       `json:"boundNames"`
-	XolotlKey     *string        `json:"xolotlKey"`
+	Workspace string `json:"workspace"`
+	// WorkspaceID is the workspace that the folder is, nil for a folder of which the host
+	// does not know it, as one that is discovered, and when there is no folder.
+	WorkspaceID *string `json:"workspaceId"`
+	// EndedWorkspaceID is the workspace that the host's assignments give this name, when
+	// the host has found the folder of that one gone. A folder that is there then is of
+	// another workspace.
+	EndedWorkspaceID *string        `json:"endedWorkspaceId"`
+	State            string         `json:"state"`
+	ContainerID      *string        `json:"containerId"`
+	AppliedRecord    *AppliedRecord `json:"appliedRecord"`
+	BoundNames       []string       `json:"boundNames"`
+	// XolotlKey is the name of the workspace's key, or, of a no-folder, that of one
+	// it still holds.
+	XolotlKey *string `json:"xolotlKey"`
+	// Values are the per-binding values it has, imported or named by the agent.
+	Values map[string]string `json:"values"`
 	// AppliedRevision is the selection revision applied to the binding.
 	AppliedRevision *int64 `json:"appliedRevision"`
 	ApplyFailure    *Error `json:"applyFailure"`
+	// FailedRevision is the selection revision that ApplyFailure is of.
+	FailedRevision *int64 `json:"failedRevision"`
+	// Binding is what the binding of its current name holds, only while the
+	// controller does not have its selection. The controller takes it once.
+	Binding *Binding `json:"binding"`
 	// Removing says that a delete began to remove the folder.
 	Removing bool `json:"removing"`
 	// HeldFor is the move the workspace is held for.
 	HeldFor *string `json:"heldFor"`
+}
+
+// Binding is what a workspace's Wyrwood binding holds.
+type Binding struct {
+	Policies []string          `json:"policies"`
+	Values   map[string]string `json:"values"`
 }
 
 // AppliedRecord is what a workspace folder's applied record says.
@@ -605,7 +660,12 @@ type Volume struct {
 type RecordBackupRepository struct {
 	JobID     string `json:"jobId"`
 	Workspace string `json:"workspace"`
-	URL       string `json:"url"`
+	// WorkspaceID is the workspace whose backups the job moved. Another can have its name by
+	// the time that the controller is there to hear of it.
+	WorkspaceID string `json:"workspaceId"`
+	// RepositoryID is the registration that the job verified, at URL.
+	RepositoryID string `json:"repositoryId"`
+	URL          string `json:"url"`
 }
 
 // RecordBackupRepositoryResult says that it is recorded.

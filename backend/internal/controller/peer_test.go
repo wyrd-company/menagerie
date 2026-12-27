@@ -29,6 +29,10 @@ type peer struct {
 	// counts.
 	quiet bool
 	tried atomic.Int64
+	// assigned is what it stored last.
+	assigned agentprotocol.Assign
+	// assigns answers an assign, nil for as the agent does that stores it.
+	assigns func(p agentprotocol.Assign) (agentprotocol.Result, error)
 }
 
 // asking is a request of the controller that waits for its answer.
@@ -42,6 +46,9 @@ func (r *rig) peerOn(host string) *peer {
 	r.Helper()
 	p := &peer{rig: r, network: &controllertest.Network{Name: host}, asked: make(chan *asking, 16)}
 	p.hello = agentprotocol.Hello{ProcessID: agentprotocol.NewID(), Host: agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}}
+	if err := r.data.AddHost(r.Context(), host); err != nil {
+		r.Fatal(err)
+	}
 	p.network.Reach(r.hosts)
 	ctx, end := context.WithCancel(context.Background())
 	ended := make(chan struct{})
@@ -56,6 +63,13 @@ func (r *rig) peerOn(host string) *peer {
 			Handler: agentsession.Handler{
 				Started: func(_ context.Context, s *agentsession.Session) { p.session = s },
 				Answer: func(ctx context.Context, _ *agentsession.Session, params agentprotocol.Params) (agentprotocol.Result, error) {
+					if assign, ok := params.(agentprotocol.Assign); ok {
+						if p.assigns != nil {
+							return p.assigns(assign)
+						}
+						p.assigned = assign
+						return agentprotocol.AssignResult{Revision: assign.Revision}, nil
+					}
 					if p.quiet {
 						switch params := params.(type) {
 						case agentprotocol.JobEvents:
@@ -82,6 +96,11 @@ func (r *rig) peerOn(host string) *peer {
 	r.stopPeers = append(r.stopPeers, func() { end(); <-ended })
 	p.waits()
 	return p
+}
+
+// records asks the controller to record a repository.
+func (p *peer) records(params agentprotocol.RecordBackupRepository) (agentprotocol.RecordBackupRepositoryResult, error) {
+	return agentsession.Call(p.Context(), p.session, params)
 }
 
 // waits waits until the peer has connected.

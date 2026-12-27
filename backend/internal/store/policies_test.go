@@ -13,15 +13,10 @@ import (
 func TestPolicySettingsPropagateAtomicallyAndPersist(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	if _, err := s.Discover(ctx, []string{"alpha", "beta"}); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"alpha", "beta", "gone"} {
+		must(t, s.Update(ctx, func(tx *Tx) error { return tx.AddWorkspace(name, "host-a") }))
 	}
-	if err := s.HoldName(ctx, "gone", "gone-container", "host", true); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.BeginCreate(ctx, "creating"); err != nil {
-		t.Fatal(err)
-	}
+	begin(t, s, "creating", "", "")
 	saved, err := s.SavePolicySettings(ctx, PolicySettings{Required: []string{"workspace", "key"}, Groups: []PolicyGroup{{Name: "SSH", Mode: "single", Policies: []string{"one", "two"}}}}, []string{"workspace", "key", "one", "two"})
 	if err != nil {
 		t.Fatal(err)
@@ -54,9 +49,7 @@ func TestPolicySettingsPropagateAtomicallyAndPersist(t *testing.T) {
 	if selections["alpha"].Revision != 1 || len(selections["alpha"].Policies) != 2 {
 		t.Fatal(selections)
 	}
-	if _, err := s.Discover(ctx, []string{"alpha", "beta", "new"}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, s.Update(ctx, func(tx *Tx) error { return tx.AddWorkspace("new", "host-b") }))
 	_, selections, err = s.Policies(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -141,33 +134,7 @@ func TestPolicyNeedsChoice(t *testing.T) {
 	}
 }
 
-func TestNewCreateReplacesAnUnclaimedSelection(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	if _, err := s.Discover(ctx, []string{"reused"}); err != nil {
-		t.Fatal(err)
-	}
-	settings, err := s.SavePolicySettings(ctx, PolicySettings{Required: []string{"old"}}, []string{"old"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings.Required = []string{}
-	if _, err := s.SavePolicySettings(ctx, settings, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.BeginCreate(ctx, "reused"); err != nil {
-		t.Fatal(err)
-	}
-	_, selections, err := s.Policies(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := selections["reused"]; len(got.Policies) != 0 || got.Revision != 0 {
-		t.Fatalf("new create kept old selection: %+v", got)
-	}
-}
-
-func TestPolicySchemaUpgradeKeepsProvisioningData(t *testing.T) {
+func TestPolicySchemaUpgradeKeepsWorkspaces(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "menagerie.db")
 	db, err := sql.Open("sqlite", "file:"+path)
 	if err != nil {
@@ -182,21 +149,13 @@ func TestPolicySchemaUpgradeKeepsProvisioningData(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
+	s := openOlder(t, path)
 	settings, selections, err := s.Policies(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if settings.Revision != 0 || selections["existing"].Revision != 0 || len(selections["existing"].Policies) != 0 {
 		t.Fatalf("%+v %+v", settings, selections)
-	}
-	held, err := s.Held(context.Background(), "existing")
-	if err != nil || held.Current() != "container" || held.Names[0].Agent != "host" {
-		t.Fatalf("%+v %v", held, err)
 	}
 	if _, err := s.SavePolicySettings(context.Background(), PolicySettings{Required: []string{"new"}}, []string{"new"}); err != nil {
 		t.Fatal(err)
@@ -214,9 +173,7 @@ func TestPolicySettingsCannotPropagateALostGroupPolicyByMakingItRequired(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Discover(ctx, []string{"alpha"}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, s.Update(ctx, func(tx *Tx) error { return tx.AddWorkspace("alpha", "host-a") }))
 	_, err = s.SavePolicySettings(ctx, PolicySettings{Required: []string{"lost"}, Revision: saved.Revision}, nil)
 	var refusal *PolicyError
 	if !errors.As(err, &refusal) || refusal.Kind != "policy-outside-grant" || !strings.Contains(refusal.Message, "lost") {
