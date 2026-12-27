@@ -243,11 +243,12 @@
 //     its command is for.
 //   - held: a workspace on a host has it.
 //
-// What a host has of a name is what it last reported: nothing; something, which is a
-// folder, or a container name or a key that it still holds for one that has gone; another,
-// which is a folder that came there after the host had found the one of this workspace
-// gone, and says so by its ID; or unsaid, which is a folder of which the host cannot say
-// more, because Docker Engine, the folder or the workspace root does not answer.
+// What a host has of a name is what it last reported: nothing; itself, which is the folder
+// that the host says is this very workspace, by its ID; something, which is another folder,
+// or a container name or a key that it still holds for one that has gone; another, which is
+// a folder that came there after the host had found the one of this workspace gone, and says
+// so by its ID; or unsaid, which is another folder of which the host cannot say more, because
+// Docker Engine, the folder or the workspace root does not answer.
 // The table says what becomes of the name and of the workspace's data. Each row is
 // decided in settle, in the transaction that records what happened, but for the first
 // four, which Tx.BeginCreate decides.
@@ -257,24 +258,24 @@
 //	a create is asked for    free      unsaid        creating  begins
 //	a create is asked for    creating  -             creating  stays
 //	a create is asked for    held      -             held      stays
-//	its create never began   creating  nothing       free      goes
-//	its create never began   creating  something     held      is found
-//	its create never began   creating  another       held      is found
-//	its create never began   creating  unsaid        free      goes
-//	its create ended         creating  nothing       free      goes
-//	its create ended         creating  something     held      stays
-//	its create ended         creating  another       held      is found
-//	its create ended         creating  unsaid        held      stays
+//	its create is over       creating  nothing       free      goes
+//	its create is over       creating  itself        held      stays
+//	its create is over       creating  something     held      is found
+//	its create is over       creating  another       held      is found
+//	its create is over       creating  unsaid        free      goes
 //	its host reports         creating  -             creating  stays
 //	its host reports         held      nothing       free      goes
+//	its host reports         held      itself        held      stays
 //	its host reports         held      something     held      stays
 //	its host reports         held      another       held      is found
 //	its host reports         held      unsaid        held      stays
 //	a later process reports  creating  nothing       free      goes
-//	a later process reports  creating  something     held      stays
+//	a later process reports  creating  itself        held      stays
+//	a later process reports  creating  something     held      is found
 //	a later process reports  creating  another       held      is found
-//	a later process reports  creating  unsaid        held      stays
+//	a later process reports  creating  unsaid        free      goes
 //	a later process reports  held      nothing       free      goes
+//	a later process reports  held      itself        held      stays
 //	a later process reports  held      something     held      stays
 //	a later process reports  held      another       held      is found
 //	a later process reports  held      unsaid        held      stays
@@ -295,11 +296,25 @@
 // workspace it is, as of one that was just discovered. Only the ID that has ended says that
 // the data are of a workspace that is no longer there.
 //
-// A create never began when its agent refused the command, when the command was not sent,
-// or when it ended because someone else had made the folder. It also never began when an
-// earlier controller sent the command, and the process that it was for connects and does
-// not name its job. That process has nothing of an earlier session left to answer when
-// it says hello, so it refused the job or never got it.
+// That holds for a name that is held. A workspace that is being created has no folder but the
+// one that its create makes, and the agent stores the workspace's ID with that folder as it
+// makes it. While the create is not over, its assignment has the role creating, and neither
+// it, nor a look, nor another command makes a folder be the workspace. So whatever way a
+// create comes to its end, the name stays with it only when its host has it itself. Any other
+// folder of the name was made by someone else, and is found: it gets neither the create's
+// backup repository, nor its template, policies or values.
+//
+// A create that made the folder and could not store that removes it again, and it is empty
+// then. An agent that stops between the two leaves an empty folder, which cannot be told from
+// one that somebody made, and is found as such. Nothing is in it. To go on, one removes it
+// and creates the workspace again. A create of an earlier release, which stored nothing of the
+// kind and whose process is gone, is the exception: its assignment is active from the first
+// start of this release on, so the folder of its name is it.
+//
+// A create is over when it ended, when its agent refused the command, and when the command
+// was not sent. It is also over when an earlier controller sent the command, and the process
+// that it was for connects and does not name its job. That process has nothing of an earlier
+// session left to answer when it says hello, so it refused the job or never got it.
 //
 // A create is not over because its own process reports no folder, which it says until
 // the create has made one. A later process never gets the command, so what it reports

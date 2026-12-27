@@ -65,6 +65,7 @@ func recorded(t *testing.T) func(bool, error) {
 
 // A folder is a workspace from the moment something says which, and until it is gone. Then
 // that workspace has ended, whatever names it later, and only a create makes a folder be it.
+// While a workspace is being created nothing else says so.
 func TestAFolderIsOneWorkspace(t *testing.T) {
 	type step struct {
 		does string
@@ -73,16 +74,21 @@ func TestAFolderIsOneWorkspace(t *testing.T) {
 		gives        bool
 	}
 	for name, steps := range map[string][]step{
-		"found, then assigned":                    {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}},
-		"assigned, then found":                    {{does: "assigned", assigned: "one"}, {does: "found", is: "one", gives: true}},
-		"gone, and there again":                   {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "gone"}, {does: "found"}, {does: "assigned", assigned: "one"}, {does: "assigned", assigned: "two", is: "two", gives: true}},
-		"gone before it was assigned":             {{does: "found"}, {does: "gone"}, {does: "assigned", assigned: "one"}, {does: "found", is: "one", gives: true}},
-		"looked for in vain, and there later":     {{does: "assigned", assigned: "one"}, {does: "gone"}, {does: "found"}, {does: "assigned", assigned: "one"}},
-		"made by its create, looked for before":   {{does: "assigned", assigned: "one"}, {does: "gone"}, {does: "found"}, {does: "made", assigned: "one", is: "one", gives: true}},
-		"made by its create":                      {{does: "made", assigned: "one", is: "one"}, {does: "assigned", assigned: "one", is: "one", gives: true}},
-		"another workspace by another controller": {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "assigned", assigned: "two", is: "two", gives: true}, {does: "assigned", assigned: "one", is: "two"}},
-		"no longer assigned":                      {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "assigned", is: "one"}},
-		"deleted":                                 {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "deleted"}, {does: "found"}, {does: "assigned", assigned: "one"}},
+		"found, then assigned":                     {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}},
+		"assigned, then found":                     {{does: "assigned", assigned: "one"}, {does: "found", is: "one", gives: true}},
+		"gone, and there again":                    {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "gone"}, {does: "found"}, {does: "assigned", assigned: "one"}, {does: "assigned", assigned: "two", is: "two", gives: true}},
+		"gone before it was assigned":              {{does: "found"}, {does: "gone"}, {does: "assigned", assigned: "one"}, {does: "found", is: "one", gives: true}},
+		"looked for in vain, and there later":      {{does: "assigned", assigned: "one"}, {does: "gone"}, {does: "found"}, {does: "assigned", assigned: "one"}},
+		"made by its create, looked for before":    {{does: "assigned", assigned: "one"}, {does: "gone"}, {does: "found"}, {does: "made", assigned: "one", is: "one", gives: true}},
+		"made by its create":                       {{does: "made", assigned: "one", is: "one"}, {does: "assigned", assigned: "one", is: "one", gives: true}},
+		"another workspace by another controller":  {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "assigned", assigned: "two", is: "two", gives: true}, {does: "assigned", assigned: "one", is: "two"}},
+		"someone's, before its create is assigned": {{does: "found"}, {does: "being created", assigned: "one"}, {does: "found"}, {does: "being created", assigned: "one"}, {does: "assigned"}},
+		"someone's, after its create is assigned":  {{does: "being created", assigned: "one"}, {does: "found"}, {does: "gone"}, {does: "found"}, {does: "assigned"}},
+		"someone's, and gone before it is made":    {{does: "being created", assigned: "one"}, {does: "found"}, {does: "gone"}, {does: "made", assigned: "one", is: "one", gives: true}, {does: "found", is: "one", gives: true}, {does: "assigned", assigned: "one", is: "one", gives: true}},
+		"someone's, gone unseen before it is made": {{does: "found"}, {does: "assigned", assigned: "two", is: "two", gives: true}, {does: "made", assigned: "one", is: "one"}, {does: "assigned", assigned: "two", is: "one"}, {does: "being created", assigned: "one", is: "one", gives: true}},
+		"made while it is created, and gone":       {{does: "being created", assigned: "one"}, {does: "made", assigned: "one", is: "one", gives: true}, {does: "gone"}, {does: "found"}, {does: "assigned", assigned: "one"}},
+		"no longer assigned":                       {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "assigned", is: "one"}},
+		"deleted":                                  {{does: "found"}, {does: "assigned", assigned: "one", is: "one", gives: true}, {does: "deleted"}, {does: "found"}, {does: "assigned", assigned: "one"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, ctx := hosted(t), t.Context()
@@ -98,10 +104,13 @@ func TestAFolderIsOneWorkspace(t *testing.T) {
 					recorded(t)(s.made(ctx, "alpha", step.assigned, in))
 				case "deleted":
 					must(t, s.RemoveWorkspace(ctx, "alpha"))
-				case "assigned":
+				case "assigned", "being created":
 					var document []agentprotocol.Assignment
 					if step.assigned != "" {
 						document = of(step.assigned)
+					}
+					if step.does == "being created" {
+						document[0].Role = agentprotocol.RoleCreating
 					}
 					if _, _, err := s.Assign(ctx, int64(i+1), document, "process"); err != nil {
 						t.Fatal(err)

@@ -407,7 +407,7 @@ func (s *Store) Holding(ctx context.Context, workspace string) (out Holding, err
 		if out.Folder, err = t.Folder(workspace); err != nil {
 			return err
 		}
-		if out.Ended, err = t.AssignedID(workspace); err != nil {
+		if out.Ended, _, err = t.assigned(workspace); err != nil {
 			return err
 		}
 		if ended, err := t.Ended(out.Ended); err != nil {

@@ -505,7 +505,7 @@ func TestNamesAgreeWithTheSchema(t *testing.T) {
 	if want := []string{string(ProtocolDiffers), string(Replaced), string(HostRemoved), string(ShuttingDown)}; !slices.Equal(want, readSchema(t).Defs["message-goodbye"].Properties["reason"].Enum) {
 		t.Errorf("the reasons differ from the schema's")
 	}
-	if want := []string{RoleActive, RoleHeld, RoleOldCopy}; !slices.Equal(want, readSchema(t).Defs["assignment"].Properties["role"].Enum) {
+	if want := []string{RoleActive, RoleCreating, RoleHeld, RoleOldCopy}; !slices.Equal(want, readSchema(t).Defs["assignment"].Properties["role"].Enum) {
 		t.Errorf("the roles differ from the schema's")
 	}
 	if want := []string{StateRunning, StateStopped, StateNoContainer, StateNoFolder, StateUnknown}; !slices.Equal(want, readSchema(t).Defs["workspaceReport"].Properties["state"].Enum) {

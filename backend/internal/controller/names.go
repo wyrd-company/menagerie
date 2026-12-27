@@ -29,11 +29,10 @@ const (
 type nameHappening string
 
 const (
-	createNeverBegan nameHappening = "its create never began"
-	createEnded      nameHappening = "its create ended"
-	isReported       nameHappening = "its host reports"
-	isReportedLater  nameHappening = "a later process of its host reports"
-	isElsewhere      nameHappening = "another host reports"
+	createIsOver    nameHappening = "its create is over"
+	isReported      nameHappening = "its host reports"
+	isReportedLater nameHappening = "a later process of its host reports"
+	isElsewhere     nameHappening = "another host reports"
 )
 
 // presenceOf is what a host has of a name, by its last report.
@@ -41,6 +40,8 @@ type presenceOf string
 
 const (
 	nothing presenceOf = "nothing"
+	// itself is the folder that the host says is this very workspace.
+	itself presenceOf = "itself"
 	// something is a folder, or a name or a key that is still held for one.
 	something presenceOf = "something"
 	// another is the folder of another workspace: the host has found the folder of the one
@@ -56,6 +57,8 @@ func has(r store.Report, found bool, id string) presenceOf {
 	switch {
 	case !found:
 		return nothing
+	case id != "" && r.WorkspaceID == id:
+		return itself
 	case r.Silent:
 		return unsaid
 	case id != "" && r.Ended == id && r.HasFolder():
@@ -68,22 +71,24 @@ func has(r store.Report, found bool, id string) presenceOf {
 // happened to it, where its host has what there says.
 func (s nameState) after(h nameHappening, there presenceOf) nameState {
 	switch {
-	case s == creating && h == createNeverBegan:
+	case s == creating && (h == createIsOver || h == isReportedLater):
+		// Only the create could make the folder that is the workspace.
+		if there == itself {
+			return held
+		}
 		return free
-	case s == creating && (h == createEnded || h == isReportedLater), s == held && (h == isReported || h == isReportedLater):
+	case s == held && (h == isReported || h == isReportedLater):
 		if there == nothing || there == another {
 			return free
 		}
-		return held
 	}
 	return s
 }
 
 // nameEvent is one happening with whose it is.
 type nameEvent struct {
-	// job is the create that never began or ended.
-	job   string
-	never bool
+	// job is the create that is over.
+	job string
 	// host and process are those of a report. host is "" for the others.
 	host, process string
 }
@@ -94,10 +99,8 @@ func (x nameEvent) of(on string, create store.Create) nameHappening {
 	case x.host == "" && create.Job != x.job:
 		// It is another create's end.
 		return ""
-	case x.host == "" && x.never:
-		return createNeverBegan
 	case x.host == "":
-		return createEnded
+		return createIsOver
 	case x.host != on:
 		return isElsewhere
 	case create.Workspace != "" && create.Process != x.process:

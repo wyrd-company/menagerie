@@ -15,6 +15,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // errOutdated is what a refusal for an assignment that is out of date wraps.
@@ -51,14 +52,16 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 	if _, _, _, ok := a.looks.folder(ctx, name); !ok {
 		return ctx.Err()
 	}
+	absent := false
 	var stored *agentprotocol.Assignment
 	var named agentstore.Named
 	var undecided, another bool
 	if err := retry.Until(ctx, a.logged("reading the assignment of workspace "+name), func(ctx context.Context) error {
 		return a.opts.Data.Update(ctx, func(tx *agentstore.Tx) (err error) {
-			stored, another = nil, false
+			stored, another, absent = nil, false, false
 			if operation != agentprotocol.OperationCreate {
 				if another, err = isAnother(tx, given); err != nil || another {
+					absent = given.Role == agentprotocol.RoleCreating
 					return err
 				}
 			}
@@ -77,6 +80,10 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 		})
 	}); err != nil {
 		return err
+	}
+	if absent {
+		// Its create has not made it, and a folder of its name is someone else's.
+		return &agentprotocol.Error{Kind: KindWorkspaceNotFound, Message: fmt.Sprintf("%v: %s", workspace.ErrNotFound, name)}
 	}
 	part := outdated(given, stored, named, a.record(name))
 	if another {
@@ -101,8 +108,8 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 }
 
 // isAnother says that the folder that is there is not the workspace that a command is of,
-// whose own has gone. The folder is that workspace otherwise, also when this host has not
-// heard so before.
+// whose own has gone or is still to be made by its create. The folder is that workspace
+// otherwise, also when this host has not heard so before.
 func isAnother(tx *agentstore.Tx, given agentprotocol.Assignment) (bool, error) {
 	folder, err := tx.Folder(given.Workspace)
 	if err != nil || !folder.There {
@@ -111,7 +118,10 @@ func isAnother(tx *agentstore.Tx, given agentprotocol.Assignment) (bool, error) 
 	if ended, err := tx.Ended(given.WorkspaceID); err != nil || ended {
 		return ended, err
 	}
-	_, err = tx.Take(given.Workspace, given.WorkspaceID)
+	if given.Role == agentprotocol.RoleCreating {
+		return folder.ID != given.WorkspaceID, nil
+	}
+	_, err = tx.Take(given.Workspace, given.WorkspaceID, given.Role)
 	return false, err
 }
 

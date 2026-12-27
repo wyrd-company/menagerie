@@ -170,11 +170,8 @@ func (s state) refuses(h happening, away bool) error {
 // releases says whether the name a create reserved is given back before this
 // happens, unless the create made the folder.
 func (s state) releases(h happening) bool {
-	return s.never(h) || h == getsEnd || h == getsResult || h == restarts && s == cancelled
+	return h == isRefused && !s.known() || s.unsent(h) || h == getsEnd || h == getsResult || h == restarts && s == cancelled
 }
-
-// never says that a job that this takes away did nothing on its host.
-func (s state) never(h happening) bool { return h == isRefused && !s.known() || s.unsent(h) }
 
 // stays says that the policies that the job was to apply stay queued, because no
 // agent decided it. Nobody can apply those of a workspace that no host has.
@@ -264,7 +261,7 @@ func (c *Controller) take(job *Job, x happened) bool {
 		var before <-chan struct{}
 		switch {
 		case from.releases(x.h) && job.operation == agentprotocol.OperationCreate:
-			before = c.reports.release(job.host, job.workspace, job.id, from.never(x.h) || foundFolder(x.event))
+			before = c.reports.release(job.host, job.workspace, job.id)
 		case x.h == getsEnd || x.h == getsResult:
 			before = c.reports.before(job.host)
 		}
@@ -390,16 +387,6 @@ func (c *Controller) hold(job *Job, x happened, before <-chan struct{}) {
 			c.take(job, x)
 		}
 	})
-}
-
-// kindWorkspaceExists is the kind of the failure of a create that found the folder of its
-// workspace made by someone else.
-const kindWorkspaceExists = "workspace-exists"
-
-// foundFolder says that a create ended because someone else had made the folder.
-func foundFolder(event jobs.Event) bool {
-	var data jobs.ResultData
-	return event.Type == jobs.EventResult && json.Unmarshal(event.Data, &data) == nil && data.Error != nil && data.Error.Kind == kindWorkspaceExists
 }
 
 // isRecorded says that the controller has recorded what the job did last, which decides

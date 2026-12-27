@@ -63,7 +63,7 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		template = `"template":{"id":"sample","source":"github.com/example-org/sample","address":"gh:example-org/sample","runnerImage":"runner:sample","credential":{"githubApp":"example-org"}}`
 		backups  = `"backupRepository":{"id":"backups","name":"Backups","url":"https://github.com/example-org/backups.git","credential":{"sshKey":"ssh-ed25519 AAAA"}}`
 		alpha    = `{"workspace":"alpha","workspaceId":"","role":"active",` + template + `,` + backups + `,"policies":["ssh"],"selectionImported":true,"selectionRevision":1,"values":{"team":"alpha"},"xolotlKey":"workspaces/alpha","applied":{"version":"0.9.0","commit":"9999999999999999999999999999999999999999"}}`
-		created  = `{"workspace":"new","workspaceId":"","role":"active",` + template + `,"backupRepository":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null},"policies":[],"selectionImported":true,"selectionRevision":1,"values":{},"xolotlKey":null,"applied":null}`
+		created  = `{"workspace":"new","workspaceId":"","role":"creating",` + template + `,"backupRepository":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null},"policies":[],"selectionImported":true,"selectionRevision":1,"values":{},"xolotlKey":null,"applied":null}`
 		bare     = `{"workspace":"beta","workspaceId":"","role":"active","template":null,"backupRepository":null,"policies":[],"selectionImported":true,"selectionRevision":0,"values":{},"xolotlKey":null,"applied":null}`
 		current  = `{"version":"1.0.0","tag":"1.0.0","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
 		found    = `[` + current + `,{"version":"1.1.0","tag":"v1.1.0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`

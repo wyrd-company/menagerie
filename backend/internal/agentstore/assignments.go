@@ -64,10 +64,10 @@ func (s *Store) Assign(ctx context.Context, revision int64, assignments []agentp
 			if err != nil {
 				return err
 			}
-			if _, err := t.exec(`INSERT INTO assignments (workspace, workspace_id, document) VALUES (?, ?, ?)`, a.Workspace, a.WorkspaceID, raw); err != nil {
+			if _, err := t.exec(`INSERT INTO assignments (workspace, workspace_id, role, document) VALUES (?, ?, ?, ?)`, a.Workspace, a.WorkspaceID, a.Role, raw); err != nil {
 				return err
 			}
-			taken, err := t.Take(a.Workspace, a.WorkspaceID)
+			taken, err := t.Take(a.Workspace, a.WorkspaceID, a.Role)
 			if err != nil {
 				return err
 			}

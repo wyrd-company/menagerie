@@ -352,8 +352,8 @@ func TestAnAssignmentThatIsNotKnownIsTaken(t *testing.T) {
 }
 
 // TestACreateIsOfTheWorkspaceThatItMakes looks for the folder of a create before it is there and
-// once it is made. The folder is the workspace of the create, also when the host had found
-// before that it is not there.
+// once it is made. The folder is the workspace of the create, which has not ended because it
+// was not there before.
 func TestACreateIsOfTheWorkspaceThatItMakes(t *testing.T) {
 	inBubble(t, func(r *rig) agent.Operations {
 		return agent.Operations{"create": func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
@@ -369,14 +369,16 @@ func TestACreateIsOfTheWorkspaceThatItMakes(t *testing.T) {
 	}, func(r *rig) {
 		s := r.session()
 		r.wants("a new session", "[]")
-		r.assign(at("alpha", "one"))
+		created := at("alpha", "one")
+		created.Role = agentprotocol.RoleCreating
+		r.assign(created)
 		command := create(jobA)
-		command.Assignment = at("alpha", "one")
+		command.Assignment = created
 		if _, err := ask(r, s, command); err != nil {
 			r.Fatal(err)
 		}
 		r.agent.Look()
-		if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Ended != idOf("alpha") {
+		if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Ended != "" || holding.Folder.There {
 			r.Errorf("before it is made the host holds %+v, %v", holding, err)
 		}
 		r.steps2 <- struct{}{}
@@ -391,6 +393,64 @@ func TestACreateIsOfTheWorkspaceThatItMakes(t *testing.T) {
 		r.steps2 <- struct{}{}
 		r.wants("then", "alpha ended")
 	})
+}
+
+// TestAFolderThatSomeoneMakesIsNotTheOneOfTheCreate has a folder of the name come while its
+// workspace is being created, before the assignment that says so and after it. No look, no
+// document and no command makes it that workspace, and the create refuses to make it.
+func TestAFolderThatSomeoneMakesIsNotTheOneOfTheCreate(t *testing.T) {
+	created := at("alpha", "one")
+	created.Role = agentprotocol.RoleCreating
+	for name, order := range map[string]func(r *rig){
+		"before the assignment": func(r *rig) { r.makes("alpha"); r.agent.Look(); r.assign(created) },
+		"after the assignment":  func(r *rig) { r.assign(created); r.makes("alpha"); r.agent.Look() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) agent.Operations {
+				return agent.Operations{"stop": r.waiting, "create": func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+					return func(ctx context.Context, run *jobs.Run) error {
+						<-r.steps2
+						return run.Make(ctx, command.Assignment.WorkspaceID)
+					}, nil
+				}}
+			}, func(r *rig) {
+				s := r.session()
+				r.wants("a new session", "[]")
+				command := create(jobA)
+				command.Assignment = created
+				if _, err := ask(r, s, command); err != nil {
+					r.Fatal(err)
+				}
+				order(r)
+				is := func(what string) {
+					r.Helper()
+					r.agent.Look()
+					if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Folder != (agentstore.Folder{There: true}) {
+						r.Errorf("%s the folder is %+v, %v", what, holding.Folder, err)
+					}
+					if a, err := r.data.BackedUp(r.Context(), "alpha"); err == nil {
+						r.Errorf("%s it backs up to %+v", what, a.BackupRepository)
+					}
+				}
+				is("while the create waits")
+				other := start(jobB, "stop", "alpha")
+				other.Assignment = created
+				if _, err := ask(r, s, other); kind(err) != agent.KindWorkspaceNotFound {
+					r.Errorf("a command of the workspace is answered %v", err)
+				}
+				is("after a command")
+				r.steps2 <- struct{}{}
+				synctest.Wait()
+				if job, _ := r.jobs.Get(jobA); job.Snapshot().State != jobs.Failed {
+					r.Errorf("the create is %s", job.Snapshot().State)
+				}
+				is("after the create")
+				if got := latest(r.T, r.reports(), "alpha"); got.WorkspaceID != nil || got.EndedWorkspaceID != nil {
+					r.Errorf("it is reported as %s, with %s ended", orNone(got.WorkspaceID), orNone(got.EndedWorkspaceID))
+				}
+			})
+		})
+	}
 }
 
 // TestAFolderIsReportedGoneWhateverReportedIt has a folder be reported by a job or by Docker

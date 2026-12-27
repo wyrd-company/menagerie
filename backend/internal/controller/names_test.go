@@ -49,7 +49,7 @@ func nameTable(t *testing.T) []nameRow {
 
 var (
 	nameStates = []string{"free", "creating", "held"}
-	presences  = []string{"nothing", "something", "another", "unsaid"}
+	presences  = []string{"nothing", "itself", "something", "another", "unsaid"}
 )
 
 // TestTheTableOfNamesSaysWhatHappensInEachState holds the table to every pair of what can
@@ -58,8 +58,7 @@ func TestTheTableOfNamesSaysWhatHappensInEachState(t *testing.T) {
 	// The states that each can happen in.
 	possible := map[string][]string{
 		"a create is asked for":   nameStates,
-		"its create never began":  {"creating"},
-		"its create ended":        {"creating"},
+		"its create is over":      {"creating"},
 		"its host reports":        {"creating", "held"},
 		"a later process reports": {"creating", "held"},
 		"another host reports":    {"creating", "held"},
@@ -86,8 +85,8 @@ func TestTheTableOfNamesSaysWhatHappensInEachState(t *testing.T) {
 				if state == "free" && has == "something" && happens == "a create is asked for" {
 					want = 0 // A host that has something has found it.
 				}
-				if state == "free" && has == "another" {
-					want = 0 // It is another than the workspace that has the name.
+				if state == "free" && (has == "itself" || has == "another") {
+					want = 0 // Both say something of the workspace that has the name.
 				}
 				if key := strings.Join([]string{happens, state, has}, "/"); covered[key] != want {
 					t.Errorf("%s: %d rows, not %d", key, covered[key], want)
@@ -182,7 +181,7 @@ func (a *account) follows(happens, there string) {
 	case "goes", "is found":
 		a.on, a.whole = "", false
 		for host, has := range a.have {
-			if has == "another" {
+			if has == "itself" || has == "another" {
 				a.have[host] = "something" // The one that had the name is no more.
 			}
 		}
@@ -223,16 +222,20 @@ func (p *peer) assignedTo() string {
 	return ""
 }
 
-// can says whether a host can say that it has this. Another workspace than the one that its
-// assignments name is there only when they name one.
-func (p *peer) can(has string) bool { return has != "another" || p.assignedTo() != "" }
+// can says whether a host can say that it has this. The workspace that its assignments name,
+// or another one instead, is there only when they name one.
+func (p *peer) can(has string) bool {
+	return has != "itself" && has != "another" || p.assignedTo() != ""
+}
 
 // reported is what a host says of the name.
 func (p *peer) reported(has string) agentprotocol.ReportedWorkspace {
 	p.Helper()
-	out := agentprotocol.ReportedWorkspace{Workspace: sample, State: map[string]string{"nothing": "no-folder", "something": "stopped", "another": "stopped", "unsaid": "unknown"}[has]}
-	if has == "another" {
-		id := p.assignedTo()
+	out := agentprotocol.ReportedWorkspace{Workspace: sample, State: map[string]string{"nothing": "no-folder", "itself": "stopped", "something": "stopped", "another": "stopped", "unsaid": "unknown"}[has]}
+	switch id := p.assignedTo(); has {
+	case "itself":
+		out.WorkspaceID = &id
+	case "another":
 		out.EndedWorkspaceID = &id
 	}
 	return out
@@ -261,8 +264,8 @@ func (p *peer) inventories(has string) {
 // workspace with this number.
 func (a *account) reports(host, has string, later bool, named int) {
 	a.t.Helper()
-	if has == "another" && (a.state == "free" || a.on != host || a.workspaces != named) {
-		has = "something" // The one that it says has ended has the name no more.
+	if (has == "itself" || has == "another") && (a.state == "free" || a.on != host || a.workspaces != named) {
+		has = "something" // The one that it says it of has the name no more.
 	}
 	a.have[host] = has
 	switch {
@@ -353,7 +356,7 @@ func steps() []step {
 			}
 			command.with(nil, &agentprotocol.Error{Kind: "workspace-exists", Message: "refused"})
 			n.create = ""
-			n.happens(controllertest.Host, func(a *account) { a.follows("its create never began", a.have[controllertest.Host]) })
+			n.happens(controllertest.Host, func(a *account) { a.follows("its create is over", a.have[controllertest.Host]) })
 			return true
 		}},
 		{"it ends because someone made the folder", controllertest.Host, false, func(n *naming) bool {
@@ -361,7 +364,7 @@ func steps() []step {
 				return false
 			}
 			n.ends(result("failed", "workspace-exists"))
-			n.happens(controllertest.Host, func(a *account) { a.follows("its create never began", a.have[controllertest.Host]) })
+			n.happens(controllertest.Host, func(a *account) { a.follows("its create is over", a.have[controllertest.Host]) })
 			return true
 		}},
 		{"the controller starts again, and nobody names its job", controllertest.Host, true, func(n *naming) bool {
@@ -370,7 +373,7 @@ func steps() []step {
 				n.peers[host].returns()
 			}
 			if n.state == "creating" {
-				n.happens(controllertest.Host, func(a *account) { a.follows("its create never began", a.have[a.on]) })
+				n.happens(controllertest.Host, func(a *account) { a.follows("its create is over", a.have[a.on]) })
 			}
 			n.create = ""
 			return true
@@ -395,7 +398,7 @@ func steps() []step {
 				return false
 			}
 			n.ends(data)
-			n.happens(controllertest.Host, func(a *account) { a.follows("its create ended", a.have[controllertest.Host]) })
+			n.happens(controllertest.Host, func(a *account) { a.follows("its create is over", a.have[controllertest.Host]) })
 			return true
 		}})
 	}
@@ -518,7 +521,8 @@ func nameOrigins() []origin {
 		{"free, unsaid there", func(n *naming) { does(n, b+" reports unsaid") }, false, false},
 		{"creating, sent", func(n *naming) { does(n, "a create is asked for") }, true, false},
 		{"creating, begun", begun, true, true},
-		{"creating, with a folder", func(n *naming) { begun(n); does(n, a+" reports something") }, false, false},
+		{"creating, with its folder", func(n *naming) { begun(n); does(n, a+" reports itself") }, true, false},
+		{"creating, with a folder that someone made", func(n *naming) { begun(n); does(n, a+" reports something") }, true, false},
 		{"creating, with a folder unsaid", func(n *naming) { begun(n); does(n, a+" reports unsaid") }, false, false},
 		{"creating, with a folder there", func(n *naming) { begun(n); does(n, b+" reports something") }, false, false},
 		{"creating, sent, with a folder here and there", func(n *naming) {
@@ -528,7 +532,7 @@ func nameOrigins() []origin {
 		{"held here, unsaid", func(n *naming) { does(n, a+" reports something", a+" reports unsaid") }, false, false},
 		{"held here, with a folder there", func(n *naming) { does(n, a+" reports something", b+" reports something") }, true, true},
 		{"held there, with a folder here", func(n *naming) { does(n, b+" reports something", a+" reports something") }, false, false},
-		{"held by a create", func(n *naming) { begun(n); does(n, a+" reports something", "it ends, "+result("succeeded", "")) }, true, false},
+		{"held by a create", func(n *naming) { begun(n); does(n, a+" reports itself", "it ends, "+result("succeeded", "")) }, true, false},
 	}
 }
 

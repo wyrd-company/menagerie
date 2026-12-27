@@ -183,6 +183,9 @@ type Event struct {
 // The roles of an assignment's folder.
 const (
 	RoleActive = "active"
+	// RoleCreating is that of a workspace whose create has not ended. No folder is that
+	// workspace but the one that the create makes.
+	RoleCreating = "creating"
 	// RoleHeld is the source of a move that has switched, until its release.
 	RoleHeld = "held"
 	// RoleOldCopy is what stays there.

@@ -306,9 +306,10 @@
         },
         "role": {
           "type": "string",
-          "description": "`held` is the source of a move that has switched, until `release` ends; `old-copy` is what stays there.",
+          "description": "`creating` is a workspace whose create has not ended: no folder is it but the one that the create makes. `held` is the source of a move that has switched, until `release` ends; `old-copy` is what stays there.",
           "enum": [
             "active",
+            "creating",
             "held",
             "old-copy"
           ]

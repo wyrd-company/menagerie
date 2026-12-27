@@ -93,15 +93,14 @@ func (r *reports) before(host string) <-chan struct{} {
 }
 
 // release has the end of a create recorded after what its host has reported so far, and
-// returns what is closed then. never says that the create made no folder, whatever the
-// host reports. The change is the controller's, and not a session's or a request's: a job
+// returns what is closed then. The change is the controller's, and not a session's or a request's: a job
 // outlives them.
-func (r *reports) release(host, workspace, job string, never bool) <-chan struct{} {
+func (r *reports) release(host, workspace, job string) <-chan struct{} {
 	var out settled
 	change := &report{
 		what: "releasing the name of workspace " + workspace,
 		record: func(tx *store.Tx) (err error) {
-			out, err = settle(tx, workspace, nameEvent{job: job, never: never})
+			out, err = settle(tx, workspace, nameEvent{job: job})
 			return err
 		},
 		then: func() { r.c.followed(map[string]settled{workspace: out}) },
@@ -244,7 +243,7 @@ func (c *Controller) strand(hello agentprotocol.Hello, host string) {
 		if create.Host != host || create.Process != hello.ProcessID || named[create.Job] {
 			continue
 		}
-		c.reports.release(host, create.Workspace, create.Job, true)
+		c.reports.release(host, create.Workspace, create.Job)
 	}
 }
 

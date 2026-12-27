@@ -63,6 +63,13 @@ func assignment(tx *store.Tx, name string) (agentprotocol.Assignment, error) {
 		return out, fmt.Errorf("%w: %s", workspace.ErrNotFound, name)
 	}
 	out.WorkspaceID = id
+	// A create of an earlier release has no job here. Its process is gone, and nothing says
+	// which folder it made, so the one of its name counts for it.
+	if create, creating, err := tx.Creating(name); err != nil {
+		return out, err
+	} else if creating && create.Job != "" {
+		out.Role = agentprotocol.RoleCreating
+	}
 	if id, err = tx.WorkspaceTemplate(name); err != nil {
 		return out, err
 	}

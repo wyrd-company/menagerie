@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	git "github.com/go-git/go-git/v5"
 
@@ -396,26 +395,22 @@ func TestMissingHostPrerequisitesStopACreateBeforeItsCommit(t *testing.T) {
 }
 
 // lookedFor has the host look for the folder of a workspace whose create waits, and returns the
-// workspace's ID. The folder is not there, so one of the name that someone makes would be of
-// another workspace. The one that the create makes is not.
+// workspace's ID. That the folder is not there yet does not end the workspace.
 func (w *world) lookedFor(t *testing.T, name string) (id string) {
 	t.Helper()
 	if err := w.data.Update(t.Context(), func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID(name); return err }); err != nil {
 		t.Fatal(err)
 	}
-	for ended := ""; ended != id; time.Sleep(time.Millisecond) {
-		known, err := w.own.Known(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.own.Gone(t.Context(), name, agentstore.Folder{}, known.Identity); err != nil {
-			t.Fatal(err)
-		}
-		holding, err := w.own.Holding(t.Context(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ended = holding.Ended
+	w.look(t)
+	known, err := w.own.Known(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.own.Gone(t.Context(), name, agentstore.Folder{}, known.Identity); err != nil {
+		t.Fatal(err)
+	}
+	if holding, err := w.own.Holding(t.Context(), name); err != nil || holding.Ended != "" || holding.Folder.There {
+		t.Fatalf("the host holds %+v, %v", holding, err)
 	}
 	return id
 }

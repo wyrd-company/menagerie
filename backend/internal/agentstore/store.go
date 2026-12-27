@@ -69,6 +69,7 @@ var migrations = []string{
 	CREATE TABLE assignments (
 		workspace TEXT PRIMARY KEY CHECK (workspace != ''),
 		workspace_id TEXT NOT NULL,
+		role TEXT NOT NULL,
 		document TEXT NOT NULL
 	);
 	CREATE TABLE folders (

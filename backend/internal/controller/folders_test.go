@@ -191,6 +191,118 @@ func TestAFolderIsAnotherAfterItWasGone(t *testing.T) {
 	}
 }
 
+// comesToAnEnd are the ends of a create, each with what its agent says of it.
+var comesToAnEnd = map[string]func(r *rig){
+	"it is cancelled": func(r *rig) { r.end("alpha", jobs.ErrEnded) },
+	"it fails":        func(r *rig) { r.end("alpha", errors.New("the template service does not answer")) },
+	"it finds the folder": func(r *rig) {
+		r.end("alpha", &jobs.Failure{Kind: "workspace-exists", Err: errors.New("someone made it")})
+	},
+	"it says that it succeeded":   func(r *rig) { r.end("alpha", nil) },
+	"its agent restarts":          (*rig).restartAgent,
+	"both sides restart":          func(r *rig) { r.stopController(); r.startController(); r.restartAgent() },
+	"it fails while nobody hears": func(r *rig) { r.network.Cut(); r.end("alpha", errors.New("gone")); r.connect() },
+	"it fails, and the controller restarts": func(r *rig) {
+		r.stopController()
+		r.end("alpha", errors.New("gone"))
+		r.startController()
+		r.connect()
+	},
+}
+
+// TestAFolderMadeByHandIsNotTheCreates has someone make a folder of the name while its create
+// waits, which then comes to each of its ends. The folder is a workspace that was found: it
+// gets neither the backup repository nor anything else that the create was asked with.
+func TestAFolderMadeByHandIsNotTheCreates(t *testing.T) {
+	for name, end := range comesToAnEnd {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				r.backups = r.repositories("old")[0].ID
+				time.Sleep(3 * time.Second)
+				r.start("create", "alpha")
+				asked := r.facts("alpha")
+				if !strings.Contains(asked, r.backups) {
+					r.Fatalf("the create has %s", asked)
+				}
+				if err := os.Mkdir(filepath.Join(r.root.Path(), "alpha"), 0o755); err != nil {
+					r.Fatal(err)
+				}
+				time.Sleep(3 * time.Second)
+				end(r)
+				time.Sleep(5 * time.Second)
+				found := r.facts("alpha")
+				if found == "null" || strings.Contains(found, r.backups) || found[:len(`["0123`)] == asked[:len(`["0123`)] {
+					r.Errorf("the folder has %s, and the create was asked with %s", found, asked)
+				}
+				if a, err := r.own.BackedUp(r.Context(), "alpha"); err == nil && a.BackupRepository != nil {
+					r.Errorf("its host backs it up to %+v", a.BackupRepository)
+				}
+				// It is one like any other.
+				r.start("rebuild", "alpha")
+			})
+		})
+	}
+}
+
+// TestACreateKeepsTheFolderThatItMade is the other side: whatever the end, the folder that the
+// create made is the workspace that was asked for, and a job on it goes on from there.
+func TestACreateKeepsTheFolderThatItMade(t *testing.T) {
+	for name, end := range comesToAnEnd {
+		if name == "it finds the folder" {
+			continue // It has made none then.
+		}
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				r.backups = r.repositories("old")[0].ID
+				time.Sleep(3 * time.Second)
+				r.start("create", "alpha")
+				asked := r.facts("alpha")
+				r.do("alpha", func(*jobs.Run) { r.makes("alpha") })
+				end(r)
+				time.Sleep(5 * time.Second)
+				if has := r.facts("alpha"); has != asked {
+					r.Errorf("the workspace has %s, and was asked for with %s", has, asked)
+				}
+				if a, err := r.own.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository == nil || a.BackupRepository.ID != r.backups || a.Role != agentprotocol.RoleActive {
+					r.Errorf("its host has the assignment %+v, %v", a, err)
+				}
+				r.start("start", "alpha")
+			})
+		})
+	}
+}
+
+// TestAFolderOfWhichNothingWasStoredIsFound has the agent's process end between the two steps
+// with which a create makes a folder: the folder is there and empty, and nothing says whose it
+// is. Without it the name is free, and the workspace can be created again.
+func TestAFolderOfWhichNothingWasStoredIsFound(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		r.backups = r.repositories("old")[0].ID
+		time.Sleep(3 * time.Second)
+		r.start("create", "alpha")
+		if err := os.Mkdir(filepath.Join(r.root.Path(), "alpha"), 0o755); err != nil {
+			r.Fatal(err)
+		}
+		r.restartAgent()
+		time.Sleep(3 * time.Second)
+		if has := r.facts("alpha"); has == "null" || strings.Contains(has, r.backups) {
+			r.Errorf("the folder has %s", has)
+		}
+		r.removes("alpha")
+		time.Sleep(3 * time.Second)
+		if r.exists("alpha") {
+			r.Fatal("the name is not free")
+		}
+		r.start("create", "alpha")
+		r.do("alpha", func(*jobs.Run) { r.makes("alpha") })
+		r.end("alpha", nil)
+		time.Sleep(3 * time.Second)
+		if a, err := r.own.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository == nil || a.BackupRepository.ID != r.backups {
+			r.Errorf("the workspace has the assignment %+v, %v", a, err)
+		}
+	})
+}
+
 // TestACreateOfANameWhoseCreateFailedEnds has a create name a key and fail before it issues
 // it. Once its folder is removed the name is free, and nothing of the key is left that a
 // later create could be out of date with.
