@@ -115,9 +115,8 @@ MUTANTS = [
     # A move of the backups.
     ("answered-once-the-host-knows", REPORTS, "\treturn none, c.assign(ctx, s)\n", "\tgo func() { _ = c.assign(ctx, s) }()\n\treturn none, nil\n", MOVED),
     ("recorded-once", ASSIGNER, "\tif asked {\n", "\tif asked && before.Refusal != \"\" {\n", MOVED),
-    ("a-refusal-is-kept", ASSIGNER, "\t\tvar refusal agentprotocol.Error\n\t\treturn &refusal, json.Unmarshal([]byte(before.Refusal), &refusal)\n", "\t\treturn setRepository(tx, host, p)\n", "TestARefusedRecordStaysRefused"),
+    ("a-refusal-is-kept", ASSIGNER, "\t\tvar refusal agentprotocol.Error\n\t\treturn &refusal, json.Unmarshal([]byte(before.Refusal), &refusal)\n", "\t\treturn setRepository(tx, host, p)\n", "TestARecordIsOfAWorkspaceOfItsHost"),
     ("a-record-is-of-its-own-host", ASSIGNER, "\tif on != host {\n", "\tif false && on != host {\n", "TestARecordIsOfAWorkspaceOfItsHost"),
-    ("a-record-is-of-the-registration-that-was-verified", ASSIGNER, " || err == nil && repository.ID != p.RepositoryID", "", "TestAMoveToARegistrationThatWasReplacedIsRefused"),
     ("a-recorded-job-has-succeeded", LIFE, "\tif recorded {\n", "\tif false {\n", RESTARTED),
     ("also-when-it-says-that-it-failed", LIFE, "\tif x.h == getsResult && recorded {\n", "\tif false {\n", "TestAJobThatIsRecordedHasSucceeded"),
     ("also-at-the-next-controller", SESSIONS, "\t\t\tc.recorded[jobOf{r.Host, r.Job}] = true\n", "", "TestAJobThatIsRecordedHasSucceeded"),

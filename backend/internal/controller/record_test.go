@@ -342,20 +342,35 @@ func TestAJobThatIsRecordedHasSucceeded(t *testing.T) {
 	})
 }
 
-// TestARecordIsOfAWorkspaceOfItsHost has an agent ask for a workspace of another host.
+// TestARecordIsOfAWorkspaceOfItsHost has an agent ask for a workspace of another host, and
+// again when its own host has the name. The job gets the answer that it had.
 func TestARecordIsOfAWorkspaceOfItsHost(t *testing.T) {
 	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		r.has("alpha")
 		repositories := r.repositories("old", "new")
 		r.backsUp("alpha", repositories[0])
-		_, err := p.records(agentprotocol.RecordBackupRepository{JobID: agentprotocol.NewID(), Workspace: "alpha", URL: repositories[1].URL})
+		request := agentprotocol.RecordBackupRepository{JobID: agentprotocol.NewID(), Workspace: "alpha", RepositoryID: repositories[1].ID, URL: repositories[1].URL}
+		_, err := p.records(request)
 		var refused *agentprotocol.Error
 		if !errors.As(err, &refused) || refused.Kind != "workspace-not-found" {
 			r.Errorf("answered %v", err)
 		}
 		if b, _, err := r.data.WorkspaceBackupRepository(r.Context(), "alpha"); err != nil || b.ID != repositories[0].ID {
 			r.Errorf("the other host's workspace backs up to %s, %v", b.ID, err)
+		}
+		if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace("alpha") }); err != nil {
+			r.Fatal(err)
+		}
+		p.sends(agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: "alpha", State: "stopped"}})
+		if on, err := r.data.Host(r.Context(), "alpha"); err != nil || on != otherHost {
+			r.Fatalf("alpha is on %s, %v", on, err)
+		}
+		if _, again := p.records(request); again == nil || again.Error() != err.Error() {
+			r.Errorf("again it is answered %v, and first %v", again, err)
+		}
+		if b, has, err := r.data.WorkspaceBackupRepository(r.Context(), "alpha"); err != nil || has {
+			r.Errorf("the workspace backs up to %s, %v", b.ID, err)
 		}
 	})
 }
