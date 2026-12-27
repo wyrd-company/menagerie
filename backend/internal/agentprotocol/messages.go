@@ -26,7 +26,9 @@ type Report interface {
 
 // Hello is an agent's first message. Encode adds the protocol version.
 type Hello struct {
-	Host Host `json:"host"`
+	// At is the agent's time as it sends this, by the clock of its jobs' events.
+	At   time.Time `json:"at"`
+	Host Host      `json:"host"`
 	// Jobs are the jobs the agent's process knows, ended ones included.
 	Jobs []Job `json:"jobs"`
 	// AssignmentRevision is the revision of the assignments the agent stored,

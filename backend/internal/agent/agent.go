@@ -37,6 +37,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -133,7 +134,7 @@ func (a *Agent) hello() agentprotocol.Hello {
 			host.Credentials = append(host.Credentials, agentprotocol.Credential{GitHubApp: app.Name})
 		}
 	}
-	hello := agentprotocol.Hello{Host: host, ProcessID: a.process}
+	hello := agentprotocol.Hello{At: time.Now(), Host: host, ProcessID: a.process}
 	for _, job := range a.opts.Jobs.All() {
 		snap := job.Snapshot()
 		if !agentprotocol.ValidWorkspaceName(snap.Workspace) {
