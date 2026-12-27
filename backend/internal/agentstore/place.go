@@ -63,13 +63,13 @@ func (s *Store) Place(ctx context.Context, root *workspace.Root, name string, re
 		return nil, errors.Join(err, opened.Close())
 	}
 	p := &Place{data: s, root: opened, name: name, folder: folder, removes: removes, closed: make(chan struct{})}
-	p.watched.Go(p.watch)
+	ticker := time.NewTicker(WatchEvery)
+	p.watched.Go(func() { p.watch(ticker) })
 	return p, nil
 }
 
 // watch looks at the path of the workspace root until the place is closed.
-func (p *Place) watch() {
-	ticker := time.NewTicker(WatchEvery)
+func (p *Place) watch(ticker *time.Ticker) {
 	defer ticker.Stop()
 	for {
 		select {
@@ -79,10 +79,17 @@ func (p *Place) watch() {
 		}
 		err := p.root.AtItsPath()
 		p.mu.Lock()
-		if !p.resting && p.lost == nil {
-			p.lost = err
+		if !p.resting {
+			p.loses(err)
 		}
 		p.mu.Unlock()
+	}
+}
+
+// loses remembers the first loss of the root. p.mu is held.
+func (p *Place) loses(err error) {
+	if p.lost == nil {
+		p.lost = err
 	}
 }
 
@@ -121,6 +128,9 @@ func (p *Place) Here() error {
 
 func (p *Place) here(was string) error {
 	if err := p.root.AtItsPath(); err != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.loses(err)
 		return err
 	}
 	folder, err := p.root.Folder(p.name)

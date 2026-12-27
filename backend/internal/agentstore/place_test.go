@@ -141,6 +141,26 @@ func TestAJobKnowsThatItsRootWasAway(t *testing.T) {
 	}
 }
 
+// A check that has found the root gone is not taken back by the next one, whoever looks at the
+// path between the two.
+func TestAJobThatWasToldThatItsRootWentStaysTold(t *testing.T) {
+	every := WatchEvery
+	WatchEvery = time.Hour
+	defer func() { WatchEvery = every }()
+	r := began(t)
+	p := r.place(false)
+	r.is("mountpoint")
+	if err := p.Here(); !errors.As(err, new(*workspace.Unusable)) {
+		t.Errorf("the job is told %v", err)
+	}
+	r.is("first")
+	if err := p.Here(); !errors.As(err, new(*workspace.Unusable)) {
+		t.Errorf("after it came back the job is told %v", err)
+	}
+	p.Rest()
+	must(t, p.Here())
+}
+
 func TestACreateMakesTheFolderInTheHostsRootOnly(t *testing.T) {
 	holds := func(r *roots, root string, there bool) {
 		r.t.Helper()
