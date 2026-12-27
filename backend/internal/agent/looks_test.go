@@ -411,7 +411,9 @@ func TestTheBindingIsReadForAControllerThatLacksTheSelection(t *testing.T) {
 			r.Errorf("once it is imported: %q", got)
 		}
 	}, func(r *rig) {
-		r.makes("alpha", "beta", "found")
+		for _, name := range []string{"alpha", "beta", "found"} {
+			r.applies(name, kit, "1.0.0", commit1)
+		}
 		r.bindings["alpha"] = agentprotocol.Binding{Policies: []string{"deploy"}}
 		r.bindings["beta"] = agentprotocol.Binding{Policies: []string{"never"}}
 		r.bindings["found"] = agentprotocol.Binding{Policies: []string{"ssh"}, Values: map[string]string{"team": "crew"}}
