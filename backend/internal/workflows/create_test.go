@@ -395,6 +395,27 @@ func TestMissingHostPrerequisitesStopACreateBeforeItsCommit(t *testing.T) {
 	}
 }
 
+// lookedFor has the host look for the folder of a workspace whose create waits, and returns the
+// workspace's ID. The folder is not there, so one of the name that someone makes would be of
+// another workspace. The one that the create makes is not.
+func (w *world) lookedFor(t *testing.T, name string) (id string) {
+	t.Helper()
+	if err := w.data.Update(t.Context(), func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID(name); return err }); err != nil {
+		t.Fatal(err)
+	}
+	for ended := ""; ended != id; time.Sleep(time.Millisecond) {
+		if _, err := w.own.Gone(t.Context(), name, agentstore.Folder{}); err != nil {
+			t.Fatal(err)
+		}
+		holding, err := w.own.Holding(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended = holding.Ended
+	}
+	return id
+}
+
 // A create records the backup repository it names from its start; one
 // that names none takes the only registered repository, and with two
 // registered it must name one. An unregistered one is refused before any
@@ -410,25 +431,7 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 	if !strings.Contains(logText(job), "backing up to Backups (backups)") {
 		t.Fatalf("log:\n%s", logText(job))
 	}
-	// The host looks for the folder, and it is not there: a folder of the name that someone
-	// makes would be of another workspace. The one that the create makes is not.
-	id := func() (id string) {
-		t.Helper()
-		if err := w.data.Update(ctx, func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID("alpha"); return err }); err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}()
-	for ended := ""; ended != id; time.Sleep(time.Millisecond) {
-		if _, err := w.own.Gone(ctx, "alpha", agentstore.Folder{}); err != nil {
-			t.Fatal(err)
-		}
-		holding, err := w.own.Holding(ctx, "alpha")
-		if err != nil || t.Context().Err() != nil {
-			t.Fatal(err, t.Context().Err())
-		}
-		ended = holding.Ended
-	}
+	id := w.lookedFor(t, "alpha")
 	w.answer(t, job, sessionAsking)
 	if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
 		t.Fatalf("%+v\n%s", snap.Error, logText(job))
@@ -480,6 +483,7 @@ func TestACreateCancelledAsItMakesItsFolderKeepsItsData(t *testing.T) {
 	}
 	job := w.startJob(t, "create", "alpha", "sample")
 	waitWaiting(t, job, 0)
+	w.lookedFor(t, "alpha")
 	_, _ = w.answer(t, job, sessionAsking)
 	if snap := waitEnded(t, job); snap.State != jobs.Failed {
 		t.Fatalf("%+v", snap)
