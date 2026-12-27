@@ -97,4 +97,5 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 - A container that Docker started that way keeps the folder it got until it is started again, also when the root is back.
 - What Docker, the template service or a hook writes between two checks goes where the path leads. The job then fails and names the folder.
 - A root that goes and comes back within half a second is seen only when a check falls into that time.
+- In a workspace whose `.git` is a file that names a repository elsewhere, Git works by that path.
 - Docker is asked for the definition only when the runner's image is there. The console says so otherwise.

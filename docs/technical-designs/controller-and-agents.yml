@@ -102,6 +102,16 @@ proposed-design:
     One folder is looked for in the root the look opened, so a mount that goes in between cannot make it absent. What was found or made there is stored only together with the identity of that root, in the transaction that compares it with the host's. So no job can make a wrong root look right. A delete, which gives up all that a workspace has, looks so before it stores that the workspace goes and once more before it removes the workspace's data.
 
     An operator who replaced the root on purpose makes an empty file `.menagerie-workspace-root` in the new one. The agent then takes that folder as its root and gives up the workspaces that are not in it. The line in the agent's log and `workspaceRootProblem` name the file and say that. Only a regular file counts, and it counts once. The agent first stores which folder it is accepting, then removes the file, and then stores that folder as the root, so a stop in between neither loses the operator's word nor lets it count for another folder. In a root that is the host's already the file is removed and has no effect. When it cannot be removed, the root is not accepted, and the message says why.
+
+    | What is given up | Only when |
+    | --- | --- |
+    | A workspace on its host, with its assignment and what was imported for it | Its folder is not in this host's root, and no create made it since that was looked up |
+    | The controller's row of a workspace | Its host, with a usable root, sends an inventory without it, or reports that it has nothing of it or that its ID has ended |
+    | The row of a create | The agent refused it, it was never sent, or its process is gone and made no folder |
+    | A container name, a key | Wyrwood or Xolotl confirmed that it is removed |
+    | A container's state | Docker Engine answered |
+    | An assignment | A newer document, which always has all of the host's, is without it |
+    | A job | The agent's process, whose ID is in `hello`, is another one, or does not name it |
   a-check-before-a-wait-is-no-check: |-
     The root can go while a job waits: for a person who answers an interview, for Docker, the template service, a hook, Git, Wyrwood or Xolotl. A check before the wait says nothing about the time after it.
 
@@ -114,16 +124,6 @@ proposed-design:
     "Cannot be read" is not "declares nothing". A start unbinds a name or revokes a key that the definition no longer declares only when it has read the whole definition. A definition that is missing or cannot be read fails the job before it changes anything outside.
 
     `backend/internal/workflows/README.md` lists the waits of every operation with the check after each, what proves each absence, and what no check covers. A test reads the list, and has the root go away at each wait, for good and until the next one.
-
-    | What is given up | Only when |
-    | --- | --- |
-    | A workspace on its host, with its assignment and what was imported for it | Its folder is not in this host's root, and no create made it since that was looked up |
-    | The controller's row of a workspace | Its host, with a usable root, sends an inventory without it, or reports that it has nothing of it or that its ID has ended |
-    | The row of a create | The agent refused it, it was never sent, or its process is gone and made no folder |
-    | A container name, a key | Wyrwood or Xolotl confirmed that it is removed |
-    | A container's state | Docker Engine answered |
-    | An assignment | A newer document, which always has all of the host's, is without it |
-    | A job | The agent's process, whose ID is in `hello`, is another one, or does not name it |
   commands-and-jobs: |-
     A job runs on an agent, in the job engine the `menagerie` design describes, and the agent keeps the rule that a workspace has one job at a time, since schedules and sockets start jobs there too. The controller checks a manager's request against its own data, gives the job its ID and sends `start-job`. The agent answers that it started, that the workspace is busy and with which job, or that it refused and why, and these become the API's answers. A second `start-job` with an ID the agent knows answers as the first did, so a command whose answer was lost is sent again. A command the controller accepted is the controller's: it goes on when the manager's request ends. A cancellation has succeeded when the agent says that it cancelled the job and the job has ended so, in whichever order the two arrive: an interview can also end by itself while someone cancels it. An agent forgets its jobs when its process ends, so `hello` names the process by a random ID, and the controller sends a command again only to the process it first sent it to. When that process is gone, a job whose command was sent is shown as failed with `agent-restarted`, whether or not it had started, and the manager decides whether to run it again. A command that had not been sent when the connection was lost leaves no job: the request is refused as `host-offline`, and a change of a workspace's policies waits until the host is back. A command is for the workspace the manager asked about: when that has gone, and another has its name by then, it is refused as `workspace-not-found`.
 
