@@ -426,3 +426,52 @@ func TestACreateEndsOnlyItsOwnData(t *testing.T) {
 		t.Errorf("a create with its folder lost its data: %v", err)
 	}
 }
+
+// TestSchemaEightUpgradesKeepingWorkspacesAndUnfinishedCreates opens the data of a
+// release that did not know whose a create's data were.
+func TestSchemaEightUpgradesKeepingWorkspacesAndUnfinishedCreates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "menagerie.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range append(slices.Clone(migrations[:8]), `PRAGMA user_version = 8`,
+		`INSERT INTO workspaces (name, creating) VALUES ('finished', 0), ('folder', 1), ('nothing', 1)`) {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	// No job of this release made them.
+	if err := s.AbandonCreate(ctx, "nothing", "job"); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := s.EndCreates(ctx, func(name string) bool { return name == "folder" }); err != nil || !slices.Equal(removed, []string{"nothing"}) {
+		t.Errorf("removed %v, %v", removed, err)
+	}
+	for name, want := range map[string]bool{"finished": true, "folder": true, "nothing": false} {
+		if exists, err := s.Exists(ctx, name); err != nil || exists != want {
+			t.Errorf("%s exists: %v, %v", name, exists, err)
+		}
+	}
+	if err := s.BeginCreateFrom(ctx, "nothing", "job", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.AbandonCreate(ctx, "nothing", "another"), s.RecordAlert(ctx, "host", "job", "job-failed")); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := s.Exists(ctx, "nothing"); err != nil || !exists {
+		t.Errorf("another job's end takes the name: %v", err)
+	}
+	if sent, err := s.AlertSent(ctx, "host", "job", "job-failed"); err != nil || !sent {
+		t.Errorf("the alert is not known: %v", err)
+	}
+}
