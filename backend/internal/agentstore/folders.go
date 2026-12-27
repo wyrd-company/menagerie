@@ -245,6 +245,10 @@ const SeenEvery = time.Minute
 // nothing, because the next look goes on from what the data say, and the file counts for no
 // other folder and not twice. One caller at a time does this. In the root that is the host's
 // already, the file is removed and says nothing.
+//
+// A file that is older than the last look at the host's root is refused; see
+// workspace.Known.Accepts. Once this process has refused one, another in its place counts,
+// whatever the clocks say, until the host's root is there again.
 func (s *Store) Open(ctx context.Context, root *workspace.Root) (*workspace.Opened, error) {
 	opened, err := root.Open()
 	if err != nil {
@@ -271,7 +275,13 @@ func (s *Store) lastRoot(ctx context.Context) (known workspace.Known, accepting 
 }
 
 // decide says whether an opened root is this host's, and stores it. It is nil for one that is.
-func (s *Store) decide(ctx context.Context, opened *workspace.Opened) error {
+func (s *Store) decide(ctx context.Context, opened *workspace.Opened) (err error) {
+	defer func() {
+		if err != nil {
+			// The next good look is stored at once, so that no file from until then counts.
+			s.good.Store(false)
+		}
+	}()
 	is := opened.Identity()
 	// A root that does not answer holds up nobody but who asks it.
 	marked := opened.Marked()
@@ -298,14 +308,15 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) error {
 			return err
 		})
 	}
+	mark := opened.Mark()
 	switch {
 	case known.Is(opened):
-		if opened.Marked() {
+		if mark != "" {
 			// One that cannot be removed is tried again at the next look, and is too old for
 			// another root by then.
 			_ = opened.Accept()
 		}
-	case known.Accepts(opened):
+	case known.Accepts(opened), mark != "" && s.refused.root == is && s.refused.file != mark:
 		if err := taking(is); err != nil {
 			return err
 		}
@@ -315,8 +326,9 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) error {
 	case accepting == is:
 		// Its file was removed, and this process stopped before it said what follows.
 	default:
-		// The next good look is stored at once, so that no file from until then counts.
-		s.good.Store(false)
+		if mark != "" || s.refused.root == is {
+			s.refused.root, s.refused.file = is, mark
+		}
 		return known.NotTheHosts(opened)
 	}
 	if err := s.Update(ctx, func(t *Tx) error {
@@ -326,6 +338,7 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) error {
 		return err
 	}
 	s.good.Store(true)
+	s.refused.root, s.refused.file = "", ""
 	return nil
 }
 

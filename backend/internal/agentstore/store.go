@@ -176,6 +176,9 @@ type Store struct {
 	deciding chan struct{}
 	// good says that this process last found the host's root there, and stored when.
 	good atomic.Bool
+	// refused is the file with which an operator accepts a root that was last refused, and in
+	// which root, both "" once the host's was there again. Whoever decides has it.
+	refused struct{ root, file string }
 }
 
 // Open opens the database at path, and creates it with its folder when there is none.

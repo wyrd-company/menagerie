@@ -377,6 +377,64 @@ func TestAnOperatorAcceptsAnotherRoot(t *testing.T) {
 		r.is("first")
 		r.looks("the one before, with its file", true)
 	})
+	// The clock was an hour ahead when the root was last there, so each file is older than that.
+	for name, looks := range map[string]bool{"after a look without one": true, "in the place of the one before": false} {
+		t.Run("with a new one, whatever the clocks say, "+name, func(t *testing.T) {
+			r := begin(t)
+			must(t, r.s.Update(t.Context(), func(tx *Tx) error {
+				_, err := tx.exec(`UPDATE host SET root_seen_at = ?`, time.Now().Add(time.Hour).UnixMilli())
+				return err
+			}))
+			r.is("fresh", file)
+			r.looks("with a file", true)
+			r.looks("with the same file", true)
+			must(t, os.Remove(filepath.Join(r.path, file)))
+			if looks {
+				r.looks("without it", true)
+			}
+			time.Sleep(coarseClock)
+			must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+			r.looks("with a new one", false)
+			r.looks("the root from then on", false)
+		})
+	}
+	t.Run("but not after the host's root was there again", func(t *testing.T) {
+		r := begin(t)
+		r.is("mountpoint")
+		r.looks("the folder below the disk", true)
+		must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+		r.is("first")
+		time.Sleep(3 * coarseClock)
+		r.looks("the disk", false)
+		r.is("mountpoint")
+		r.looks("the folder below it, with an old file", true)
+		must(t, os.Remove(filepath.Join(r.path, file)))
+		r.looks("without it", true)
+		must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+		r.is("first")
+		time.Sleep(3 * coarseClock)
+		r.looks("the disk, before anybody has seen the new file", false)
+		r.is("mountpoint")
+		r.looks("the folder below it, with the file from before", true)
+	})
+	t.Run("nor with one that could not be removed then", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root removes a file from any folder")
+		}
+		r := begin(t)
+		time.Sleep(3 * coarseClock)
+		mountpoint := filepath.Join(r.dir, "mountpoint")
+		r.is("mountpoint", file)
+		must(t, os.Chmod(mountpoint, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(mountpoint, 0o755) })
+		r.looks("the folder below the disk, with a file that stays", true)
+		time.Sleep(3 * coarseClock)
+		r.is("first")
+		r.looks("the disk", false)
+		must(t, os.Chmod(mountpoint, 0o755))
+		r.is("mountpoint")
+		r.looks("the folder below it, with the file from before", true)
+	})
 	t.Run("one at a time", func(t *testing.T) {
 		for range 20 {
 			r := begin(t)
