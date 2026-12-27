@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
@@ -68,10 +69,22 @@ func compose(t *testing.T, c composition) (*api.Server, *controller.Controller) 
 	if c.runtime.Docker() == nil {
 		requests.Status = noContainers{}
 	}
+	// A look at a workspace can outlive the test, and go test ends all of them when one logs that
+	// is over.
+	var logging sync.Mutex
+	over := false
+	t.Cleanup(func() { logging.Lock(); defer logging.Unlock(); over = true })
+	logf := func(format string, args ...any) {
+		logging.Lock()
+		defer logging.Unlock()
+		if !over {
+			t.Logf(format, args...)
+		}
+	}
 	hosts, disconnect, err := connectAgent(c.ctx, name, controllerOptions(c.cfg, c.data, c.webhook), agent.Options{
 		Host: func() agentprotocol.Host { return host(c.cfg, c.root) }, HostRequests: requests,
 		Data: c.held, Records: records, Binding: steps.Binding,
-		Jobs: c.jobs, Operations: operations, Interviews: interviews, Logf: t.Logf,
+		Jobs: c.jobs, Operations: operations, Interviews: interviews, Logf: logf,
 	})
 	if err != nil {
 		t.Fatal(err)
