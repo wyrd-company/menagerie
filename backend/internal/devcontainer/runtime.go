@@ -428,7 +428,9 @@ func (b *BringUp) settled(ctx context.Context, ran map[string]string, err error)
 		var stopped error
 		for _, id := range slices.Sorted(maps.Keys(runs)) {
 			fmt.Fprintf(b.p.Log(""), "stopping container %s\n", shortID(id))
-			stopped = errors.Join(stopped, b.r.dockerHost(b.p, anonymous).StopByID(stopping, id))
+			if err := b.r.dockerHost(b.p, anonymous).StopByID(stopping, id); !dockerclient.IsErrNotFound(err) {
+				stopped = errors.Join(stopped, err)
+			}
 		}
 		if listed != nil {
 			// Which of them this start has started cannot be told.

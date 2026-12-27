@@ -175,6 +175,8 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 type projectEngine struct {
 	folder  string
 	running map[string]string
+	// gone says that a container is removed by the time that it is to stop.
+	gone bool
 }
 
 func (e *projectEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -188,6 +190,10 @@ func (e *projectEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{"Id": id, "Labels": labels, "State": "running"})
 		}
 		_ = json.NewEncoder(w).Encode(out)
+	case r.Method == http.MethodPost && path[len(path)-1] == "stop" && e.gone:
+		delete(e.running, id)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"No such container: ` + id + `"}`))
 	case r.Method == http.MethodPost && path[len(path)-1] == "stop":
 		e.running[id] = ""
 		w.WriteHeader(http.StatusNoContent)
@@ -197,33 +203,38 @@ func (e *projectEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // A service of a Compose project that ran before a start has the folder that it was started
-// with. When the root goes, the start stops the one that it started, and not that one.
+// with. When the root goes, the start stops the one that it started, and not that one. One that
+// is gone by then has stopped.
 func TestAStartWithoutItsRootStopsOnlyWhatItStarted(t *testing.T) {
-	folder, _ := definitionFixture(t, `{"image": "sample"}`)
-	l := newLeavingRoot(t, filepath.Dir(folder), 0)
-	before, started := strings.Repeat("1", 64), strings.Repeat("2", 64)
-	engine := &projectEngine{folder: folder, running: map[string]string{before: "2026-01-01T00:00:01Z", started: ""}}
-	srv := httptest.NewServer(engine)
-	t.Cleanup(srv.Close)
-	client, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+srv.Listener.Addr().String()), dockerclient.WithVersion("1.45"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-	b := &BringUp{r: New(client, Options{Environ: func() []string { return nil }}), folder: folder, p: l}
-	ran, err := b.r.running(t.Context(), folder, l)
-	if err != nil || len(ran) != 1 {
-		t.Fatalf("%v run, %v", ran, err)
-	}
-	engine.running[started] = "2026-01-01T00:00:02Z"
-	if err := errors.Join(os.Rename(l.path, l.away()), os.Mkdir(l.path, 0o755)); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.settled(t.Context(), ran, nil); !errors.As(err, new(*workspace.Unusable)) {
-		t.Errorf("the start comes to %v", err)
-	}
-	if engine.running[started] != "" || engine.running[before] == "" {
-		t.Errorf("these run: %v", engine.running)
+	for name, gone := range map[string]bool{"it runs": false, "it is gone by then": true} {
+		t.Run(name, func(t *testing.T) {
+			folder, _ := definitionFixture(t, `{"image": "sample"}`)
+			l := newLeavingRoot(t, filepath.Dir(folder), 0)
+			before, started := strings.Repeat("1", 64), strings.Repeat("2", 64)
+			engine := &projectEngine{folder: folder, gone: gone, running: map[string]string{before: "2026-01-01T00:00:01Z", started: ""}}
+			srv := httptest.NewServer(engine)
+			t.Cleanup(srv.Close)
+			client, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+srv.Listener.Addr().String()), dockerclient.WithVersion("1.45"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			b := &BringUp{r: New(client, Options{Environ: func() []string { return nil }}), folder: folder, p: l}
+			ran, err := b.r.running(t.Context(), folder, l)
+			if err != nil || len(ran) != 1 {
+				t.Fatalf("%v run, %v", ran, err)
+			}
+			engine.running[started] = "2026-01-01T00:00:02Z"
+			if err := errors.Join(os.Rename(l.path, l.away()), os.Mkdir(l.path, 0o755)); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.settled(t.Context(), ran, nil); !errors.As(err, new(*workspace.Unusable)) || !strings.HasSuffix(err.Error(), "the container was stopped again, because it can have another folder mounted") {
+				t.Errorf("the start comes to %v", err)
+			}
+			if engine.running[started] != "" || engine.running[before] == "" {
+				t.Errorf("these run: %v", engine.running)
+			}
+		})
 	}
 }
 
