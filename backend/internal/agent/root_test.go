@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -86,8 +87,10 @@ func TestAbsenceCountsOnlyInTheHostsRoot(t *testing.T) {
 				if got, problem := said(reports), rootProblem(r.T, reports); got != "[alpha=no-container beta=running]" || problem != "" {
 					r.Errorf("with its root back the host reports %q, and the problem %q", got, problem)
 				}
-				if a, err := r.data.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository.ID != "one" {
-					r.Errorf("it backs up to %+v, %v", a.BackupRepository, err)
+				for _, name := range []string{"alpha", "beta"} {
+					if a, err := r.data.BackedUp(r.Context(), name); err != nil || a.BackupRepository.ID != "one" {
+						r.Errorf("%s backs up to %+v, %v", name, a.BackupRepository, err)
+					}
 				}
 				command := start(agentprotocol.NewID(), "stop", "alpha")
 				command.Assignment = at("alpha", "one")
@@ -175,6 +178,52 @@ func TestARootThatCannotBeListedIsAProblem(t *testing.T) {
 		r.makes("alpha")
 		r.assigned(assignment("alpha"))
 	})
+}
+
+// TestARootThatDoesNotAnswerIsAProblem has a listing of the workspace root hang, as on a share
+// whose server is away: before a session, whose inventory waits for it no longer than for a
+// look, and in one. A command is refused then, and each workspace is as it was afterwards.
+func TestARootThatDoesNotAnswerIsAProblem(t *testing.T) {
+	for _, when := range []string{"before a session", "in a session"} {
+		t.Run(when, func(t *testing.T) {
+			inBubble(t, moves, func(r *rig) {
+				s := r.session()
+				r.wants("a new session", "[alpha=no-container]")
+				let := make(chan struct{})
+				answers := sync.OnceFunc(func() { close(let) })
+				defer answers()
+				agent.Hang(r.agent, func(name string) {
+					if name == "" {
+						<-let
+					}
+				})
+				if when == "before a session" {
+					r.again()
+					s = r.session()
+				}
+				time.Sleep(9 * time.Second)
+				r.wants("while it can still answer", "")
+				time.Sleep(5 * time.Second)
+				if reports := r.reports(); rootProblem(r.T, reports) != "read workspace root: it does not answer" || said(reports[len(reports)-1:]) != "[alpha=unknown]" {
+					r.Errorf("the host reports %q, %q", said(reports), rootProblem(r.T, reports))
+				}
+				command := start(jobA, "rebuild", "alpha")
+				command.Assignment = at("alpha", "old")
+				if _, err := ask(r, s, command); kind(err) != workspace.KindUnusable {
+					r.Errorf("a command comes to %v", err)
+				}
+				answers()
+				time.Sleep(3 * time.Second)
+				reports := r.reports()
+				if rootProblem(r.T, reports) != "" || said(reports[len(reports)-1:]) != "[alpha=no-container]" {
+					r.Errorf("then the host reports %q, %q", said(reports), rootProblem(r.T, reports))
+				}
+				if known, err := r.data.Known(r.Context()); err != nil || len(known.Folders) != 1 {
+					r.Errorf("the host knows %+v, %v", known, err)
+				}
+			}, func(r *rig) { r.there(at("alpha", "old")) })
+		})
+	}
 }
 
 // TestAnAssignmentIsNotOfALaterFolder removes the folder of a workspace, and makes one of its
@@ -274,6 +323,9 @@ func TestAnAssignmentThatIsNotKnownIsTaken(t *testing.T) {
 					command.Assignment = next
 					if _, err := ask(r, s, command); err != nil {
 						r.Errorf("its command: %v", err)
+					}
+					if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Folder.ID != next.WorkspaceID {
+						r.Errorf("by its command the folder is %+v, %v", holding.Folder, err)
 					}
 				}
 				r.assign(next)

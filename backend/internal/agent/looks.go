@@ -78,7 +78,7 @@ type looks struct {
 	sentProblem string
 	whole       bool
 
-	// looking is called as a look begins, and told once after a look that was awaited: a
+	// looking is called as a look begins, with "" for the listing of the root, and told once after a look that was awaited: a
 	// test's hooks, nil otherwise.
 	looking func(workspace string)
 	told    func()
@@ -172,6 +172,7 @@ func (l *looks) list() *flight {
 		l.mu.Lock()
 		l.listing = time.Now()
 		l.mu.Unlock()
+		l.begins("")
 		seen, err := l.see(l.a.ctx)
 		l.mu.Lock()
 		l.listing = time.Time{}
@@ -203,6 +204,28 @@ func (l *looks) list() *flight {
 			l.at(name)
 		}
 	})
+}
+
+// lists has the workspace root listed, and waits for that until ctx ends. After lookWait the
+// root is one that does not answer. Nobody waits again for one that hangs: its listing says
+// when it no longer does.
+func (l *looks) lists(ctx context.Context) error {
+	l.mu.Lock()
+	hangs := l.problem == noAnswer.Message
+	l.mu.Unlock()
+	if hangs {
+		return nil
+	}
+	timer := time.NewTimer(lookWait)
+	defer timer.Stop()
+	select {
+	case <-l.list().done:
+	case <-timer.C:
+		l.trouble(noAnswer)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 // see lists the workspace root. Its error is a *workspace.Unusable, or that this process ends.
@@ -389,13 +412,7 @@ var noAnswer = &workspace.Unusable{Message: "read workspace root: it does not an
 // looked at in this session. While the workspace root cannot be used, each workspace is
 // unknown in it, and it says why.
 func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
-	listed := time.NewTimer(lookWait)
-	defer listed.Stop()
-	select {
-	case <-l.list().done:
-	case <-listed.C:
-		l.trouble(noAnswer)
-	case <-ctx.Done():
+	if l.lists(ctx) != nil {
 		return
 	}
 	timer := time.NewTimer(lookWait)
@@ -503,15 +520,19 @@ func gone(r agentprotocol.ReportedWorkspace) bool {
 	return r.State == agentprotocol.StateNoFolder && len(r.BoundNames) == 0 && r.XolotlKey == nil
 }
 
-// look finds what the host has of a workspace. It is false when the agent's data cannot
-// be read any more, because this process ends.
-func (l *looks) look(workspace string) (out agentprotocol.ReportedWorkspace, ok bool) {
+func (l *looks) begins(key string) {
 	l.mu.Lock()
 	looking := l.looking
 	l.mu.Unlock()
 	if looking != nil {
-		looking(workspace)
+		looking(key)
 	}
+}
+
+// look finds what the host has of a workspace. It is false when the agent's data cannot
+// be read any more, because this process ends.
+func (l *looks) look(workspace string) (out agentprotocol.ReportedWorkspace, ok bool) {
+	l.begins(workspace)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(l.a.ctx), lookWait)
 	defer cancel()
 	state, folder, holding, ok := l.folder(l.a.ctx, workspace)
@@ -714,13 +735,18 @@ func (l *looks) binding(ctx context.Context, workspace string, h agentstore.Hold
 	return out
 }
 
-// usable refuses what needs the workspace root while that cannot be used: a job or a commit
-// would write below a mount that is missing. It looks at the root itself, which can be
-// away since it was last listed.
+// usable refuses what needs the workspace root while that cannot be used: a job would write
+// below a mount that is missing. It has the root listed, which can be away since it last was.
 func (l *looks) usable(ctx context.Context) error {
-	_, err := l.see(ctx)
-	l.trouble(err)
-	return err
+	if err := l.lists(ctx); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.problem != "" {
+		return &workspace.Unusable{Message: l.problem}
+	}
+	return nil
 }
 
 // hasBinding says that the last look at a workspace read what its binding holds.

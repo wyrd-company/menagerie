@@ -310,10 +310,10 @@ func TestTheEndOfAJobComesAfterWhatItLeft(t *testing.T) {
 					if name == "beta" {
 						<-let
 					}
-					if _, busy := r.jobs.Active("alpha"); busy {
+					if _, busy := r.jobs.Active("alpha"); busy && name != "" {
 						slot = append(slot, "looked at in the slot")
 					}
-					if point == "as the host is looked at" {
+					if name != "" && point == "as the host is looked at" {
 						cut()
 					}
 				})
@@ -409,7 +409,11 @@ func TestAJobIsReportedInItsSlotWhileTheInventoryWaits(t *testing.T) {
 // Whichever of the two comes first, what the look found is what stays.
 func TestALookThatAnswersAtTheLastMomentIsNotTakenBack(t *testing.T) {
 	inBubble(t, func(*rig) agent.Operations { return nil }, func(r *rig) {
-		agent.Hang(r.agent, func(string) { time.Sleep(10 * time.Second) })
+		agent.Hang(r.agent, func(name string) {
+			if name != "" {
+				time.Sleep(10 * time.Second)
+			}
+		})
 		for range 50 {
 			r.again()
 			time.Sleep(25 * time.Second) // One that began before can be under way.
