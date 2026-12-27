@@ -341,12 +341,24 @@ func TestARecordEndsWithTheTimeItIsGiven(t *testing.T) {
 				r.unrecorded = false
 				drain, end := context.WithTimeout(r.Context(), 10*time.Second)
 				defer end()
-				began := time.Now()
-				r.attempts[0](drain)
-				if took := time.Since(began); took != 10*time.Second {
-					r.Errorf("the record took %s", took)
+				recorded := make(chan struct{})
+				go func() { defer close(recorded); r.attempts[0](drain) }()
+				for _, ends := range []bool{false, true} {
+					time.Sleep(9 * time.Second)
+					synctest.Wait()
+					select {
+					case <-recorded:
+						if !ends {
+							r.Error("the record does not get its time")
+						}
+					default:
+						if ends {
+							r.Error("the record goes on after its time")
+						}
+					}
 				}
 				over()
+				<-recorded
 				for range 2 {
 					r.startController()
 					p.network.Reach(r.hosts)
