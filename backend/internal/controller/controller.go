@@ -79,8 +79,10 @@ type Controller struct {
 	hosts map[string]*presence
 	jobs  map[string]*Job
 	// raised are the alerts that this controller has raised and those that the data
-	// has a record of. It is read once, when the controller starts, because nobody
-	// else writes them.
+	// had a record of when it started, because nobody else writes them. None is
+	// taken out while the controller runs: a result that is held raises its alert
+	// long after its agent forgot the job. What is added in one run does not matter:
+	// an alert is three short strings, and the ID of a job is never used again.
 	raised map[store.Alert]bool
 }
 
@@ -228,8 +230,11 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 			c.opts.Logf("menagerie: host %s does not send the events of job %s: %v", s.Host(), named.JobID, err)
 		}
 	}
-	if err := c.keepAlerts(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
-		c.opts.Logf("menagerie: forgetting the alerts of host %s's earlier jobs: %v", s.Host(), err)
+	// No later controller gets the events of a job that the agent does not know, so
+	// nobody misses the records of its alerts. This one remembers them. A record that
+	// comes after this goes with the hello of the agent's next process.
+	if err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
+		c.opts.Logf("menagerie: forgetting the records of the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
 	c.policies.tryOn(s.Host())
 }

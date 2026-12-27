@@ -179,10 +179,10 @@ MUTANTS = [
     ("a-delivery-does-not-wait-for-a-record", WEBHOOK, "recording.Go(func() { a.attempted(w.stop) })", "a.attempted(w.stop)", "TestABusyDatabaseSendsNoAlertTwice", CONTROLLER),
     ("a-dropped-alert-was-not-attempted", WEBHOOK, "\t\tif w.stop.Err() == nil {\n", "\t\tif true {\n", "TestAnAlertSaysOnceItsDeliveryWasTried"),
     ("the-queue-is-bounded", WEBHOOK, "make(chan queued, QueueSize)", "make(chan queued, 10*QueueSize)", "TestAlertsThatFoundTheQueueFullAreSentByTheNextController", CONTROLLER),
-    ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.keepAlerts(ctx, s.Host(), ids)", "c.keepAlerts(ctx, s.Host(), nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
-    ("alerts-are-forgotten-with-the-agents-process", SESSIONS, "c.keepAlerts(ctx, s.Host(), ids)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
-    ("a-forgotten-alert-is-not-remembered", ALERTING, "\t\t\tdelete(c.raised, a)\n", "", "TestAForgottenAlertIsNotRemembered"),
-    ("a-forgotten-alert-is-not-recorded", ALERTING, "\treturn c.opts.Data.KeepAlerts(ctx, host, named)\n", "\treturn nil\n", "TestAForgottenAlertIsNotRemembered"),
+    ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "c.opts.Data.KeepAlerts(ctx, s.Host(), nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("records-go-with-the-agents-process", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("a-late-record-goes-with-the-next-process", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "error(nil)", "TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext"),
+    ("an-alert-is-remembered-while-the-controller-runs", SESSIONS, "\tif err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err", "\tc.mu.Lock()\n\tclear(c.raised)\n\tc.mu.Unlock()\n\tif err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err", "TestAReplacedAgentsHeldResultSendsNoAlertTwice"),
     ("only-a-failure-is-alerted", COPY, "if data.State == jobs.Failed {", "if true {", "TestAnAlertIsSentOnceForAJob"),
     # The time a job ran.
     ("the-start-is-the-first-events", COPY, "\t\tj.created = event.At\n", "\t\tj.created = time.Now()\n", "TestARestartedControllerGetsTheJobsBack"),
@@ -203,6 +203,7 @@ MUTANTS = [
     ("a-name-is-taken-once", REQUESTS, "\tcase exists:\n", "\tcase false && exists:\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     # What is chosen for a workspace is checked against its host's grant.
     ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(ctx, name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
+    ("a-create-asks-for-its-own-workspace", SELECTION, "s.workspacePolicyNames(ctx, req.Workspace)", "s.workspacePolicyNames(ctx, \"alpha\")", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
     ("a-create-needs-its-hosts-answer", SELECTION, "\tallowed, granted, err := s.workspacePolicyNames(ctx, req.Workspace)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", "\tallowed, granted, _ := s.workspacePolicyNames(ctx, req.Workspace)\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-create-needs-wyrwood-to-choose", SELECTION, "\tif !granted && len(selected) > 0 {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-saved-selection-needs-wyrwood", SELECTION, "\tif !granted {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),

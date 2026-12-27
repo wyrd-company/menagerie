@@ -53,8 +53,10 @@ func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *stor
 		running.Wait()
 		c.Wait()
 	})
-	if err := c.AwaitHost(t.Context(), Host); err != nil {
-		t.Fatal(err)
+	opened, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if err := c.AwaitHost(opened, Host); err != nil {
+		t.Fatalf("the agent did not connect: %v", err)
 	}
 	return c
 }

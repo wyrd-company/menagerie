@@ -27,6 +27,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -763,8 +764,12 @@ func TestPolicyRoutesDistinguishAnOfflineHostFromNoGrant(t *testing.T) {
 
 func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, func(context.Context, string) (string, error) { return "z-host", nil }, nil)
-	connectHost(t, c, "a-host", agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-a"}}}}, nil, nil, nil)
+	c := hostController(t, f, func(_ context.Context, name string) (string, error) {
+		return map[string]string{"alpha": "z-host", "new": "a-host"}[name], nil
+	}, nil)
+	others := jobs.NewManager(context.Background(), jobs.Options{})
+	connectAgent(t, c, "a-host", agent.Options{HostRequests: agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-a"}}}},
+		Jobs: others, Operations: f.operations, Assigned: controllertest.Assigned(f.data)}, nil, nil)
 	f.hostOptions.Policies = &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}
 	f.connect(t, "z-host", nil, nil)
 	app := &selectionApplication{data: f.data, applied: make(chan string, 1)}
@@ -791,16 +796,16 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 		return func(context.Context, *jobs.Run) error { <-looked; return nil }, nil
 	}
 	create := `{"operation":"create","workspace":"new","templateId":"sample","policies":["%s"]}`
-	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-a"))
-	assertRefusal(t, resp.StatusCode, body, 422, "policy-outside-grant", "", "Policies outside the operator key's grant or missing in Wyrwood: only-a")
 	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-z"))
+	assertRefusal(t, resp.StatusCode, body, 422, "policy-outside-grant", "", "Policies outside the operator key's grant or missing in Wyrwood: only-z")
+	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-a"))
 	if resp.StatusCode != 202 {
 		t.Fatalf("a create with a policy of its host: %d %s", resp.StatusCode, body)
 	}
 	selection, err := f.data.Selection(t.Context(), "new")
 	close(looked)
-	f.settle(t)
-	if err != nil || !slices.Equal(selection.Policies, []string{"only-z"}) {
+	controllertest.Settle(t, c, others)
+	if err != nil || !slices.Equal(selection.Policies, []string{"only-a"}) {
 		t.Fatalf("the create's selection: %+v %v", selection, err)
 	}
 }

@@ -408,6 +408,62 @@ func TestAReplacedAgentsReplaySendsNoAlertTwice(t *testing.T) {
 	})
 }
 
+// TestAReplacedAgentsHeldResultSendsNoAlertTwice has another controller get the end of a
+// create whose alert was sent, and hold it because the database is in use and the name
+// cannot be released. The agent is replaced before it can.
+func TestAReplacedAgentsHeldResultSendsNoAlertTwice(t *testing.T) {
+	const failed = "failed create other k"
+	for name, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				p.quiet = true
+				job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "create", LastEventID: 2, Ended: true}
+				fails := func() {
+					p.tells(job.JobID, mine, "create", 1, "state", running)
+					p.tells(job.JobID, mine, "create", 2, "result", result("failed", "k"))
+				}
+				fails()
+				r.hears(failed)
+				p.again(job)
+				over := busy(r)
+				fails()
+				if held, _ := r.hosts.Get(job.JobID); held.Snapshot().State != jobs.Running {
+					r.Fatalf("the result is not held: %s", held.Snapshot().State)
+				}
+				p.restarts()
+				over()
+				r.hears(failed)
+				if ended, _ := r.hosts.Get(job.JobID); ended.Snapshot().State != jobs.Failed {
+					r.Errorf("the job is %s", ended.Snapshot().State)
+				}
+			})
+		})
+	}
+}
+
+// TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext has the attempt of an
+// alert end after the hello of an agent that does not know the job.
+func TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		p.quiet, r.unrecorded = true, true
+		id := p.fails(0)[0].JobID
+		recorded := func(want int) {
+			r.Helper()
+			if rows, err := r.data.Alerts(r.Context()); err != nil || len(rows) != want || want > 0 && rows[0].Job != id {
+				r.Errorf("the records are %+v, not %d: %v", rows, want, err)
+			}
+		}
+		p.restarts()
+		r.attempts[0](r.Context())
+		recorded(1)
+		p.restarts()
+		recorded(0)
+		r.hears(numbered(0, 1)...)
+	})
+}
+
 // TestAlertsSentBeforeTakeNoPlaceInTheQueue has another controller get the ends of more
 // jobs than the queue has places, whose alerts were sent, and then of one that failed
 // meanwhile. The database is in use.

@@ -7,7 +7,6 @@ package controller
 
 import (
 	"context"
-	"slices"
 
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -52,18 +51,4 @@ func (c *Controller) raises(a store.Alert) bool {
 	}
 	c.raised[a] = true
 	return true
-}
-
-// keepAlerts forgets the alerts of a host's jobs but for those named, which its agent
-// still knows. No event of another comes again. One of them that waits to be sent is
-// sent all the same.
-func (c *Controller) keepAlerts(ctx context.Context, host string, named []string) error {
-	c.mu.Lock()
-	for a := range c.raised {
-		if a.Host == host && !slices.Contains(named, a.Job) {
-			delete(c.raised, a)
-		}
-	}
-	c.mu.Unlock()
-	return c.opts.Data.KeepAlerts(ctx, host, named)
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -213,33 +212,6 @@ func TestAnAgentIsReplacedWhileACreateIsAdmitted(t *testing.T) {
 			t.Errorf("the name of create %d is reserved: %v, %v", i, exists, err)
 		}
 		endSecond()
-	}
-}
-
-// TestAForgottenAlertIsNotRemembered has an agent's hello name one of two jobs whose
-// alerts were attempted.
-func TestAForgottenAlertIsNotRemembered(t *testing.T) {
-	c := inside(t, "process")
-	kept, gone, other := store.Alert{Host: "host-a", Job: "kept", Event: "job-failed"}, store.Alert{Host: "host-a", Job: "gone", Event: "job-failed"}, store.Alert{Host: "host-b", Job: "gone", Event: "job-failed"}
-	for _, a := range []store.Alert{kept, gone, other} {
-		if !c.raises(a) || c.raises(a) {
-			t.Errorf("%+v is not raised once", a)
-		}
-		if err := c.opts.Data.RecordAlert(t.Context(), a); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := c.keepAlerts(t.Context(), "host-a", []string{"kept"}); err != nil {
-		t.Fatal(err)
-	}
-	recorded, err := c.opts.Data.Alerts(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for a, want := range map[store.Alert]bool{kept: true, gone: false, other: true} {
-		if c.raised[a] != want || slices.Contains(recorded, a) != want {
-			t.Errorf("%+v is remembered: %v, and recorded: %v", a, c.raised[a], slices.Contains(recorded, a))
-		}
 	}
 }
 

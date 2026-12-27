@@ -244,9 +244,11 @@
 // are given. An alert that was dropped before any attempt has no record, and the next
 // controller sends it. One whose record was missed is sent twice.
 //
-// An alert is forgotten, in memory and then in the data, when the job's agent does not
-// know the job any more, because then nobody tells of it again. If it still waits it is
-// sent.
+// The memory only grows while the controller runs, so in one run no order of events
+// raises an alert twice, whatever is still held or queued. The record of an alert goes
+// when the job's agent does not know the job any more, because then no later controller
+// gets the job's events. An attempt that ends after that leaves a record, which goes
+// with the hello of the agent's next process. An alert that still waits is sent.
 //
 // # The time a job ran
 //

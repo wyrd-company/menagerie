@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -53,7 +54,9 @@ func newTestHosts(t *testing.T, service TemplateService) *testHosts {
 		}})
 	}()
 	t.Cleanup(func() { cancel(); <-done; c.Wait() })
-	if err := c.AwaitHost(t.Context(), "local"); err != nil {
+	opened, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if err := c.AwaitHost(opened, "local"); err != nil {
 		t.Fatalf("the registry agent did not connect: %v", err)
 	}
 	return fixture
