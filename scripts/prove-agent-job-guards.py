@@ -33,6 +33,9 @@ ENGINE = JOBS + "/jobs.go"
 RUN = JOBS + "/run.go"
 REQUESTS = API + "/requests.go"
 ANSWERS = API + "/answers.go"
+SESSION = "backend/internal/agentsession/session.go"
+REFUSALS = API + "/refusals.go"
+SELECTION = API + "/selection.go"
 
 # The cases made from the table in the package documentation of controller.
 TABLE = "TestWhatHappensToAJob"
@@ -100,6 +103,10 @@ MUTANTS = [
     ("a-request-to-cancel-is-sent", LIFE, "\t\tc.spawn(func() { c.sendCancel(job) })\n", "\t\t_ = c.sendCancel\n", TURN),
     ("a-process-that-is-gone-gets-no-job", COMMANDS, "p != nil && p.process != job.process {", "p != nil && false {", "TestAnAgentThatRestartsWhileItsCommandIsPreparedGetsNone"),
     ("a-replaced-process-settles-its-create", COMMANDS, "p != nil && p.process != job.process {", "p != nil && false {", "TestAnAgentIsReplacedWhileACreateIsAdmitted"),
+    # The host of a workspace.
+    ("a-host-is-looked-up-until-it-is-found", SESSIONS, "errors.Is(err, workspace.ErrNotFound)", "(err != nil || errors.Is(err, workspace.ErrNotFound))", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
+    ("a-workspace-of-no-host-is-left-out", SESSIONS, "errors.Is(err, workspace.ErrNotFound)", "(false && errors.Is(err, workspace.ErrNotFound))", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
+    ("a-command-needs-its-workspaces-host", COMMANDS, "\tif err != nil {\n\t\tc.happen(job, happened{h: cannotBeSent, refusal: err})\n\t\treturn job\n\t}\n\tp := c.on(host)\n", "\t_ = err\n\tp := c.on(host)\n", "TestAWorkspacesHostIsLookedUpUntilItIsFound"),
     # A cancellation needs the agent's word and the job's end, in either order.
     ("an-end-does-not-answer-a-cancellation", LIFE, "\t\tif s == cancelling {\n\t\t\treturn unanswered\n", "\t\tif false {\n\t\t\treturn unanswered\n", "TestAnInterviewThatEndedByItselfIsNotCancelled"),
     ("the-end-comes-before-the-reply", LIFE, "\t\tif s == cancelling {\n\t\t\treturn unanswered\n", "\t\tif false {\n\t\t\treturn unanswered\n", TABLE),
@@ -141,8 +148,8 @@ MUTANTS = [
     ("offline-before-the-data", COMMANDS, "\tif p == nil {\n", "\tif p == nil {\n\t\t_ = c.opts.Data.Update(ctx, func(tx *store.Tx) error { _, err := command.Prepare(tx, job.id); return err })\n", "TestNothingIsRecordedForAHostThatIsAway"),
     ("asks-for-the-events-it-lacks", SESSIONS, "\t\tif !lacks {\n", "\t\tif after >= 0 || !lacks {\n", "TestTheStreamGoesOnAcrossACut"),
     ("a-restarted-controller-asks-too", SESSIONS, "\t\tif !lacks {\n", "\t\tif after == 0 || !lacks {\n", "TestARestartedControllerGetsTheJobsBack"),
-    ("only-its-own-hosts-jobs", SESSIONS, "if job.host != host || job.process != process {", "if false {", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
-    ("only-its-own-workspaces", SESSIONS, "c.opts.HostOf(workspace) != host || ", "", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
+    ("only-its-own-hosts-jobs", SESSIONS, "if job == nil || job.host != host || job.process != process {", "if false {", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
+    ("only-its-own-workspaces", SESSIONS, "!listed && c.holds(host, workspace)", "!listed", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
     # What the API says of a job is of one moment.
     ("shown-with-its-first-event", COMMANDS, "\t_, known := job.look()\n\treturn job, known\n", "\t_, _ = job.look()\n\treturn job, true\n", "TestALostStartRunsOnce"),
     ("the-active-job-has-not-ended", COMMANDS, "known && !snap.State.Terminal() &&", "known &&", "TestAJobIsShownAsItsAgentHasIt"),
@@ -194,6 +201,13 @@ MUTANTS = [
     # The API.
     ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreateFrom(req.Workspace, req.job, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     ("a-name-is-taken-once", REQUESTS, "\tcase exists:\n", "\tcase false && exists:\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
+    # What is chosen for a workspace is checked against its host's grant.
+    ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(ctx, name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
+    ("a-create-needs-its-hosts-answer", SELECTION, "\tallowed, granted, err := s.workspacePolicyNames(ctx, req.Workspace)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", "\tallowed, granted, _ := s.workspacePolicyNames(ctx, req.Workspace)\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
+    ("a-create-needs-wyrwood-to-choose", SELECTION, "\tif !granted && len(selected) > 0 {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
+    ("a-saved-selection-needs-wyrwood", SELECTION, "\tif !granted {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
+    ("a-grant-that-cannot-be-read-is-unavailable", REFUSALS, "\t\"wyrwood-unavailable\":      http.StatusServiceUnavailable,\n", "", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
+    ("a-host-request-waits-for-no-job", SESSION, "\ts.answers.Go(func() {\n", "\tfunc(answer func()) { s.mu.Unlock(); defer s.mu.Lock(); answer() }(func() {\n", "TestAJobAndAHostRequestShareASession", API),
     ("a-large-answer-is-refused", ANSWERS, "case errors.Is(err, agentprotocol.ErrTooLarge):", "case false:", "TestTheAnswersOfAnInterview"),
 ]
 
