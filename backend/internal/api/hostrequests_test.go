@@ -773,3 +773,27 @@ func TestEarlierBackupCheckPrefersItsWorkspaceHostThenTheFirstConnectedHost(t *t
 	repo.Workspaces = nil
 	check("a-host")
 }
+
+func TestHostRequestRoutesPreserveInternalDatabaseRefusals(t *testing.T) {
+	f, _ := templateFixture(t)
+	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: f.server.opts.Hosts.CheckBackupRepository}
+	f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
+	f.usePolicies(t, &policyFixture{})
+	if err := f.data.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/api/policies", ""},
+		{"PUT", "/api/policies/settings", `{"required":[],"groups":[],"revision":0}`},
+		{"PUT", "/api/workspaces/alpha/policies", `{"policies":[],"revision":0}`},
+		{"GET", "/api/templates", ""},
+		{"POST", "/api/templates", `{"name":"Kit","address":"` + kitAddress + `"}`},
+		{"GET", "/api/backup-repositories", ""},
+		{"POST", "/api/backup-repositories", `{"name":"Backups","url":"https://git.example.invalid/backups.git"}`},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			resp, body := f.do(t, tc.method, tc.path, tc.body)
+			assertRefusal(t, resp.StatusCode, body, 500, "internal-error", "", "Menagerie's data: sql: database is closed")
+		})
+	}
+}

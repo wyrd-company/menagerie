@@ -524,3 +524,46 @@ func TestTemplateRouteRequestRefusals(t *testing.T) {
 	resp, body := f.do(t, "POST", "/api/templates", `{"name":"Kit","address":"`+kitAddress+`","credential":{"sshKey":"k"}}`)
 	assertRefusal(t, resp.StatusCode, body, 422, "template-check-failed", "credential", "the SSH key is not a public key in authorized-keys form")
 }
+
+type changedTemplateService struct {
+	templateService
+	commit string
+}
+
+func (s changedTemplateService) Check(ctx context.Context, address, ref string, credential *templates.Credential) (*templates.Checked, error) {
+	checked, err := s.templateService.Check(ctx, address, ref, credential)
+	if err == nil {
+		checked.Commit = s.commit
+	}
+	return checked, err
+}
+
+func TestTemplateVersionRefusalEnvelopesThroughSession(t *testing.T) {
+	f, service := templateFixture(t)
+	moved := commitOf("moved")
+	f.hostOptions.Templates.Templates = &changedTemplateService{templateService: *service, commit: moved}
+	f.hostOptions.Credentials = offeredCredentials{apps: []gitcreds.App{{Name: "kit-app"}}}
+	f.hostOptions.Templates.Credentials = acceptAll{}
+	f.connectLocal(t)
+	assertMoved := func(method, path, request, version, remedy string) {
+		t.Helper()
+		resp, body := f.do(t, method, path, request)
+		want := fmt.Sprintf("the tag of version %s moved after its versions were listed: it was at commit %s and is now at %s; %s", version, commitOf(version), moved, remedy)
+		assertRefusal(t, resp.StatusCode, body, 422, "template-check-failed", "version", want)
+	}
+	const credential = `{"credential":{"githubApp":"kit-app"}}`
+	assertMoved("POST", "/api/templates", `{"name":"Kit","address":"`+kitAddress+`@1.0.0"}`, "1.0.0", "register the template again")
+	if _, err := f.data.RegisterTemplate(t.Context(), store.Template{
+		Name: "Kit", Address: kitAddress, Source: kitAddress,
+		CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: commitOf("1.0.0"), CheckedAt: time.Now(),
+		Versions: []store.Version{{Version: "1.1.0", Tag: "1.1.0", Commit: commitOf("1.1.0")}},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertMoved("PUT", "/api/templates/kit/credential", credential, "1.0.0", "change the credential again")
+	assertMoved("POST", "/api/templates/kit/upgrades", `{"version":"1.1.0"}`, "1.1.0", "check the template's versions, then upgrade it again")
+	f.hostOptions.Templates.Templates = agentTemplates("1.1.0")
+	f.connectLocal(t)
+	resp, body := f.do(t, "PUT", "/api/templates/kit/credential", credential)
+	assertRefusal(t, resp.StatusCode, body, 422, "template-check-failed", "version", "the repository no longer has the tag 1.0.0 of the current version 1.0.0")
+}
