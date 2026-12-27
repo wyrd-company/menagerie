@@ -817,6 +817,14 @@ func TestNoJobChangesABindingWhoseSelectionIsNotImported(t *testing.T) {
 	}
 }
 
+// identified has the host know a binding of a name by this ID.
+func (h *policyHost) identified(name, id string) {
+	h.t.Helper()
+	if err := h.data.BindingID(context.Background(), "sample", name, id); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 // What stands for a workspace's binding is what Wyrwood shows of its current name, and
 // what its definition declared to an earlier release when that is nothing. When Wyrwood
 // does not answer, or cannot be asked, there is no answer either.
@@ -828,8 +836,16 @@ func TestABindingIsReadForTheController(t *testing.T) {
 	}{
 		"its binding":      {func(h *policyHost) { h.existing([]string{"workspace", "ssh"}) }, []string{"workspace", "ssh"}},
 		"no binding shown": {func(h *policyHost) { h.hold("sample", "container-sample", true) }, []string{"legacy"}},
-		"a hidden one":     {func(h *policyHost) { h.existing([]string{"workspace"}); h.hidden = true }, []string{"legacy"}},
-		"no current name":  {func(h *policyHost) { h.hold("sample", "container-old", false) }, []string{"legacy"}},
+		"one hidden that is not known": {func(h *policyHost) {
+			h.existing([]string{"workspace"})
+			h.identified("container-sample", "")
+			h.hidden = true
+		}, []string{"legacy"}},
+		"by the ID of one that is gone": {func(h *policyHost) {
+			h.hold("sample", "container-sample", true)
+			h.identified("container-sample", "binding-of-another-time")
+		}, []string{"legacy"}},
+		"no current name": {func(h *policyHost) { h.hold("sample", "container-old", false) }, []string{"legacy"}},
 	} {
 		h := newPolicyHost(t, nil)
 		if err := h.data.Update(t.Context(), func(tx *agentstore.Tx) error {
@@ -850,6 +866,11 @@ func TestABindingIsReadForTheController(t *testing.T) {
 	h.existing([]string{"workspace"})
 	if _, err := New(Options{Runtime: h.host, Data: h.data}).Binding(t.Context(), "sample"); err == nil {
 		t.Error("a host without Wyrwood read a binding")
+	}
+	// The host knows that there is one, and nobody shows what it holds.
+	h.hidden = true
+	if got, err := h.steps().Binding(t.Context(), "sample"); !errors.Is(err, operator.ErrOutsideGrant) {
+		t.Errorf("a binding that the grant hides holds %+v, %v", got, err)
 	}
 	away := newHost(t)
 	away.hold("sample", "container-sample", true)

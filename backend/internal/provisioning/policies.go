@@ -82,7 +82,8 @@ func (s *Steps) imported(ctx context.Context, workspace string) error {
 // Binding reads what the binding of a workspace's current name holds. When it has no
 // such name, or Wyrwood shows no binding of it, that is what the workspace's definition
 // declared to an earlier release. The controller takes its selection from it. An
-// error says nothing of the binding.
+// error says nothing of the binding. Neither does a name that Wyrwood does not list when the
+// binding is known by its ID and the grant hides it: that is an error too.
 func (s *Steps) Binding(ctx context.Context, workspace string) (agentprotocol.Binding, error) {
 	holding, err := s.opts.Data.Holding(ctx, workspace)
 	if err != nil {
@@ -96,6 +97,18 @@ func (s *Steps) Binding(ctx context.Context, workspace string) (agentprotocol.Bi
 	client, err := s.policyClient()
 	if err != nil {
 		return agentprotocol.Binding{}, err
+	}
+	for _, n := range holding.Held.Names {
+		if n.Name != name || n.BindingID == "" || n.Agent != s.opts.Agent {
+			continue
+		}
+		binding, err := client.Get(ctx, n.BindingID)
+		if err == nil && binding.Key.Kind == operator.KeyName && binding.Key.Value == name {
+			return agentprotocol.Binding{Policies: binding.Policies, Values: binding.Settings.Values}, nil
+		}
+		if err != nil && !errors.Is(err, operator.ErrNotFound) {
+			return agentprotocol.Binding{}, err
+		}
 	}
 	binding, found, err := client.Read(ctx, name)
 	if err != nil {
