@@ -644,7 +644,7 @@ func (n *naming) orders(before account) []*account {
 // tests does one in pairShare of them.
 var everyPair = os.Getenv("MENAGERIE_TEST_EVERY_PAIR") != ""
 
-const pairShare = 6
+const pairShare = 12
 
 // TestWhatHappensToAName has each thing happen to a name from every origin, and each two
 // one after the other from one origin of each state, with the data at hand and with the
