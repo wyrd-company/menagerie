@@ -158,6 +158,44 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 	}
 }
 
+// TestAJobOnAWorkspaceThatIsBeingCreatedIsForItsHostToRefuse asks for a job while a create
+// runs: before it has made the folder there is no such workspace, and from then on it is
+// busy, also before the agent has reported the folder.
+func TestAJobOnAWorkspaceThatIsBeingCreatedIsForItsHostToRefuse(t *testing.T) {
+	f := newFixture(t, nil)
+	f.register(t)
+	makes, made, ends := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	f.operations["create"] = func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+		return func(ctx context.Context, _ *jobs.Run) error {
+			<-makes
+			err := os.Mkdir(filepath.Join(f.root, "new"), 0o755)
+			close(made)
+			select {
+			case <-ends:
+			case <-ctx.Done():
+			}
+			return err
+		}, nil
+	}
+	resp, data := f.do(t, "POST", "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample"}`)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("create: %d %s", resp.StatusCode, data)
+	}
+	create := decode[jobs.Snapshot](t, data).JobID
+	starts := func(status int, want string) {
+		t.Helper()
+		if resp, data := f.do(t, "POST", "/api/jobs", `{"operation":"start","workspace":"new"}`); resp.StatusCode != status || !strings.Contains(string(data), want) {
+			t.Errorf("start: %d %s, not %d with %s", resp.StatusCode, data, status, want)
+		}
+	}
+	starts(http.StatusNotFound, `"workspace-not-found"`)
+	close(makes)
+	<-made
+	starts(http.StatusConflict, `"activeJobId":"`+create+`"`)
+	close(ends)
+	f.settle(t)
+}
+
 // TestAHostThatIsAwayRefuses cuts the connection: a job, an answer and a
 // cancellation are refused, and the jobs so far are still shown.
 func TestAHostThatIsAwayRefuses(t *testing.T) {

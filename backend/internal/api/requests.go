@@ -115,20 +115,36 @@ func checkRequest(req JobRequest) error {
 	return nil
 }
 
-// existing refuses a request for a workspace that has no folder on its host.
+// existing refuses a request for a workspace that has no folder on its host. Of one that is
+// being created the host says that itself, because its create can have made the folder
+// since the last report, and then has the workspace's slot.
 func existing(then func(*store.Tx, jobRequest) (agentprotocol.Parameters, error)) func(*store.Tx, jobRequest) (agentprotocol.Parameters, error) {
 	return func(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
-		host, err := tx.Host(req.Workspace)
+		_, creating, err := tx.Creating(req.Workspace)
 		if err != nil {
 			return nil, err
 		}
-		if report, there, err := tx.Report(host, req.Workspace); err != nil {
-			return nil, err
-		} else if !there || !report.HasFolder() {
-			return nil, refuse(http.StatusNotFound, KindWorkspaceNotFound, "%v: %s", workspace.ErrNotFound, req.Workspace)
+		if !creating {
+			if err := hasFolder(tx, req.Workspace); err != nil {
+				return nil, err
+			}
 		}
 		return then(tx, req)
 	}
+}
+
+// hasFolder refuses a workspace that has no folder on its host, by the last report.
+func hasFolder(tx *store.Tx, name string) error {
+	host, err := tx.Host(name)
+	if err != nil {
+		return err
+	}
+	if report, there, err := tx.Report(host, name); err != nil {
+		return err
+	} else if !there || !report.HasFolder() {
+		return refuse(http.StatusNotFound, KindWorkspaceNotFound, "%v: %s", workspace.ErrNotFound, name)
+	}
+	return nil
 }
 
 func noParameters(*store.Tx, jobRequest) (agentprotocol.Parameters, error) {

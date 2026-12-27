@@ -80,10 +80,7 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, refuse(http.StatusBadRequest, KindInvalidWorkspaceName, "%v", err))
 		return
 	}
-	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
-		_, err := existing(noParameters)(tx, jobRequest{JobRequest: JobRequest{Workspace: name}})
-		return err
-	}); err != nil {
+	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return hasFolder(tx, name) }); err != nil {
 		s.writeRequestError(w, err)
 		return
 	}
