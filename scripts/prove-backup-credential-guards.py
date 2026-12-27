@@ -227,7 +227,7 @@ MUTANTS = [
      "\tif check {\n\t\treturn tpl, nil\n\t}\n", "", ["template-change"]),
     ("version-check-with-its-credential", VERSIONS,
      "ListVersions(ctx, tpl.Address, templatecheck.Requested(tpl.Credential))",
-     "ListVersions(ctx, tpl.Address, nil)", ["template-fetches"]),
+     "ListVersions(ctx, tpl.Address, templatecheck.Requested(store.Credential{}))", ["template-fetches"]),
     ("template-credential-recorded", TEMPLATE_DATA,
      "nullable(tpl.Credential.App), nullable(tpl.Credential.Key)); err != nil {",
      "nil, nil); err != nil {", ["template-kept"]),
