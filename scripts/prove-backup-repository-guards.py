@@ -70,8 +70,7 @@ CHECK = "backend/internal/backup/check.go"
 REGISTRY = "backend/internal/backuprepos/backuprepos.go"
 STORE = "backend/internal/store/store.go"
 BACKUPS = "backend/internal/store/backups.go"
-CREATE = "backend/internal/workflows/create.go"
-FLOWS = "backend/internal/workflows/workflows.go"
+REQUESTS = "backend/internal/api/requests.go"
 PICKER = "web/src/ui/BackupPicker.tsx"
 MOVE = "backend/internal/workflows/move.go"
 PUSH = "backend/internal/backup/push.go"
@@ -103,11 +102,11 @@ MUTANTS = [
     ("adopt-only-none", BACKUPS,
      "UPDATE workspaces SET backup_repository = ? WHERE backup_repository IS NULL",
      "UPDATE workspaces SET backup_repository = ?", ["adopt-only-none"]),
-    ("create-records-from-start", CREATE,
-     "\tif err := c.w.opts.Data.BeginCreateFrom(ctx, c.name, tpl.ID, backups.ID); err != nil {\n",
-     "\tif err := c.w.opts.Data.BeginCreateFrom(ctx, c.name, tpl.ID, \"\"); err != nil {\n", ["create-records"]),
-    ("only-the-only-one", FLOWS,
-     "\t\tif len(registered) != 1 {\n", "\t\tif len(registered) == 0 {\n", ["create-records"]),
+    ("create-records-from-start", REQUESTS,
+     "\tif err := tx.BeginCreateFrom(req.Workspace, req.job, template.ID, backups.ID); err != nil {\n",
+     "\tif err := tx.BeginCreateFrom(req.Workspace, req.job, template.ID, backups.ID[:0]); err != nil {\n", ["create-records"]),
+    ("only-the-only-one", REQUESTS,
+     "\tif len(registered) != 1 {\n", "\tif len(registered) == 0 {\n", ["create-records"]),
     ("removal-keeps-the-id", BACKUPS,
      "\t\t_, err = t.exec(`UPDATE backup_repositories SET removed_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), id)\n",
      "\t\t_ = time.Now\n\t\t_, err = t.exec(`DELETE FROM backup_repositories WHERE id = ?`, id)\n", ["id-never-reused"]),
@@ -124,8 +123,8 @@ MUTANTS = [
      "\tif err := data.AddFolders(ctx, unknown); err != nil {\n",
      "\tif _, err := data.Discover(ctx, names); err != nil {\n", ["first-start-absent"]),
     ("create-refuses-removed", "backend/internal/store/workspaces.go",
-     "\t\tif backups != \"\" {\n\t\t\tif _, err := t.backupRepository(backups); err != nil {\n",
-     "\t\tif false {\n\t\t\tif _, err := t.backupRepository(backups); err != nil {\n",
+     "\tif backups != \"\" {\n\t\tif _, err := t.BackupRepository(backups); err != nil {\n",
+     "\tif false {\n\t\tif _, err := t.BackupRepository(backups); err != nil {\n",
      ["create-refuses-removed"]),
     ("move-checks-write", MOVE,
      "\tif err := destination.CheckWrite(ctx, run.Log(\"verify: \")); err != nil {\n",
