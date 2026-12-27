@@ -921,7 +921,7 @@ Type: object.
 | `error` | object |  |  | Yes |  |
 | `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `host-offline`, `host-unavailable`, `internal-error` |  | Yes |  |
 | `error.message` | string |  |  | Yes |  |
-| `error.activeJobId` | string |  |  | No | Present with workspace-busy. |
+| `error.activeJobId` | string |  |  | No | Present with workspace-busy, when that job can be opened. |
 | `error.check` | string | `address`, `fetch`, `version`, `read`, `definition`, `url`, `credential`, `write` |  | No | Present with template-check-failed and backup-repository-check-failed: the first registration check that failed. A template's are address, credential, fetch, version, read and definition; a backup repository's are url, credential and write. |
 
 ### `Error` response

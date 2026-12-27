@@ -1529,7 +1529,7 @@ components:
               type: string
             activeJobId:
               type: string
-              description: Present with workspace-busy.
+              description: Present with workspace-busy, when that job can be opened.
             check:
               type: string
               description: >-
