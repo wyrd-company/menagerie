@@ -32,6 +32,7 @@ jobs:
       contents: write # GitHub lists draft releases only to callers with push access.
     outputs:
       target: ${{ steps.select.outputs.target }}
+      kind: ${{ steps.select.outputs.kind }}
       version: ${{ steps.select.outputs.version }}
       archives: ${{ steps.select.outputs.archives }}
       staging-tag: ${{ steps.describe.outputs.staging-tag }}
@@ -61,12 +62,14 @@ jobs:
           version="$(jq -er --arg unit "$unit" '.[$unit]' <<<"$VERSIONS")"
           archives=false
           files='[]'
-          case "$target" in
+          kind="$(jq -er '.kind' <<<"$settings")"
+          case "$kind" in
             ghcr) files='["intentional-release-ghcr-image.json"]' ;;
             *) echo "::error::Unsupported smoke target $target."; exit 1 ;;
           esac
           {
             echo "target=$target"
+            echo "kind=$kind"
             echo "version=$version"
             echo "files=$files"
             echo "archives=$archives"
