@@ -55,7 +55,10 @@
 // free, and policies that it was to apply stay queued. An agent that was sent the
 // command may have begun, so only that job has failed as agent-restarted. An agent that
 // says that the assignment was out of date has not begun, now or when the command was
-// sent before: it would have answered as it did then. So the job is chosen again.
+// sent before: it would have answered as it did then. So the job is chosen again. Its
+// command is made anew once what the agent has reported is in the data. One that is out of
+// date still is sent once more, because another job can have ended meanwhile. The third
+// refusal is one that is shown, as any other: the two databases do not agree then.
 //
 // A try belongs to an open session, as each command does. Without one the policies stay
 // queued, and the next session tries them when it opens.

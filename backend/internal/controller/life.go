@@ -183,6 +183,11 @@ func (x happened) stays(from state) bool {
 	return x.h == cannotBeSent && !errors.Is(x.refusal, workspace.ErrNotFound) || from.unsent(x.h) || errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy
 }
 
+// outdatedAgain is how often a command is sent again whose assignment was out of date. One
+// that is refused still, although it was made after what the agent reported was recorded,
+// is one on which the two databases do not agree, and its refusal is shown.
+const outdatedAgain = 2
+
 // KindAgentRestarted is the error kind of a job whose agent's process ended.
 const KindAgentRestarted = "agent-restarted"
 
@@ -316,15 +321,24 @@ func (c *Controller) take(job *Job, x happened) bool {
 		c.spawn(func() { c.sendStart(job, s) })
 	case isOutdated:
 		if to == chosen {
-			// The next one has the present assignment. Only another job that ends
-			// while it is on its way makes that one old too.
+			// The next one has the present assignment, once what the agent reported
+			// before it refused is in the data. Only another job that ends while it is
+			// on its way makes that one old too.
 			c.opts.Logf("menagerie: the command of job %s is sent again: %v", job.id, x.refusal)
-			pause := min(job.outdated*100*time.Millisecond, 5*time.Second)
+			pause := time.After(time.Duration(job.outdated) * 100 * time.Millisecond)
 			job.outdated++
 			job.session = x.session
+			before := c.reports.before(job.host)
 			c.spawn(func() {
+				if before != nil {
+					select {
+					case <-before:
+					case <-c.ctx.Done():
+						return
+					}
+				}
 				select {
-				case <-time.After(pause):
+				case <-pause:
 					c.sendStart(job, x.session)
 				case <-c.ctx.Done():
 				}

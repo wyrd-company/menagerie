@@ -219,6 +219,46 @@ func TestACreateOfANameWhoseCreateFailedEnds(t *testing.T) {
 	})
 }
 
+// TestACommandOnWhichTheTwoDoNotAgreeEnds has the agent refuse each command as out of date. It
+// is sent again after what the agent reported is recorded, and whoever asked then gets the
+// refusal. The next command begins anew.
+func TestACommandOnWhichTheTwoDoNotAgreeEnds(t *testing.T) {
+	for database, begins := range map[string]func(r *rig) func(){"": func(*rig) func() { return func() {} }, "while the data is busy": (*rig).locked} {
+		t.Run(database, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				r.has(mine)
+				refusal := &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "this host has a newer Xolotl key"}
+				for range 2 {
+					asked := r.ask("rebuild", mine)
+					for i := range 3 {
+						_, a := next[agentprotocol.StartJob](p)
+						over := begins(r)
+						key := "workspaces/" + strings.Repeat("k", i+1)
+						p.sends(agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: mine, State: "stopped", XolotlKey: &key}})
+						a.with(nil, refusal)
+						synctest.Wait()
+						if database != "" && i < 2 && len(p.asked) != 0 {
+							r.Error("a command is made before the report is recorded")
+						}
+						over()
+						time.Sleep(time.Second)
+					}
+					time.Sleep(time.Minute)
+					p.idle()
+					var refused *agentprotocol.Error
+					if s := r.result(asked); !errors.As(s.err, &refused) || refused.Kind != agentprotocol.KindAssignmentOutdated || s.job != nil {
+						r.Errorf("who asked gets %+v", s)
+					}
+					if left := r.hosts.List(); len(left) != 0 {
+						r.Errorf("the jobs are %s", text(left))
+					}
+				}
+			})
+		})
+	}
+}
+
 // TestACommandIsForTheWorkspaceThatItWasAskedFor has the workspace of a delete be replaced by
 // another of its name before the agent takes the command.
 func TestACommandIsForTheWorkspaceThatItWasAskedFor(t *testing.T) {

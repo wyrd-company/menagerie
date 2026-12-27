@@ -30,7 +30,7 @@ type Job struct {
 	// of is the workspace that its command was asked for, "" for whichever has the name.
 	of string
 	// outdated is how often its command had an assignment that was out of date.
-	outdated time.Duration
+	outdated int
 
 	// decided is closed when the job leaves chosen, sent, told or told-ended, or
 	// cannot be asked for. refusal is why it is gone then, and stays says that the

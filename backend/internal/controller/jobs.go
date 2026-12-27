@@ -161,11 +161,18 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 	var refused *agentprotocol.Error
 	switch {
 	case err == nil, unheard(err), c.ctx.Err() != nil:
-	case errors.As(err, &refused) && refused.Kind == agentprotocol.KindAssignmentOutdated:
+	case errors.As(err, &refused) && refused.Kind == agentprotocol.KindAssignmentOutdated && job.again():
 		c.happen(job, happened{h: isOutdated, refusal: err, session: s})
 	default:
 		c.happen(job, happened{h: isRefused, refusal: err})
 	}
+}
+
+// again says whether a command whose assignment was out of date is sent once more.
+func (j *Job) again() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.outdated < outdatedAgain
 }
 
 // present is the workspace's assignment as it is now, or workspace.ErrNotFound when no host
