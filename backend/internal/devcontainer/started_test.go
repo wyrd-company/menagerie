@@ -151,3 +151,84 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 		})
 	}
 }
+
+// labelledEngine is a Docker Engine with containers that only have labels. removed is called
+// after each removal.
+type labelledEngine struct {
+	mu         sync.Mutex
+	containers map[string]map[string]string
+	removed    func()
+}
+
+func (e *labelledEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	path := strings.Split(r.URL.Path, "/")
+	id := path[min(3, len(path)-1)]
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.Method == http.MethodGet && id == "json":
+		var filters struct {
+			Label map[string]bool `json:"label"`
+		}
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
+		out := []any{}
+		for id, labels := range e.containers {
+			matches := true
+			for filter := range filters.Label {
+				name, value, valued := strings.Cut(filter, "=")
+				has, there := labels[name]
+				matches = matches && there && (!valued || has == value)
+			}
+			if matches {
+				out = append(out, map[string]any{"Id": id, "Labels": labels, "State": "exited"})
+			}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	case e.containers[id] == nil:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"no such container"}`))
+	case r.Method == http.MethodDelete:
+		delete(e.containers, id)
+		e.removed()
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": id, "Config": map[string]any{"Labels": e.containers[id]}, "State": map[string]any{}})
+	}
+}
+
+// Each container of a workspace takes Docker its time to remove. When the root goes meanwhile,
+// the others stay.
+func TestNoMoreContainersAreRemovedOnceTheRootHasGone(t *testing.T) {
+	for name, compose := range map[string]bool{"duplicates": false, "a compose project": true} {
+		t.Run(name, func(t *testing.T) {
+			folder, _ := definitionFixture(t, `{"image": "sample"}`)
+			l := newLeavingRoot(t, filepath.Dir(folder), 1)
+			engine := &labelledEngine{containers: map[string]map[string]string{}, removed: func() { l.wait("a removal") }}
+			for i := range 3 {
+				labels := map[string]string{"devcontainer.local_folder": folder}
+				if compose {
+					labels = map[string]string{"com.docker.compose.project": "sample", "com.docker.compose.service": fmt.Sprint("service-", i), "com.docker.compose.project.working_dir": folder}
+					if i == 0 {
+						labels["devcontainer.local_folder"] = folder
+					}
+				}
+				engine.containers[fmt.Sprintf("%064d", i+1)] = labels
+			}
+			srv := httptest.NewServer(engine)
+			t.Cleanup(srv.Close)
+			client, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+srv.Listener.Addr().String()), dockerclient.WithVersion("1.45"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			err = New(client, Options{Environ: func() []string { return nil }}).RemoveContainers(context.Background(), folder, l)
+			if !errors.As(err, new(*workspace.Unusable)) {
+				t.Errorf("the removal ended with %v", err)
+			}
+			if len(engine.containers) != 2 {
+				t.Errorf("%d of 3 containers are left", len(engine.containers))
+			}
+		})
+	}
+}

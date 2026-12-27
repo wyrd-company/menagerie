@@ -812,6 +812,9 @@ func (r *Runtime) removeWorkspaceContainers(ctx context.Context, folder string, 
 		if err != nil {
 			return err
 		}
+		if err := p.Here(); err != nil {
+			return err
+		}
 		fmt.Fprintf(p.Log(""), "removing container %s\n", shortID(info.ID))
 		if err := host.RemoveByID(ctx, info.ID); err != nil {
 			return fmt.Errorf("remove container %s: %w", shortID(info.ID), err)
@@ -832,6 +835,9 @@ func (r *Runtime) RemoveContainers(ctx context.Context, folder string, p Progres
 		return err
 	default:
 		for _, c := range project.Containers {
+			if err := p.Here(); err != nil {
+				return err
+			}
 			fmt.Fprintf(p.Log(""), "removing container %s\n", shortID(c.ID))
 			err := r.client.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
 			if err != nil && !dockerclient.IsErrNotFound(err) {

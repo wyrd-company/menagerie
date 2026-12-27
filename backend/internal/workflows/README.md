@@ -27,7 +27,7 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | Docker begins to start the container | yes | When Docker has started it. |
 | Docker has started the container | no | Before the feature lockfile is written. When the root went, the container is stopped again, because it can have the other folder. |
 | Docker stops the container | yes | Before the backup, and before the job ends. |
-| Docker removes the container | yes | Before the key is revoked. |
+| Docker removes the container | yes | Before the next container of the workspace, and before the key is revoked. |
 | a container begins to empty the folder | yes | When it has emptied it. |
 | a container has emptied the folder | no | Before the data say that nothing is left, and before the empty folder is removed. |
 | Xolotl issues the key | yes | Before the name is bound. |
