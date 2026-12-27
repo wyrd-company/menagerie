@@ -25,8 +25,10 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // Refs that keep Git history a template established before the workspace
@@ -70,9 +72,22 @@ func Init(folder, workspace string) error {
 	if len(entries) != 0 {
 		return fmt.Errorf("initialize repository: folder %s is not empty", folder)
 	}
-	_, err = git.PlainInitWithOptions(folder, &git.PlainInitOptions{
-		InitOptions: git.InitOptions{DefaultBranch: branch},
-	})
+	_, worktree, err := openFolder(folder)
+	if err != nil {
+		return fmt.Errorf("initialize repository: %w", err)
+	}
+	dot, err := worktree.Chroot(git.GitDirName)
+	if err != nil {
+		return fmt.Errorf("initialize repository: %w", err)
+	}
+	repo, err := git.InitWithOptions(filesystem.NewStorage(dot, cache.NewObjectLRUDefault()), worktree, git.InitOptions{DefaultBranch: branch})
+	if err != nil {
+		return fmt.Errorf("initialize repository: %w", err)
+	}
+	cfg, err := repo.Config()
+	if err == nil {
+		err = repo.Storer.SetConfig(cfg)
+	}
 	if err != nil {
 		return fmt.Errorf("initialize repository: %w", err)
 	}
@@ -330,7 +345,11 @@ func open(folder, workspace string) (*git.Repository, plumbing.ReferenceName, er
 	if err != nil {
 		return nil, "", err
 	}
-	repo, err := git.PlainOpen(folder)
+	opened, worktree, err := openFolder(folder)
+	if err != nil {
+		return nil, "", err
+	}
+	repo, err := opened.repository(worktree)
 	if err != nil {
 		return nil, "", fmt.Errorf("open workspace repository %s: %w", folder, err)
 	}
