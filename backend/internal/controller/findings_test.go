@@ -1,0 +1,193 @@
+package controller_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+)
+
+// TestAnEarlierCreateLeavesTheNameToALaterOne replays the end of a cancelled create
+// after another create took its name.
+func TestAnEarlierCreateLeavesTheNameToALaterOne(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		first := r.start("create", "alpha")
+		r.question("alpha")
+		if err := r.hosts.Cancel(r.Context(), first.ID()); err != nil {
+			r.Fatal(err)
+		}
+		second := r.start("create", "alpha")
+		r.question("alpha")
+		r.stopController()
+		r.startController()
+		r.connect()
+		r.whole(first.ID())
+		r.whole(second.ID())
+		if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || !exists {
+			r.Errorf("the later create lost its workspace: %v", err)
+		}
+		if err := r.hosts.Cancel(r.Context(), second.ID()); err != nil {
+			r.Fatal(err)
+		}
+		if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists {
+			r.Errorf("the later create keeps the name after its end: %v", err)
+		}
+	})
+}
+
+// TestAStartIsAnsweredWhenItsJobEndedUnseen has the agent say that the job ended,
+// and end itself before the job's events came.
+func TestAStartIsAnsweredWhenItsJobEndedUnseen(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		asked := r.ask("rebuild", "other")
+		start, _ := next[agentprotocol.StartJob](p)
+		p.returns(agentprotocol.Job{JobID: start.JobID, Workspace: "other", Operation: "rebuild", LastEventID: 2, Ended: true})
+		p.restarts()
+		s := r.result(asked)
+		if s.err != nil {
+			r.Fatal(s.err)
+		}
+		if snap := s.job.Snapshot(); snap.JobID != start.JobID || snap.State != jobs.Failed || snap.Error.Kind != "agent-restarted" {
+			r.Errorf("the job is %s", text(snap))
+		}
+		r.hears("failed rebuild other agent-restarted")
+	})
+}
+
+// TestAJobThatStartedOnRetryIsWatched loses the first command, so that the job is
+// in no hello.
+func TestAJobThatStartedOnRetryIsWatched(t *testing.T) {
+	inBubbleWith(t, 10*time.Minute, func(r *rig) {
+		r.lose(agentprotocol.Controller, "start-job")
+		asked := r.ask("rebuild", "alpha")
+		r.connect()
+		r.result(asked)
+		r.build("alpha", 1)
+		time.Sleep(11 * time.Minute)
+		r.hears(`long-running rebuild alpha in "build"`)
+	})
+}
+
+// TestARunningTimeIsOfOneClock runs an agent whose clock is an hour off.
+func TestARunningTimeIsOfOneClock(t *testing.T) {
+	for name, clock := range map[string]time.Duration{"behind": -time.Hour, "ahead": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			inBubbleWith(t, 10*time.Minute, func(r *rig) {
+				p := r.peerOn(otherHost)
+				p.clock = clock
+				asked := r.ask("rebuild", "other")
+				start, a := next[agentprotocol.StartJob](p)
+				a.with(agentprotocol.StartJobResult{JobID: start.JobID}, nil)
+				p.tells(start.JobID, "other", "rebuild", 1, "state", running)
+				r.result(asked)
+				time.Sleep(10*time.Minute - time.Second)
+				r.hears()
+				time.Sleep(time.Second)
+				r.hears(`long-running rebuild other in ""`)
+			})
+		})
+	}
+}
+
+// TestACancelIsAnsweredAsItsJobEnds loses the end of a job that the agent said it
+// cancelled, with the agent's process.
+func TestACancelIsAnsweredAsItsJobEnds(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		asked := r.ask("create", "other")
+		start, a := next[agentprotocol.StartJob](p)
+		a.with(agentprotocol.StartJobResult{JobID: start.JobID}, nil)
+		p.tells(start.JobID, "other", "create", 1, "state", waiting)
+		job := r.result(asked).job
+		cancelled := make(chan error, 1)
+		go func() { cancelled <- r.hosts.Cancel(r.Context(), job.ID()) }()
+		_, a = next[agentprotocol.CancelJob](p)
+		a.with(agentprotocol.CancelJobResult{}, nil)
+		p.restarts()
+		if len(cancelled) == 0 {
+			r.Fatal("the cancellation still waits")
+		}
+		err := <-cancelled
+		exists, dataErr := r.data.Exists(r.Context(), "other")
+		if snap := job.Snapshot(); dataErr != nil || err != nil || snap.State != jobs.Ended || exists {
+			r.Errorf("answered %v for a job that is %s, whose name is taken: %v", err, text(snap), exists)
+		}
+		r.hears()
+	})
+}
+
+// TestASelectionStaysQueuedWithoutItsManager has the manager go away while the
+// command waits for the connection, and the agent then refuse it as busy.
+func TestASelectionStaysQueuedWithoutItsManager(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		runner, _ := r.operation(r.Context(), agentprotocol.StartJob{Assignment: agentprotocol.Assignment{Workspace: "alpha"}})
+		if _, err := r.jobs.Start("alpha", "commit", runner); err != nil {
+			r.Fatal(err)
+		}
+		synctest.Wait()
+		r.lose(agentprotocol.Controller, "start-job")
+		ctx, leave := context.WithCancel(r.Context())
+		left := make(chan error, 1)
+		go func() { _, err := r.hosts.ApplyPolicies(ctx, "alpha"); left <- err }()
+		synctest.Wait()
+		leave()
+		if err := <-left; !errors.Is(err, context.Canceled) {
+			r.Errorf("answered %v", err)
+		}
+		r.connect()
+		r.end("alpha", nil)
+		all := r.jobs.All()
+		if len(all) != 2 || all[1].Snapshot().Operation != "apply-policies" {
+			r.Errorf("%d jobs ran, and none applied the policies", len(all))
+		}
+	})
+}
+
+// TestTheJobThatKeepsAWorkspaceBusyCanBeOpened delays the events of the job that a
+// refusal names.
+func TestTheJobThatKeepsAWorkspaceBusyCanBeOpened(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		old := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: "other-old", Operation: "start", LastEventID: 2, Ended: true}
+		p.returns(old)
+		_, replay := next[agentprotocol.JobEvents](p)
+		holder := agentprotocol.NewID()
+		p.tells(holder, "other", "commit", 1, "state", running)
+		asked := r.ask("rebuild", "other")
+		_, a := next[agentprotocol.StartJob](p)
+		a.with(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: holder})
+		if len(asked) == 1 {
+			if _, ok := r.hosts.Get(holder); !ok {
+				r.Error("the refusal names a job that is not shown")
+			}
+		}
+		replay.with(agentprotocol.JobEventsResult{LastEventID: 2}, nil)
+		var refused *agentprotocol.Error
+		if s := r.result(asked); !errors.As(s.err, &refused) || refused.ActiveJobID != holder {
+			r.Errorf("answered %v", s.err)
+		}
+		if _, ok := r.hosts.Get(holder); !ok {
+			r.Error("the job is not shown")
+		}
+	})
+}
+
+// TestAnAlertNobodyHeardIsSentAfterTheRestart drops the alert with the controller
+// that raised it.
+func TestAnAlertNobodyHeardIsSentAfterTheRestart(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		r.start("rebuild", "alpha")
+		r.deaf = true
+		r.end("alpha", errors.New("no space"))
+		r.stopController()
+		r.deaf = false
+		r.startController()
+		r.connect()
+		r.hears("failed rebuild alpha operation-failed")
+	})
+}

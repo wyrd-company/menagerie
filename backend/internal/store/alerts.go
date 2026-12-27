@@ -7,26 +7,27 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"slices"
 )
 
-// RecordAlert records that the alert event is sent for a job of a host, and
-// says whether it was not before.
-func (s *Store) RecordAlert(ctx context.Context, host, job, event string) (first bool, err error) {
+// AlertSent says that the delivery of the alert event was attempted for a job of a
+// host.
+func (s *Store) AlertSent(ctx context.Context, host, job, event string) (sent bool, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
-		result, err := t.exec(`INSERT INTO job_alerts (host, job, event) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, host, job, event)
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("Menagerie's data: %w", err)
-		}
-		first = n > 0
-		return nil
+		found, err := t.names(`SELECT event FROM job_alerts WHERE host = ? AND job = ? AND event = ?`, host, job, event)
+		sent = len(found) > 0
+		return err
 	})
-	return first && err == nil, err
+	return sent, err
+}
+
+// RecordAlert records that the delivery of the alert event was attempted for a
+// job of a host.
+func (s *Store) RecordAlert(ctx context.Context, host, job, event string) error {
+	return s.Update(ctx, func(t *Tx) error {
+		_, err := t.exec(`INSERT INTO job_alerts (host, job, event) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, host, job, event)
+		return err
+	})
 }
 
 // KeepAlerts forgets the alerts of a host's jobs but for those named, which its

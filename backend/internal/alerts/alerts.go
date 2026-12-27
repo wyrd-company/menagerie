@@ -91,6 +91,8 @@ type queued struct {
 	event string
 	jobID string
 	body  []byte
+	// attempted is told of the attempt.
+	attempted func()
 }
 
 // ValidURL accepts an http or https URL with a host. Its error never
@@ -129,11 +131,14 @@ func New(opts Options) (*Webhook, error) {
 	return w, nil
 }
 
-// JobFailed sends a job-failed alert.
-func (w *Webhook) JobFailed(s jobs.Snapshot) { w.send(EventJobFailed, s) }
+// JobFailed sends a job-failed alert. attempted is called once its delivery was
+// tried, whatever came of it, and never for an alert that is dropped before.
+func (w *Webhook) JobFailed(s jobs.Snapshot, attempted func()) { w.send(EventJobFailed, s, attempted) }
 
-// JobLongRunning sends a job-long-running alert.
-func (w *Webhook) JobLongRunning(s jobs.Snapshot) { w.send(EventJobLongRunning, s) }
+// JobLongRunning sends a job-long-running alert, as JobFailed does.
+func (w *Webhook) JobLongRunning(s jobs.Snapshot, attempted func()) {
+	w.send(EventJobLongRunning, s, attempted)
+}
 
 // Close stops new alerts and waits, up to the delivery time limit, for the
 // queued ones to be delivered. Those still queued then are dropped.
@@ -162,6 +167,7 @@ func (w *Webhook) run() {
 		err := errors.New("shutting down")
 		if w.stop.Err() == nil {
 			err = w.deliver(a.body)
+			a.attempted()
 		}
 		if err != nil {
 			w.logf("menagerie: %s alert for job %s not delivered: %v", a.event, a.jobID, err)
@@ -169,7 +175,7 @@ func (w *Webhook) run() {
 	}
 }
 
-func (w *Webhook) send(event string, s jobs.Snapshot) {
+func (w *Webhook) send(event string, s jobs.Snapshot, attempted func()) {
 	body, err := json.Marshal(Payload{
 		Event:     event,
 		JobID:     s.JobID,
@@ -190,7 +196,7 @@ func (w *Webhook) send(event string, s jobs.Snapshot) {
 		return
 	}
 	select {
-	case w.queue <- queued{event: event, jobID: s.JobID, body: body}:
+	case w.queue <- queued{event: event, jobID: s.JobID, body: body, attempted: attempted}:
 	default:
 		w.logf("menagerie: %s alert for job %s dropped: %d alerts already wait", event, s.JobID, QueueSize)
 	}

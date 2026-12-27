@@ -62,6 +62,8 @@ func refuse(status int, kind, format string, args ...any) error {
 // about it.
 type jobRequest struct {
 	JobRequest
+	// job is the ID of the job.
+	job string
 	// folders are the workspaces that have a folder.
 	folders []string
 	// allowed are the policies a create can choose.
@@ -174,7 +176,7 @@ func create(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 	case exists:
 		return nil, refuse(http.StatusConflict, KindWorkspaceExists, "workspace %s already exists in Menagerie's data: it is being created, or its folder is gone and it still holds a binding or a key, which its delete removes", req.Workspace)
 	}
-	if err := tx.BeginCreateFrom(req.Workspace, template.ID, backups.ID); err != nil {
+	if err := tx.BeginCreateFrom(req.Workspace, req.job, template.ID, backups.ID); err != nil {
 		return nil, err
 	}
 	if err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {
@@ -299,5 +301,8 @@ func (s *Server) start(ctx context.Context, req jobRequest) (*controller.Job, er
 	}
 	req.folders = folders
 	return s.opts.Hosts.Start(ctx, controller.Command{Workspace: req.Workspace, Operation: req.Operation,
-		Prepare: func(tx *store.Tx) (agentprotocol.Parameters, error) { return operations[req.Operation](tx, req) }})
+		Prepare: func(tx *store.Tx, job string) (agentprotocol.Parameters, error) {
+			req.job = job
+			return operations[req.Operation](tx, req)
+		}})
 }

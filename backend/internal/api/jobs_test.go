@@ -252,10 +252,10 @@ func TestACancelledCreateIsGoneWhenTheBrowserHearsIt(t *testing.T) {
 	if resp, data := f.do(t, "POST", "/api/jobs/"+other+"/cancel", ""); resp.StatusCode != http.StatusConflict || decode[errorBody](t, data).Error.Kind != "job-not-waiting" {
 		t.Errorf("a job that does not wait: %d %s", resp.StatusCode, data)
 	}
-	if err := f.data.BeginCreate(t.Context(), "new"); err != nil {
+	job := f.waiting(t, "new")
+	if err := f.data.BeginCreateFrom(t.Context(), "new", job, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	job := f.waiting(t, "new")
 	if resp, data := f.do(t, "POST", "/api/jobs/"+job+"/cancel", ""); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}

@@ -691,9 +691,9 @@ func TestTheNameOfACreateIsReleased(t *testing.T) {
 	})
 	t.Run("with its folder", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
-			r.start("create", "alpha")
+			job := r.start("create", "alpha")
 			r.do("alpha", func(*jobs.Run) {
-				if err := r.data.Created(context.Background(), "alpha"); err != nil {
+				if err := r.data.Created(context.Background(), "alpha", job.ID()); err != nil {
 					r.Error(err)
 				}
 			})

@@ -236,7 +236,7 @@ func TestImportTakesOverTheConfiguredRepositoryOnce(t *testing.T) {
 	if err := data.BeginCreate(ctx, "alpha"); err != nil {
 		t.Fatal(err)
 	}
-	if err := data.Created(ctx, "alpha"); err != nil {
+	if err := data.Created(ctx, "alpha", ""); err != nil {
 		t.Fatal(err)
 	}
 	var logged []string

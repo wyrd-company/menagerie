@@ -68,7 +68,7 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 	}
 	// Also when the job is cancelled by now: the mark says that the folder
 	// exists, and without it the end of the job gives the name back.
-	if err := c.w.opts.Data.Created(context.WithoutCancel(ctx), c.name); err != nil {
+	if err := c.w.opts.Data.Created(context.WithoutCancel(ctx), c.name, run.JobID()); err != nil {
 		return fmt.Errorf("%w; %s", err, c.recovery("holds nothing yet"))
 	}
 	if err := backup.Init(c.folder, c.name); err != nil {

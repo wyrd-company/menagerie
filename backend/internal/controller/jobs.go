@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"time"
 
@@ -35,17 +34,45 @@ type Command struct {
 	Workspace string
 	Operation string
 	// Prepare checks the request against the data, records what has to stand
-	// before the host is asked, and returns the operation's parameters. Its
-	// transaction also reads the workspace's assignment. Its error is Start's.
-	Prepare func(tx *store.Tx) (agentprotocol.Parameters, error)
+	// before the host is asked, and returns the operation's parameters. What it
+	// records belongs to the job. Its transaction also reads the workspace's
+	// assignment. Its error is Start's.
+	Prepare func(tx *store.Tx, job string) (agentprotocol.Parameters, error)
 }
 
 // Start has the agent of the workspace's host run a job, and returns it when it
-// has started. A refusal of the agent is an *agentprotocol.Error. A host that is
-// away is ErrOffline, and nothing is recorded then; so is one whose answer the
-// controller did not get before it stopped. When ctx ends first, the command goes
-// on without its caller.
+// has started, or has failed because the agent restarted. A refusal of the agent
+// is an *agentprotocol.Error. A host that is away is ErrOffline, and nothing is
+// recorded then; so is one whose answer the controller did not get before it
+// stopped. When ctx ends first, the command goes on without its caller.
 func (c *Controller) Start(ctx context.Context, command Command) (*Job, error) {
+	job, err := c.ask(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.settled(ctx, job); err != nil {
+		return nil, err
+	}
+	if job.refusal != nil {
+		return nil, c.openable(ctx, job, job.refusal)
+	}
+	return job, nil
+}
+
+// settled waits until it is decided whether there is a job to show.
+func (c *Controller) settled(ctx context.Context, job *Job) error {
+	select {
+	case <-job.decided:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.ctx.Done():
+		return ErrOffline
+	}
+}
+
+// ask sends a command, which is the controller's from then on.
+func (c *Controller) ask(ctx context.Context, command Command) (*Job, error) {
 	host := c.opts.HostOf(command.Workspace)
 	s, ok := c.sessions.Session(host)
 	if !ok {
@@ -53,7 +80,7 @@ func (c *Controller) Start(ctx context.Context, command Command) (*Job, error) {
 	}
 	start := agentprotocol.StartJob{JobID: agentprotocol.NewID(), Operation: command.Operation}
 	if err := c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
-		if start.Parameters, err = command.Prepare(tx); err != nil {
+		if start.Parameters, err = command.Prepare(tx, start.JobID); err != nil {
 			return err
 		}
 		start.Assignment, err = assignment(tx, command.Workspace)
@@ -61,157 +88,154 @@ func (c *Controller) Start(ctx context.Context, command Command) (*Job, error) {
 	}); err != nil {
 		return nil, err
 	}
-	job := c.newJob(start.JobID, command.Workspace, command.Operation, host, s.Hello().ProcessID)
+	job := c.newJob(asked, start.JobID, command.Workspace, command.Operation, host, s.Hello().ProcessID)
 	job.created = time.Now()
-	c.mu.Lock()
-	c.jobs[job.id] = job
-	c.mu.Unlock()
-	if !c.spawn(func() { c.command(job, s, start) }) {
-		return nil, ErrOffline
-	}
-	select {
-	case <-job.shown:
+	if _, ok := c.list(job); !ok {
+		c.keep(job)
+		c.happen(job, restarts, jobs.Event{}, nil)
 		return job, nil
-	case <-job.refused:
-		return nil, job.refusal
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.ctx.Done():
+	}
+	if !c.spawn(func() {
+		if _, err := request(c, job, s, start); err != nil && !errors.Is(err, errRestarted) && c.ctx.Err() == nil {
+			c.happen(job, isRefused, jobs.Event{}, err)
+		}
+	}) {
 		return nil, ErrOffline
 	}
+	return job, nil
 }
 
-// command sends a job's start-job until it is decided. Its first event then shows
-// a job that started.
-func (c *Controller) command(job *Job, s *agentsession.Session, start agentprotocol.StartJob) {
-	_, err := request(c.ctx, c, job, s, start)
-	if err == nil || errors.Is(err, errRestarted) || c.ctx.Err() != nil {
-		return
+// openable returns the refusal of a job once the job it names can be opened, and
+// without the name of one that never can.
+func (c *Controller) openable(ctx context.Context, job *Job, refusal error) error {
+	var busy *agentprotocol.Error
+	if !errors.As(refusal, &busy) || busy.ActiveJobID == "" {
+		return refusal
 	}
-	if err := c.release(job); err != nil {
-		c.opts.Logf("menagerie: %v", err)
+	unnamed := *busy
+	unnamed.ActiveJobID = ""
+	holder, ok := c.list(c.newJob(told, busy.ActiveJobID, job.workspace, "", job.host, job.process))
+	if !ok {
+		return &unnamed
 	}
-	c.forget(job)
-	job.refusal = err
-	close(job.refused)
+	if err := c.settled(ctx, holder); err != nil {
+		return err
+	}
+	if in, _ := holder.at(); in == gone {
+		return &unnamed
+	}
+	return refusal
 }
 
 // request makes a request about a job, in the session s and then in each that
-// follows while its reply is lost, until ctx ends. It is not made to another
-// process of the agent, which does not have the job: errRestarted.
-func request[R agentprotocol.Result](ctx context.Context, c *Controller, job *Job, s *agentsession.Session, params agentprotocol.ParamsFor[R]) (R, error) {
+// follows while its reply is lost, until the controller stops. It is not made to
+// another process of the agent, which does not have the job: errRestarted.
+func request[R agentprotocol.Result](c *Controller, job *Job, s *agentsession.Session, params agentprotocol.ParamsFor[R]) (R, error) {
 	var none R
 	for {
 		if s.Hello().ProcessID != job.process {
-			c.lose(job)
 			return none, errRestarted
 		}
-		result, err := agentsession.Call(ctx, s, params)
+		result, err := agentsession.Call(c.ctx, s, params)
+		if c.ctx.Err() != nil && err != nil {
+			return none, ErrOffline
+		}
 		if !errors.Is(err, agentsession.ErrEnded) {
 			return result, err
 		}
-		if s, err = c.await(ctx, job.host); err != nil {
-			return none, err
+		if s, err = c.await(c.ctx, job.host); err != nil {
+			return none, ErrOffline
 		}
 	}
-}
-
-// take gives a job its next event, and does what follows from its result.
-func (c *Controller) take(job *Job, event jobs.Event) {
-	if event.Type == jobs.EventResult && job.next(event.ID) {
-		err := c.release(job)
-		if c.ctx.Err() != nil {
-			// The next process of the controller asks for the event.
-			return
-		}
-		if err != nil {
-			c.opts.Logf("menagerie: %v", err)
-			job.mu.Lock()
-			job.unreleased = err
-			job.mu.Unlock()
-		}
-	}
-	if job.add(event) && event.Type == jobs.EventResult {
-		c.applyTo(job.workspace)
-	}
-}
-
-// lose ends a job whose agent's process is gone. A create's workspace stays,
-// because the folder may have been made.
-func (c *Controller) lose(job *Job) {
-	ended, unknown := job.lose(time.Now())
-	if unknown {
-		c.forget(job)
-	}
-	if ended {
-		c.applyTo(job.workspace)
-	}
-}
-
-// release gives the name of a create's workspace back, unless the create made
-// its folder.
-func (c *Controller) release(job *Job) error {
-	if job.operation != agentprotocol.OperationCreate {
-		return nil
-	}
-	if err := c.opts.Data.AbandonCreate(c.ctx, job.workspace); err != nil {
-		return errors.Join(errors.New("the name of workspace "+job.workspace+", whose create ended, could not be released"), err)
-	}
-	return nil
 }
 
 // Answer gives an interview job one answer and returns the interview's next
 // reply. The refusals are ErrNoJob, ErrNotWaiting, ErrOffline, an
 // *agentprotocol.Error of the agent, and agentprotocol.ErrTooLarge for an answer
-// that no message can carry, which leaves the job waiting.
+// that no message can carry, which leaves the job waiting. When ctx ends first,
+// the answer is given nevertheless.
 func (c *Controller) Answer(ctx context.Context, id string, session, submission json.RawMessage) (json.RawMessage, error) {
 	job, s, err := c.unfinished(id)
 	if err != nil {
 		return nil, err
 	}
-	result, err := request(ctx, c, job, s, agentprotocol.AnswerJob{JobID: id, AnswerID: agentprotocol.NewID(), Session: session, Submission: submission})
-	if errors.Is(err, errRestarted) {
+	var reply agentprotocol.AnswerJobResult
+	var refusal error
+	answered := make(chan struct{})
+	if !c.spawn(func() {
+		defer close(answered)
+		reply, refusal = request(c, job, s, agentprotocol.AnswerJob{JobID: id, AnswerID: agentprotocol.NewID(), Session: session, Submission: submission})
+	}) {
+		return nil, ErrOffline
+	}
+	select {
+	case <-answered:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if errors.Is(refusal, errRestarted) {
 		return nil, ErrNotWaiting
 	}
-	return result.Reply, err
+	return reply.Reply, refusal
 }
 
-// Cancel ends a job that waits for an answer, and returns when it has ended. One
-// request at a time cancels a job. The refusals are those of Answer, and any
-// other error says why the workspace of a create keeps its name.
+// Cancel ends a job that waits for an answer, and returns when it has ended so and
+// released what it reserved. One request at a time cancels a job. The refusals
+// are those of Answer, and any other error says why the name of a create is
+// still reserved. When ctx ends first, the job is cancelled nevertheless.
 func (c *Controller) Cancel(ctx context.Context, id string) error {
 	job, s, err := c.unfinished(id)
 	if err != nil {
 		return err
 	}
-	job.mu.Lock()
-	busy := job.cancelling
-	job.cancelling = true
-	job.mu.Unlock()
-	if busy {
+	if !job.cancel(true) {
 		return ErrNotWaiting
 	}
-	defer func() {
-		job.mu.Lock()
-		defer job.mu.Unlock()
-		job.cancelling = false
-	}()
-	if _, err := request(ctx, c, job, s, agentprotocol.CancelJob{JobID: id}); errors.Is(err, errRestarted) {
-		return ErrNotWaiting
-	} else if err != nil {
-		return err
+	refused := make(chan error, 1)
+	if !c.spawn(func() {
+		if _, err := request(c, job, s, agentprotocol.CancelJob{JobID: id}); err != nil {
+			job.cancel(false)
+			refused <- err
+			return
+		}
+		c.happen(job, saysCancelled, jobs.Event{}, nil)
+	}) {
+		return ErrOffline
 	}
-	// The result comes as an event of its own.
 	select {
 	case <-job.done:
+	case err := <-refused:
+		if !errors.Is(err, errRestarted) {
+			return err
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.ctx.Done():
 		return ErrOffline
 	}
-	job.mu.Lock()
-	defer job.mu.Unlock()
-	return job.unreleased
+	return job.howCancelled()
+}
+
+// cancel begins or gives up a request to cancel the job, and says whether it could
+// begin.
+func (j *Job) cancel(begin bool) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if begin && (j.cancelling || j.state != shown) {
+		return false
+	}
+	j.cancelling = begin
+	return true
+}
+
+// howCancelled is what a request to cancel the job came to, once it has ended.
+func (j *Job) howCancelled() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.view.State != jobs.Ended {
+		return ErrNotWaiting
+	}
+	return j.unreleased
 }
 
 // unfinished is a job that can be asked something, and the session to do it in.
@@ -220,7 +244,7 @@ func (c *Controller) unfinished(id string) (*Job, *agentsession.Session, error) 
 	if !ok {
 		return nil, nil, ErrNoJob
 	}
-	if _, ended := job.view(); ended {
+	if in, _ := job.at(); in != shown {
 		return nil, nil, ErrNotWaiting
 	}
 	s, ok := c.sessions.Session(job.host)
@@ -230,41 +254,22 @@ func (c *Controller) unfinished(id string) (*Job, *agentsession.Session, error) 
 	return job, s, nil
 }
 
-func (c *Controller) job(id string) (*Job, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	job, ok := c.jobs[id]
-	return job, ok
-}
-
 // Get returns the job with id, once it is shown.
 func (c *Controller) Get(id string) (*Job, bool) {
 	job, ok := c.job(id)
 	if !ok {
 		return nil, false
 	}
-	shown, _ := job.view()
-	return job, shown
-}
-
-func (c *Controller) forget(job *Job) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.jobs, job.id)
-}
-
-func (c *Controller) all() []*Job {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Collect(maps.Values(c.jobs))
+	in, _ := job.at()
+	return job, in.known()
 }
 
 // List returns every job that is shown, newest first.
 func (c *Controller) List() []jobs.Snapshot {
 	out := []jobs.Snapshot{}
 	for _, job := range c.all() {
-		if snap := job.Snapshot(); snap.LastEventID > 0 {
-			out = append(out, snap)
+		if in, _ := job.at(); in.known() {
+			out = append(out, job.Snapshot())
 		}
 	}
 	slices.SortFunc(out, func(a, b jobs.Snapshot) int {
@@ -280,85 +285,12 @@ func (c *Controller) Active(workspace string) (active jobs.Snapshot, ok bool) {
 		if job.workspace != workspace {
 			continue
 		}
-		if snap := job.Snapshot(); snap.LastEventID > 0 && snap.FinishedAt == nil && !snap.CreatedAt.Before(active.CreatedAt) {
+		if in, _ := job.at(); in != shown && in != cancelled {
+			continue
+		}
+		if snap := job.Snapshot(); !ok || snap.CreatedAt.After(active.CreatedAt) {
 			active, ok = snap, true
 		}
 	}
 	return active, ok
-}
-
-// ApplyPolicies starts an apply-policies on a workspace. While the workspace has
-// another job or its host is away it is queued instead, once for a workspace,
-// and no job is returned. It applies the selection of the moment it starts.
-func (c *Controller) ApplyPolicies(ctx context.Context, workspace string) (*Job, error) {
-	c.queue(workspace)
-	return c.applyQueued(ctx, workspace)
-}
-
-func (c *Controller) queue(workspace string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.queued[workspace] = true
-}
-
-func (c *Controller) dequeue(workspace string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	queued := c.queued[workspace]
-	delete(c.queued, workspace)
-	return queued
-}
-
-func (c *Controller) applyQueued(ctx context.Context, workspace string) (*Job, error) {
-	for c.dequeue(workspace) {
-		job, err := c.Start(ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies,
-			Prepare: func(*store.Tx) (agentprotocol.Parameters, error) { return agentprotocol.NoParameters{}, nil }})
-		var refused *agentprotocol.Error
-		busy := errors.As(err, &refused) && refused.ActiveJobID != ""
-		if !busy && !errors.Is(err, ErrOffline) {
-			return job, err
-		}
-		c.queue(workspace)
-		// What it waits for can have come before it was queued, and then
-		// nothing else starts it.
-		if busy {
-			before, ok := c.job(refused.ActiveJobID)
-			if !ok {
-				return nil, nil
-			}
-			if _, ended := before.view(); !ended {
-				return nil, nil
-			}
-		} else if _, ok := c.sessions.Session(c.opts.HostOf(workspace)); !ok {
-			return nil, nil
-		}
-	}
-	return nil, nil
-}
-
-// applyTo starts what is queued for a workspace.
-func (c *Controller) applyTo(workspace string) {
-	c.mu.Lock()
-	queued := c.queued[workspace]
-	c.mu.Unlock()
-	if !queued {
-		return
-	}
-	c.spawn(func() {
-		if _, err := c.applyQueued(c.ctx, workspace); err != nil && c.ctx.Err() == nil {
-			c.opts.Logf("menagerie: the policies of workspace %s were not applied: %v", workspace, err)
-		}
-	})
-}
-
-// applyOn starts what is queued for the workspaces of a host.
-func (c *Controller) applyOn(host string) {
-	c.mu.Lock()
-	queued := slices.Collect(maps.Keys(c.queued))
-	c.mu.Unlock()
-	for _, workspace := range queued {
-		if c.opts.HostOf(workspace) == host {
-			c.applyTo(workspace)
-		}
-	}
 }

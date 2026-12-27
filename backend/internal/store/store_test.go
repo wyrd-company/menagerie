@@ -215,7 +215,7 @@ func TestACreateIsKeptUntilItsFolderOrItsEnd(t *testing.T) {
 	if exists, _ := s.Exists(ctx, "alpha"); !exists {
 		t.Fatal("the list removed a create's data")
 	}
-	if err := s.AbandonCreate(ctx, "alpha"); err != nil {
+	if err := s.AbandonCreate(ctx, "alpha", ""); err != nil {
 		t.Fatal(err)
 	}
 	if exists, _ := s.Exists(ctx, "alpha"); exists {
@@ -225,10 +225,10 @@ func TestACreateIsKeptUntilItsFolderOrItsEnd(t *testing.T) {
 	if err := s.BeginCreate(ctx, "beta"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Created(ctx, "beta"); err != nil {
+	if err := s.Created(ctx, "beta", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AbandonCreate(ctx, "beta"); err != nil {
+	if err := s.AbandonCreate(ctx, "beta", ""); err != nil {
 		t.Fatal(err)
 	}
 	if exists, _ := s.Exists(ctx, "beta"); !exists {
@@ -391,5 +391,38 @@ func TestAnImportRunsOnceAndWholeOrNotAtAll(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("the import ran %d times", calls)
+	}
+}
+
+// TestACreateEndsOnlyItsOwnData begins a create of a name again after the first
+// was abandoned: what the first job does afterwards leaves the second's data.
+func TestACreateEndsOnlyItsOwnData(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := s.BeginCreateFrom(ctx, "alpha", "job-1", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginCreateFrom(ctx, "alpha", "job-2", "", ""); !errors.Is(err, ErrExists) {
+		t.Fatalf("a second create: %v", err)
+	}
+	if err := s.AbandonCreate(ctx, "alpha", "job-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginCreateFrom(ctx, "alpha", "job-2", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, of := range []string{"job-1", ""} {
+		if err := errors.Join(s.Created(ctx, "alpha", of), s.AbandonCreate(ctx, "alpha", of)); err != nil {
+			t.Fatal(err)
+		}
+		if claimed, err := s.Claimed(ctx, "alpha"); err != nil || !claimed {
+			t.Errorf("job %q ended another's create: %v", of, err)
+		}
+	}
+	if err := errors.Join(s.Created(ctx, "alpha", "job-2"), s.AbandonCreate(ctx, "alpha", "job-2")); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := s.Exists(ctx, "alpha"); err != nil || !exists {
+		t.Errorf("a create with its folder lost its data: %v", err)
 	}
 }

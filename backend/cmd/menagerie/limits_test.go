@@ -182,7 +182,7 @@ func TestTheConfigurationReachesTheRoles(t *testing.T) {
 	if opts.Alerts != controller.Alerts(webhook) || opts.LongRunning != 45*time.Minute {
 		t.Fatalf("options %+v", opts)
 	}
-	webhook.JobLongRunning(jobs.Snapshot{JobID: "j1", Workspace: "beta", Operation: "upgrade", State: jobs.Running})
+	webhook.JobLongRunning(jobs.Snapshot{JobID: "j1", Workspace: "beta", Operation: "upgrade", State: jobs.Running}, func() {})
 	if p := <-received; p.Console != "https://menagerie.example.test/workspaces/beta/upgrade?job=j1" {
 		t.Fatalf("console %s", p.Console)
 	}

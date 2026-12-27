@@ -8,6 +8,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,19 +19,22 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
-// ErrOffline means that a host's agent is not connected, or that its session
-// ended before a request that is not made again was answered.
+// ErrOffline means that a host's agent is not connected, that its session ended
+// before a request that is not made again was answered, or that the controller
+// stopped before that.
 var ErrOffline = errors.New("the host is not connected")
 
-// Alerts tells someone about a job. Its methods are called with the job's lock
-// held, so that a job's alerts arrive in the order of what raised them: they must
-// not block and must not call the Controller or the Job.
+// Alerts tells someone about a job. Its methods are called in the order of what
+// raised the alerts of a job. They must not block. attempted is called once the
+// delivery was tried, whatever came of it, and never for an alert that is dropped
+// before: such an alert is raised again by the next controller that gets the
+// job's events.
 type Alerts interface {
-	// JobFailed is called once for a job that ended failed.
-	JobFailed(jobs.Snapshot)
-	// JobLongRunning is called once for a job whose running time passed
+	// JobFailed is called for a job that ended failed.
+	JobFailed(snap jobs.Snapshot, attempted func())
+	// JobLongRunning is called for a job whose running time passed
 	// Options.LongRunning.
-	JobLongRunning(jobs.Snapshot)
+	JobLongRunning(snap jobs.Snapshot, attempted func())
 }
 
 // Options compose a Controller.
@@ -43,7 +48,7 @@ type Options struct {
 	// Data is what managers decided, which a command's assignment comes from.
 	Data *store.Store
 	// Alerts, when not nil, hears of failed jobs, and of those whose running
-	// time passed LongRunning when that is positive.
+	// time passed LongRunning when that is positive. It outlives the Controller.
 	Alerts      Alerts
 	LongRunning time.Duration
 	// Logf, when not nil, gets one line for each session that starts or ends,
@@ -61,15 +66,16 @@ type Controller struct {
 	lastCredentials map[string]agentprotocol.CredentialsResult
 	// requests has the function of each kind of request an agent makes.
 	requests agentsession.Requests
+	policies *policies
 	// running are the goroutines that spawn began.
 	running sync.WaitGroup
 
 	mu sync.Mutex
 	// arrived is closed, and replaced, when a session has opened.
 	arrived chan struct{}
-	jobs    map[string]*Job
-	// queued are the workspaces whose policies wait to be applied.
-	queued map[string]bool
+	// hosts are those whose session is there.
+	hosts map[string]*presence
+	jobs  map[string]*Job
 }
 
 // New returns a Controller no agent is connected to. When ctx ends, every
@@ -79,7 +85,8 @@ func New(ctx context.Context, opts Options) *Controller {
 		opts.Logf = func(string, ...any) {}
 	}
 	c := &Controller{ctx: ctx, opts: opts, requests: agentsession.Requests{}, lastCredentials: map[string]agentprotocol.CredentialsResult{},
-		arrived: make(chan struct{}), jobs: map[string]*Job{}, queued: map[string]bool{}}
+		arrived: make(chan struct{}), hosts: map[string]*presence{}, jobs: map[string]*Job{}}
+	c.policies = &policies{c: c, queued: map[string]*queued{}}
 	// Each kind of request gets its function here.
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
 		Version: opts.Version,
@@ -99,7 +106,7 @@ func New(ctx context.Context, opts Options) *Controller {
 func (c *Controller) Pipe(host string) agentsession.Dial { return c.sessions.Pipe(host) }
 
 // Wait waits, after the Controller's context ended, until every session has and
-// nothing uses the data any more.
+// nothing but an alert's attempted uses the data any more.
 func (c *Controller) Wait() {
 	c.sessions.Wait()
 	// spawn begins nothing from here on, and its lock says that nothing is half
@@ -136,10 +143,10 @@ func (c *Controller) await(ctx context.Context, host string) (*agentsession.Sess
 		}
 		select {
 		case <-arrived:
-		case <-ctx.Done():
-			return nil, ctx.Err()
 		case <-c.ctx.Done():
 			return nil, ErrOffline
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 }
@@ -165,15 +172,31 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 // process of the agent are gone, and of the others it says how far they are.
 func (c *Controller) starting(s *agentsession.Session) {
 	host, hello := s.Host(), s.Hello()
-	for _, job := range c.all() {
-		if job.host == host && job.process != hello.ProcessID {
-			c.lose(job)
+	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}}
+	for _, job := range hello.Jobs {
+		p.named[job.JobID] = job.LastEventID
+	}
+	// A job of an earlier process is in the list by now, and is settled here, or
+	// is not put there any more.
+	c.mu.Lock()
+	c.hosts[host] = p
+	c.mu.Unlock()
+	for _, job := range c.of(host) {
+		if job.process != p.process {
+			c.happen(job, restarts, jobs.Event{}, nil)
 		}
 	}
-	for _, known := range hello.Jobs {
-		if job := c.known(s, known.JobID, known.Workspace, known.Operation); job != nil {
-			job.await(known.LastEventID, known.Ended)
+	for _, named := range hello.Jobs {
+		if job := c.learn(s, named.JobID, named.Workspace, named.Operation); job != nil {
+			h := isNamed
+			if named.Ended {
+				h = isNamedEnded
+			}
+			c.happen(job, h, jobs.Event{}, nil)
 		}
+	}
+	for _, job := range c.of(host) {
+		c.watch(job)
 	}
 }
 
@@ -185,39 +208,115 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	c.arrived = make(chan struct{})
 	c.mu.Unlock()
 	ids := make([]string, 0, len(s.Hello().Jobs))
-	for _, known := range s.Hello().Jobs {
-		ids = append(ids, known.JobID)
-		job, ok := c.job(known.JobID)
+	for _, named := range s.Hello().Jobs {
+		ids = append(ids, named.JobID)
+		job, ok := c.job(named.JobID)
 		if !ok || job.host != s.Host() {
 			continue
 		}
-		after := job.last()
-		if after >= known.LastEventID {
+		_, next := job.at()
+		if next > named.LastEventID {
 			continue
 		}
-		if _, err := agentsession.Call(ctx, s, agentprotocol.JobEvents{JobID: known.JobID, After: after}); err != nil && ctx.Err() == nil {
-			c.opts.Logf("menagerie: host %s does not send the events of job %s: %v", s.Host(), known.JobID, err)
+		if _, err := agentsession.Call(ctx, s, agentprotocol.JobEvents{JobID: named.JobID, After: next - 1}); err != nil && ctx.Err() == nil {
+			c.opts.Logf("menagerie: host %s does not send the events of job %s: %v", s.Host(), named.JobID, err)
 		}
 	}
 	if err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
 		c.opts.Logf("menagerie: forgetting the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
-	c.applyOn(s.Host())
+	c.policies.tryOn(s.Host())
 }
 
 func (c *Controller) received(_ context.Context, s *agentsession.Session, report agentprotocol.Report) {
 	switch m := report.(type) {
 	case agentprotocol.JobEvent:
-		if job := c.known(s, m.JobID, m.Workspace, m.Operation); job != nil {
-			c.take(job, jobs.Event(m.Event))
+		job := c.learn(s, m.JobID, m.Workspace, m.Operation)
+		if job == nil {
+			return
 		}
+		h := getsEvent
+		if m.Event.Type == jobs.EventResult {
+			h = getsResult
+		}
+		c.happen(job, h, jobs.Event(m.Event), nil)
 	}
 }
 
 func (c *Controller) ended(s *agentsession.Session, _ error) {
-	for _, job := range c.all() {
-		if job.host == s.Host() {
-			job.leave()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.hosts, s.Host())
+}
+
+// learn is the job that the agent of s speaks of, which is gone until something
+// happens to it when the controller did not know it. An agent speaks for its own
+// host alone: not of a job of another or on another's workspace, nor of one of an
+// earlier process.
+func (c *Controller) learn(s *agentsession.Session, id, workspace, operation string) *Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	job := c.jobs[id]
+	if job == nil {
+		if c.opts.HostOf(workspace) != s.Host() {
+			return nil
 		}
+		job = c.newJob(gone, id, workspace, operation, s.Host(), s.Hello().ProcessID)
+		c.jobs[id] = job
 	}
+	if job.host != s.Host() || job.process != s.Hello().ProcessID {
+		return nil
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	if job.operation == "" {
+		job.operation = operation
+	}
+	return job
+}
+
+// list puts a job in the list, or returns the one of that ID that is there. It is
+// false for a job of a process that is gone by now, which nothing would settle.
+func (c *Controller) list(job *Job) (*Job, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if known := c.jobs[job.id]; known != nil {
+		return known, true
+	}
+	if p := c.hosts[job.host]; p != nil && p.process != job.process {
+		return job, false
+	}
+	c.jobs[job.id] = job
+	return job, true
+}
+
+func (c *Controller) job(id string) (*Job, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	job, ok := c.jobs[id]
+	return job, ok
+}
+
+// keep puts a job in the list whatever process it is of.
+func (c *Controller) keep(job *Job) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.jobs[job.id] = job
+}
+
+func (c *Controller) forget(job *Job) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.jobs, job.id)
+}
+
+func (c *Controller) all() []*Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Collect(maps.Values(c.jobs))
+}
+
+// of are the jobs of a host.
+func (c *Controller) of(host string) []*Job {
+	return slices.DeleteFunc(c.all(), func(job *Job) bool { return job.host != host })
 }

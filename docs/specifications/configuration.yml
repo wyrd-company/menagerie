@@ -126,9 +126,12 @@ description: >-
   raised, so a job's `job-long-running` alert is posted before its
   `job-failed` alert. Delivery never delays or fails a job: an alert
   raised while the queue is full is dropped with a log line. Each alert
-  gets one attempt with a 10 second time limit; a redirect ends the
+  gets one attempt with a 10 second time limit, and a second one only when the
+  service stopped before it recorded the first; a redirect ends the
   attempt and is not followed. At shutdown the service waits at most
-  10 seconds for the queue, and logs each alert it drops. A failed attempt
+  10 seconds for the queue, and logs each alert it drops. An alert dropped
+  without an attempt is raised again when the service starts again and the job's
+  agent still knows the job. A failed attempt
   writes one line to the service log that names only the failure:
   `timeout`, `transport error`, `redirect refused`, `status {code}` or
   `shutting down`. The URL can carry a credential, so it never appears in

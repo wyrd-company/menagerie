@@ -62,7 +62,7 @@ func TestJobFailedPostsThePayload(t *testing.T) {
 	defer srv.Close()
 	logs := &logLines{}
 	w := newWebhook(t, srv.URL+"/hook/"+secret, logs, 0)
-	w.JobFailed(failedSnapshot())
+	w.JobFailed(failedSnapshot(), func() {})
 	w.Close()
 	r := <-got
 	if r.Method != http.MethodPost || r.URL.Path != "/hook/"+secret || r.Header.Get("Content-Type") != "application/json" {
@@ -86,7 +86,7 @@ func TestJobLongRunningCarriesANullError(t *testing.T) {
 	}))
 	defer srv.Close()
 	w := newWebhook(t, srv.URL, &logLines{}, 0)
-	w.JobLongRunning(jobs.Snapshot{JobID: "j2", Workspace: "beta", Operation: "create", Phase: "generate", State: jobs.Running})
+	w.JobLongRunning(jobs.Snapshot{JobID: "j2", Workspace: "beta", Operation: "create", Phase: "generate", State: jobs.Running}, func() {})
 	w.Close()
 	var p Payload
 	if err := json.Unmarshal(<-bodies, &p); err != nil {
@@ -139,7 +139,7 @@ func TestDeliveryFailuresAreLoggedWithoutTheURL(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			logs := &logLines{}
 			w := newWebhook(t, tc.target, logs, 200*time.Millisecond)
-			w.JobFailed(failedSnapshot())
+			w.JobFailed(failedSnapshot(), func() {})
 			closed := make(chan struct{})
 			go func() { w.Close(); close(closed) }()
 			select {
@@ -181,9 +181,9 @@ func TestAlertsArriveInTheOrderSent(t *testing.T) {
 	var want []string
 	for i := range QueueSize / 2 {
 		s := jobs.Snapshot{JobID: fmt.Sprintf("j%d", i), Workspace: "alpha", Operation: "start", State: jobs.Running}
-		w.JobLongRunning(s)
+		w.JobLongRunning(s, func() {})
 		s.State = jobs.Failed
-		w.JobFailed(s)
+		w.JobFailed(s, func() {})
 		want = append(want, EventJobLongRunning+" "+s.JobID, EventJobFailed+" "+s.JobID)
 	}
 	w.Close()
@@ -222,7 +222,7 @@ func TestAFullQueueDropsTheAlert(t *testing.T) {
 	t.Cleanup(w.Close)
 	releaseHeld := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseHeld)
-	w.JobFailed(failedSnapshot())
+	w.JobFailed(failedSnapshot(), func() {})
 	select {
 	case <-arrived:
 	case <-time.After(5 * time.Second):
@@ -232,7 +232,7 @@ func TestAFullQueueDropsTheAlert(t *testing.T) {
 	go func() {
 		defer close(sent)
 		for range QueueSize + 1 {
-			w.JobFailed(failedSnapshot())
+			w.JobFailed(failedSnapshot(), func() {})
 		}
 	}()
 	select {
@@ -266,7 +266,7 @@ func TestCloseWaitsOneTimeLimit(t *testing.T) {
 	const limit = 500 * time.Millisecond
 	w := newWebhook(t, srv.URL, logs, limit)
 	for range 5 {
-		w.JobFailed(failedSnapshot())
+		w.JobFailed(failedSnapshot(), func() {})
 	}
 	start := time.Now()
 	w.Close()
@@ -285,7 +285,7 @@ func TestCloseEndsDelivery(t *testing.T) {
 	defer srv.Close()
 	w := newWebhook(t, srv.URL, &logLines{}, 0)
 	w.Close()
-	w.JobFailed(failedSnapshot())
+	w.JobFailed(failedSnapshot(), func() {})
 	w.Close()
 }
 
@@ -314,5 +314,50 @@ func TestConsoleURL(t *testing.T) {
 		if got := ConsoleURL(origin, jobs.Snapshot{JobID: "id+1", Workspace: "a b", Operation: op}); got != want {
 			t.Errorf("%s: %s, want %s", op, got, want)
 		}
+	}
+}
+
+// TestAnAlertSaysOnceItsDeliveryWasTried has alerts delivered, refused by the
+// webhook, dropped from a full queue, dropped by a shutdown and raised after it.
+func TestAnAlertSaysOnceItsDeliveryWasTried(t *testing.T) {
+	arrived, release := make(chan struct{}, 2*QueueSize), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer srv.Close()
+	var mu sync.Mutex
+	tried := map[string]int{}
+	raise := func(w *Webhook, name string) {
+		w.JobFailed(failedSnapshot(), func() {
+			mu.Lock()
+			defer mu.Unlock()
+			tried[name]++
+		})
+	}
+	w := newWebhook(t, srv.URL, &logLines{}, 100*time.Millisecond)
+	raise(w, "interrupted")
+	<-arrived
+	for range QueueSize {
+		raise(w, "queued")
+	}
+	raise(w, "dropped from the full queue")
+	w.Close()
+	raise(w, "raised after the end")
+	mu.Lock()
+	if tried["interrupted"] != 1 || tried["queued"] >= QueueSize || tried["dropped from the full queue"]+tried["raised after the end"] != 0 {
+		t.Errorf("tried %v", tried)
+	}
+	mu.Unlock()
+	close(release)
+	refused := newWebhook(t, srv.URL, &logLines{}, 0)
+	raise(refused, "refused")
+	refused.Close()
+	if tried["refused"] != 1 {
+		t.Errorf("tried %v", tried)
 	}
 }

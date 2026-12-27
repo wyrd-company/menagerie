@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -53,6 +54,14 @@ type rig struct {
 	failing func()
 	// ending holds the end of a cancelled job until it is closed, nil for none.
 	ending chan struct{}
+	// deaf drops each alert before anyone is told, as a webhook does that shuts
+	// down.
+	deaf bool
+	// unrecorded keeps back that an alert was attempted, in attempts.
+	unrecorded bool
+	attempts   []func()
+	// stopPeers disconnect the peers of the test.
+	stopPeers []func()
 }
 
 // otherHost is where the workspaces whose names begin with "other" are.
@@ -79,6 +88,9 @@ func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 		}
 		r := &rig{T: t, data: data, network: &controllertest.Network{}, watch: watch, folders: map[string]bool{}, scripts: map[string]chan func(*jobs.Run) (bool, error){}}
 		defer func() {
+			for _, stop := range r.stopPeers {
+				stop()
+			}
 			r.stopController()
 			r.stopAgent()
 			if err := data.Close(); err != nil {
@@ -247,10 +259,10 @@ func (r *rig) ask(operation, workspace string) <-chan started {
 }
 
 func (r *rig) command(operation, workspace string) controller.Command {
-	return controller.Command{Workspace: workspace, Operation: operation, Prepare: func(tx *store.Tx) (agentprotocol.Parameters, error) {
+	return controller.Command{Workspace: workspace, Operation: operation, Prepare: func(tx *store.Tx, job string) (agentprotocol.Parameters, error) {
 		switch operation {
 		case "create":
-			return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, tx.BeginCreateFrom(workspace, "", "")
+			return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, tx.BeginCreateFrom(workspace, job, "", "")
 		case "commit":
 			return agentprotocol.CommitParameters{Message: "docs: note"}, nil
 		}
@@ -352,23 +364,36 @@ func (r *rig) hears(want ...string) {
 // hearing records the alerts.
 type hearing struct{ r *rig }
 
-func (h hearing) JobFailed(s jobs.Snapshot) {
+func (h hearing) JobFailed(s jobs.Snapshot, attempted func()) {
 	if h.r.failing != nil {
 		h.r.failing()
 	}
 	h.r.mu.Lock()
 	defer h.r.mu.Unlock()
+	if h.r.deaf {
+		return
+	}
 	kind := "without an error"
 	if s.Error != nil {
 		kind = s.Error.Kind
 	}
 	h.r.alerts = append(h.r.alerts, fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, kind))
+	if h.r.unrecorded {
+		h.r.attempts = append(h.r.attempts, attempted)
+		return
+	}
+	attempted()
 }
 
-func (h hearing) JobLongRunning(s jobs.Snapshot) {
+func (h hearing) JobLongRunning(s jobs.Snapshot, attempted func()) {
 	h.r.mu.Lock()
 	defer h.r.mu.Unlock()
 	h.r.alerts = append(h.r.alerts, fmt.Sprintf("long-running %s %s in %q", s.Operation, s.Workspace, s.Phase))
+	if h.r.unrecorded {
+		h.r.attempts = append(h.r.attempts, attempted)
+		return
+	}
+	attempted()
 }
 
 // interviews is the agent's: an answer is given to the job of the workspace that
@@ -457,5 +482,18 @@ func (r *rig) speak(host string, hello agentprotocol.Hello) func(agentprotocol.R
 			r.Error(err)
 		}
 		synctest.Wait()
+	}
+}
+
+// refuseDeletes has the database refuse to remove any workspace from here on.
+func (r *rig) refuseDeletes() {
+	r.Helper()
+	db, err := sql.Open("sqlite", "file:"+r.data.Path()+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		r.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER kept BEFORE DELETE ON workspaces BEGIN SELECT RAISE(ABORT, 'kept'); END`); err != nil {
+		r.Fatal(err)
 	}
 }

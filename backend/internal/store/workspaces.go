@@ -331,19 +331,19 @@ func (s *Store) Claimed(ctx context.Context, name string) (claimed bool, err err
 // claims, being created or holding a name or a key, is ErrExists; the caller
 // has found no folder, so any other data of that name is replaced.
 func (s *Store) BeginCreate(ctx context.Context, name string) error {
-	return s.BeginCreateFrom(ctx, name, "", "")
+	return s.BeginCreateFrom(ctx, name, "", "", "")
 }
 
 // BeginCreateFrom begins a create, as BeginCreate does, of a workspace of
 // the registered template id that backs up to the registered backup
-// repository backups, so that neither can be removed while the create runs;
-// "" names none.
-func (s *Store) BeginCreateFrom(ctx context.Context, name, template, backups string) error {
-	return s.Update(ctx, func(t *Tx) error { return t.BeginCreateFrom(name, template, backups) })
+// repository backups, so that neither can be removed while the create runs. The
+// data belongs to the create's job until it made the folder. "" names none.
+func (s *Store) BeginCreateFrom(ctx context.Context, name, job, template, backups string) error {
+	return s.Update(ctx, func(t *Tx) error { return t.BeginCreateFrom(name, job, template, backups) })
 }
 
 // BeginCreateFrom begins a create; see Store.BeginCreateFrom.
-func (t *Tx) BeginCreateFrom(name, template, backups string) error {
+func (t *Tx) BeginCreateFrom(name, job, template, backups string) error {
 	claimed, err := t.Claimed(name)
 	if err != nil {
 		return err
@@ -364,8 +364,8 @@ func (t *Tx) BeginCreateFrom(name, template, backups string) error {
 	if _, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name); err != nil {
 		return err
 	}
-	_, err = t.exec(`INSERT INTO workspaces (name, creating, template, backup_repository) VALUES (?, 1, ?, ?)`,
-		name, nullable(template), nullable(backups))
+	_, err = t.exec(`INSERT INTO workspaces (name, creating, created_by, template, backup_repository) VALUES (?, 1, ?, ?, ?)`,
+		name, nullable(job), nullable(template), nullable(backups))
 	return err
 }
 
@@ -388,26 +388,28 @@ func (s *Store) Unknown(ctx context.Context, folders []string) (unknown []string
 	return unknown, err
 }
 
-// Created ends a workspace's being-created mark, once its create made the
-// folder.
-func (s *Store) Created(ctx context.Context, name string) error {
+// Created ends the being-created mark of the workspace that a create's job began,
+// once it made the folder.
+func (s *Store) Created(ctx context.Context, name, job string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE workspaces SET creating = 0 WHERE name = ?`, name)
+		_, err := t.exec(`UPDATE workspaces SET creating = 0 WHERE name = ? AND created_by IS ?`, name, nullable(job))
 		return err
 	})
 }
 
-// AbandonCreate removes the data of a workspace whose create ended before it
-// made the folder. A workspace that is not being created, or that holds a name
-// or a key, keeps its data.
-func (s *Store) AbandonCreate(ctx context.Context, name string) error {
-	return s.Update(ctx, func(t *Tx) error { return t.abandon(name) })
+// AbandonCreate removes the data of the workspace that a create's job began, when
+// the job ended before it made the folder. A workspace that is not being created,
+// that another job creates, or that holds a name or a key, keeps its data.
+func (s *Store) AbandonCreate(ctx context.Context, name, job string) error {
+	return s.Update(ctx, func(t *Tx) error {
+		return t.abandon(name, ` AND created_by IS ?`, nullable(job))
+	})
 }
 
-func (t *Tx) abandon(name string) error {
+func (t *Tx) abandon(name, whose string, args ...any) error {
 	_, err := t.exec(`DELETE FROM workspaces WHERE name = ? AND creating = 1
 		AND NOT EXISTS (SELECT 1 FROM container_names WHERE workspace = workspaces.name)
-		AND NOT EXISTS (SELECT 1 FROM xolotl_keys WHERE workspace = workspaces.name)`, name)
+		AND NOT EXISTS (SELECT 1 FROM xolotl_keys WHERE workspace = workspaces.name)`+whose, append([]any{name}, args...)...)
 	return err
 }
 
@@ -427,7 +429,7 @@ func (s *Store) EndCreates(ctx context.Context, folderExists func(name string) b
 				}
 				continue
 			}
-			if err := t.abandon(name); err != nil {
+			if err := t.abandon(name, ""); err != nil {
 				return err
 			}
 			removed = append(removed, name)
