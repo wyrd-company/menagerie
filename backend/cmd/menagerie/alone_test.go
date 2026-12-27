@@ -186,6 +186,22 @@ func TestCommitsAreBackedUpWithoutTheController(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(body)
 	}
+	// The workspace root is away, and an empty folder is in its place.
+	if err := errors.Join(os.Rename(dir, dir+".away"), os.Mkdir(dir, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	ran := len(manager.List())
+	if status, body := ask("alpha"); status != http.StatusConflict || !strings.Contains(body, `"workspace-busy"`) || strings.Contains(body, "activeJobId") {
+		t.Errorf("a commit without the workspace root: %d %s", status, body)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 || len(manager.List()) != ran {
+		t.Errorf("a commit without the workspace root leaves %v, %v, and the jobs %+v", left, err, manager.List())
+	}
+	if err := errors.Join(os.Remove(dir), os.Rename(dir+".away", dir)); err != nil {
+		t.Fatal(err)
+	}
+
+	// It is back.
 	write("alpha", "notes.txt", "two\n")
 	if status, body := ask("alpha"); status != http.StatusOK || !strings.Contains(body, `"pushed":true`) {
 		t.Errorf("a commit through the socket: %d %s", status, body)

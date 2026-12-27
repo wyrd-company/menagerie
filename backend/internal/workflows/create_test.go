@@ -12,11 +12,13 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	git "github.com/go-git/go-git/v5"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -408,9 +410,31 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 	if !strings.Contains(logText(job), "backing up to Backups (backups)") {
 		t.Fatalf("log:\n%s", logText(job))
 	}
+	// The host looks for the folder, and it is not there: a folder of the name that someone
+	// makes would be of another workspace. The one that the create makes is not.
+	id := func() (id string) {
+		t.Helper()
+		if err := w.data.Update(ctx, func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID("alpha"); return err }); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}()
+	for ended := ""; ended != id; time.Sleep(time.Millisecond) {
+		if _, err := w.own.Gone(ctx, "alpha", agentstore.Folder{}); err != nil {
+			t.Fatal(err)
+		}
+		holding, err := w.own.Holding(ctx, "alpha")
+		if err != nil || t.Context().Err() != nil {
+			t.Fatal(err, t.Context().Err())
+		}
+		ended = holding.Ended
+	}
 	w.answer(t, job, sessionAsking)
 	if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
 		t.Fatalf("%+v\n%s", snap.Error, logText(job))
+	}
+	if holding, err := w.own.Holding(ctx, "alpha"); err != nil || holding.Folder.ID != id || holding.Ended != "" {
+		t.Errorf("the host holds %+v, %v", holding, err)
 	}
 
 	other, err := w.data.RegisterBackupRepository(ctx, store.BackupRepository{Name: "Other", URL: filepath.Join(t.TempDir(), "other.git")})

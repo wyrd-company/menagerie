@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -223,19 +224,24 @@ func TestACreateOfANameWhoseCreateFailedEnds(t *testing.T) {
 // is sent again after what the agent reported is recorded, and whoever asked then gets the
 // refusal. The next command begins anew.
 func TestACommandOnWhichTheTwoDoNotAgreeEnds(t *testing.T) {
-	for database, begins := range map[string]func(r *rig) func(){"": func(*rig) func() { return func() {} }, "while the data is busy": (*rig).locked} {
+	for database, begins := range map[string]func(r *rig) func(){"": func(*rig) func() { return func() {} }, "while the data is busy": (*rig).locked, "while the data is slow": (*rig).occupied} {
 		t.Run(database, func(t *testing.T) {
 			amongPeers(t, func(r *rig) {
 				p := r.peerOn(otherHost)
 				r.has(mine)
-				refusal := &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "this host has a newer Xolotl key"}
-				for range 2 {
+				refusal := &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "this host has newer values"}
+				reported := 0
+				value := func() string { return "value-" + strconv.Itoa(reported) }
+				for range 4 {
 					asked := r.ask("rebuild", mine)
 					for i := range 3 {
-						_, a := next[agentprotocol.StartJob](p)
+						command, a := next[agentprotocol.StartJob](p)
+						if has := command.Assignment.Values; reported > 0 && has[value()] == "" {
+							r.Errorf("command %d has the values %v, and the host reported %s before", i+1, has, value())
+						}
 						over := begins(r)
-						key := "workspaces/" + strings.Repeat("k", i+1)
-						p.sends(agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: mine, State: "stopped", XolotlKey: &key}})
+						reported++
+						p.sends(agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: mine, State: "stopped", Values: map[string]string{value(): mine}}})
 						a.with(nil, refusal)
 						synctest.Wait()
 						if database != "" && i < 2 && len(p.asked) != 0 {
