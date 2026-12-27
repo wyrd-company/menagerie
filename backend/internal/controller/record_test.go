@@ -345,6 +345,30 @@ func TestAJobThatIsRecordedHasSucceeded(t *testing.T) {
 	})
 }
 
+// TestARefusalOfARecordIsKept has an agent ask for a repository that is registered only after
+// that. The job gets the answer that it had, on which its agent may have acted.
+func TestARefusalOfARecordIsKept(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		request := agentprotocol.RecordBackupRepository{JobID: agentprotocol.NewID(), Workspace: mine, WorkspaceID: r.idOf(mine), RepositoryID: "later", URL: "https://git.example.test/later.git"}
+		_, err := p.records(request)
+		var refused *agentprotocol.Error
+		if !errors.As(err, &refused) || refused.Kind != "unknown-backup-repository" {
+			r.Fatalf("answered %v", err)
+		}
+		if b := r.repositories("later")[0]; b.ID != request.RepositoryID || b.URL != request.URL {
+			r.Fatalf("registered as %+v", b)
+		}
+		if _, again := p.records(request); again == nil || again.Error() != err.Error() {
+			r.Errorf("again it is answered %v, and first %v", again, err)
+		}
+		if b, has, err := r.data.WorkspaceBackupRepository(r.Context(), mine); err != nil || has {
+			r.Errorf("the workspace backs up to %s, %v", b.ID, err)
+		}
+	})
+}
+
 // TestARecordIsOfTheWorkspaceThatWasMoved has another folder come in the place of the workspace
 // before the controller hears that its backups moved. The one that has the name by then does not
 // get the backup repository, in which the branch of that name has the backups of the one that

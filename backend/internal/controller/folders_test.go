@@ -342,9 +342,15 @@ var comesToAnEnd = map[string]func(r *rig){
 	"it finds the folder": func(r *rig) {
 		r.end("alpha", &jobs.Failure{Kind: "workspace-exists", Err: errors.New("someone made it")})
 	},
-	"it says that it succeeded":   func(r *rig) { r.end("alpha", nil) },
-	"its agent restarts":          (*rig).restartAgent,
-	"both sides restart":          func(r *rig) { r.stopController(); r.startController(); r.restartAgent() },
+	"it says that it succeeded": func(r *rig) { r.end("alpha", nil) },
+	"its agent restarts":        (*rig).restartAgent,
+	"both sides restart":        func(r *rig) { r.stopController(); r.startController(); r.restartAgent() },
+	"it fails without the root": func(r *rig) {
+		back := r.unmount()
+		r.end("alpha", errors.New("gone"))
+		time.Sleep(5 * time.Second)
+		back()
+	},
 	"it fails while nobody hears": func(r *rig) { r.network.Cut(); r.end("alpha", errors.New("gone")); r.connect() },
 	"it fails, and the controller restarts": func(r *rig) {
 		r.stopController()

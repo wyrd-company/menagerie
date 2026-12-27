@@ -707,6 +707,23 @@ func TestWhatHappensToAName(t *testing.T) {
 	}
 }
 
+// TestAFolderThatAnInventoryLeavesOutIsNotFound has the folder go whose name another host's
+// workspace has, and its host say so with a whole inventory. When the name is free later, there
+// is nothing to find.
+func TestAFolderThatAnInventoryLeavesOutIsNotFound(t *testing.T) {
+	inNaming(t, func(*naming) {}, func(n *naming) {
+		here, there := n.peers[controllertest.Host], n.peers[otherHost]
+		here.inventories("something")
+		there.inventories("something")
+		there.inventories("nothing")
+		here.inventories("nothing")
+		synctest.Wait()
+		if got := n.is(); got != "free" {
+			n.Errorf("the name is %s", got)
+		}
+	})
+}
+
 // TestAWorkspaceThatIsFoundWhenItsNameGetsFreeBacksUpNowhere has the workspace that kept a
 // name from another host's folder go.
 func TestAWorkspaceThatIsFoundWhenItsNameGetsFreeBacksUpNowhere(t *testing.T) {

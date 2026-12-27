@@ -159,16 +159,12 @@ func TestASelectionStaysQueuedWithoutItsManager(t *testing.T) {
 	})
 }
 
-// TestTheJobThatKeepsAWorkspaceBusyCanBeOpened delays the events of the job that a
-// refusal names.
+// TestTheJobThatKeepsAWorkspaceBusyCanBeOpened has the first event of the job that a refusal
+// names come after the refusal.
 func TestTheJobThatKeepsAWorkspaceBusyCanBeOpened(t *testing.T) {
 	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
-		old := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: "other-old", Operation: "start", LastEventID: 2, Ended: true}
-		p.returns(old)
-		_, replay := next[agentprotocol.JobEvents](p)
 		holder := agentprotocol.NewID()
-		p.tells(holder, "other", "commit", 1, "state", running)
 		asked := r.ask("rebuild", "other")
 		_, a := next[agentprotocol.StartJob](p)
 		a.with(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: holder})
@@ -177,7 +173,7 @@ func TestTheJobThatKeepsAWorkspaceBusyCanBeOpened(t *testing.T) {
 				r.Error("the refusal names a job that is not shown")
 			}
 		}
-		replay.with(agentprotocol.JobEventsResult{LastEventID: 2}, nil)
+		p.tells(holder, "other", "commit", 1, "state", running)
 		var refused *agentprotocol.Error
 		if s := r.result(asked); !errors.As(s.err, &refused) || refused.ActiveJobID != holder {
 			r.Errorf("answered %v", s.err)

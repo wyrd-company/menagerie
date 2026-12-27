@@ -138,10 +138,17 @@ func TestARootThatWasReplacedOnPurposeIsAccepted(t *testing.T) {
 }
 
 // TestTheFileIsRemovedFromTheHostsOwnRoot has someone make the file in the root that is the
-// host's already, as after the disk that was missing is back. The next listing removes it. One
-// that cannot be removed says nothing, and hides no workspace.
+// host's already, as after the disk that was missing is back. The next listing removes it, and so
+// does a look at one workspace before that. One that cannot be removed says nothing, and hides no
+// workspace. All the while the data say when the root was last there.
 func TestTheFileIsRemovedFromTheHostsOwnRoot(t *testing.T) {
-	for name, stays := range map[string]bool{"it goes": false, "it cannot be removed": true} {
+	for name, c := range map[string]struct{ looks, stays bool }{
+		"the next listing removes it":    {},
+		"a look at a workspace does":     {looks: true},
+		"it cannot be removed":           {stays: true},
+		"it cannot be removed by a look": {looks: true, stays: true},
+	} {
+		stays := c.stays
 		t.Run(name, func(t *testing.T) {
 			if stays && os.Getuid() == 0 {
 				t.Skip("root removes a file from any folder")
@@ -154,14 +161,21 @@ func TestTheFileIsRemovedFromTheHostsOwnRoot(t *testing.T) {
 					r.ok(os.Chmod(r.root.Path(), 0o555))
 					defer func() { r.ok(os.Chmod(r.root.Path(), 0o755)) }()
 				}
-				r.containers <- "alpha"
-				time.Sleep(3 * time.Second)
+				if c.looks {
+					r.containers <- "alpha"
+					synctest.Wait()
+				} else {
+					time.Sleep(3 * time.Second)
+				}
 				if _, err := os.Lstat(r.folder(workspace.AcceptName)); os.IsNotExist(err) == stays {
 					r.Errorf("the file: %v", err)
 				}
 				r.wants("then", "")
 				time.Sleep(3 * time.Minute)
 				r.wants("and later", "")
+				if known, err := r.data.Known(r.Context()); err != nil || time.Since(known.Seen) > agentstore.SeenEvery+3*time.Second {
+					r.Errorf("the root was last seen %s ago, %v", time.Since(known.Seen), err)
+				}
 			}, func(r *rig) {
 				r.makes("alpha")
 				r.assigned(assignment("alpha"))

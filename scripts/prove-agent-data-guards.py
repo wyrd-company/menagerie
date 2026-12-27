@@ -86,7 +86,7 @@ MUTANTS = [
     ("a-create-nobody-can-send-is-stranded", SESSIONS, "\tc.strand(hello, host)\n", "", TABLE),
     ("a-create-of-another-process-is-not", REPORTS, " || create.Process != hello.ProcessID", "", TABLE),
     ("a-create-whose-job-is-named-is-not", REPORTS, " || named[create.Job]", "", TABLE),
-    ("an-inventory-says-what-is-gone", NAMES, "\tfor _, r := range before {\n\t\tmissing[r.Workspace] = true\n\t}\n", "\t_ = before\n", TABLE),
+    ("an-inventory-says-what-is-gone", NAMES, "\tfor _, r := range before {\n\t\tmissing[r.Workspace] = true\n\t}\n", "\t_ = before\n", "TestAFolderThatAnInventoryLeavesOutIsNotFound"),
     ("a-released-name-goes-to-who-has-a-folder", NAMES, "\tif i < 0 {\n\t\treturn out, nil\n\t}\n", "\tif i < 0 || x.host == \"\" || x.host != reports[i].Host {\n\t\treturn out, nil\n\t}\n", TABLE),
     ("a-name-is-taken-in-one-transaction", WORKSPACES, "\tif exists {\n", "\tif false && exists {\n", "TestTwoCreatesOfOneNameOnTwoHostsGiveOneWorkspace", CONTROLLER),
     # What a report gives.
@@ -207,7 +207,7 @@ MUTANTS = [
     # A move of the backups.
     ("answered-once-the-host-knows", REPORTS, "\treturn none, c.assign(ctx, s)\n", "\tgo func() { _ = c.assign(ctx, s) }()\n\treturn none, nil\n", MOVED),
     ("recorded-once", ASSIGNER, "\tif asked {\n", "\tif asked && before.Refusal != \"\" {\n", MOVED),
-    ("a-refusal-is-kept", ASSIGNER, "\t\tvar refusal agentprotocol.Error\n\t\treturn &refusal, json.Unmarshal([]byte(before.Refusal), &refusal)\n", "\t\treturn setRepository(tx, host, p)\n", "TestARecordIsOfAWorkspaceOfItsHost"),
+    ("a-refusal-is-kept", ASSIGNER, "\t\tvar refusal agentprotocol.Error\n\t\treturn &refusal, json.Unmarshal([]byte(before.Refusal), &refusal)\n", "\t\treturn setRepository(tx, host, p)\n", "TestARefusalOfARecordIsKept"),
     ("a-record-is-of-its-own-host", ASSIGNER, "\tif on != host || id", "\tif false && on != host || id", "TestARecordIsOfAWorkspaceOfItsHost"),
     ("and-of-the-workspace-that-was-moved", ASSIGNER, " || id != p.WorkspaceID {", " || false && id != p.WorkspaceID {", "TestARecordIsOfTheWorkspaceThatWasMoved"),
     ("a-recorded-job-has-succeeded", LIFE, "\tif recorded {\n", "\tif false {\n", RESTARTED),

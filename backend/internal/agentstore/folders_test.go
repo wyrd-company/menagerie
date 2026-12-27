@@ -345,7 +345,9 @@ func TestAnOperatorAcceptsAnotherRoot(t *testing.T) {
 		r := begin(t)
 		r.is("mountpoint")
 		r.looks("the folder below the disk", true)
-		must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+		// Its own times say nothing: they can be those of a file that it was copied from.
+		later := time.Now().Add(time.Hour)
+		must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644), os.Chtimes(filepath.Join(r.path, file), later, later))
 		// The disk is mounted before anybody looks again, and the file is below it from then on.
 		time.Sleep(3 * coarseClock)
 		r.is("first")

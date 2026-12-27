@@ -414,7 +414,7 @@ func TestALookThatAnswersAtTheLastMomentIsNotTakenBack(t *testing.T) {
 				time.Sleep(10 * time.Second)
 			}
 		})
-		for range 50 {
+		for range 200 {
 			r.again()
 			time.Sleep(25 * time.Second) // One that began before can be under way.
 			if got := said(r.reports()); !strings.HasSuffix(strings.TrimSuffix(got, "]"), "alpha=no-container") {
