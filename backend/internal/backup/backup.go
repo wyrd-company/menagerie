@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -152,10 +153,18 @@ func RecordCreateCommit(folder string, commit plumbing.Hash) error {
 }
 
 // createUnfinished reports whether folder's create has not had its first
-// backup.
-func createUnfinished(folder string) bool {
+// backup. A marker that cannot be read says nothing: taken for none, the next push would
+// replace a deleted workspace's branch without keeping it.
+func createUnfinished(folder string) (bool, error) {
 	_, err := os.Lstat(markerPath(folder))
-	return err == nil
+	switch {
+	case err == nil:
+		return true, nil
+	// A .git that is a file, and names a folder elsewhere, has no marker.
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return false, nil
+	}
+	return false, fmt.Errorf("read the unfinished create: %w", err)
 }
 
 // Commit is the result of a backup commit.
@@ -589,8 +598,8 @@ func CreatePending(folder, workspace string) (bool, error) {
 	} else if err != nil {
 		return false, err
 	}
-	if createUnfinished(folder) {
-		return true, nil
+	if unfinished, err := createUnfinished(folder); err != nil || unfinished {
+		return unfinished, err
 	}
 	repo, branch, err := open(folder, workspace)
 	if errors.Is(err, git.ErrRepositoryNotExists) {

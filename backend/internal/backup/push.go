@@ -62,7 +62,10 @@ func (r *Remote) Push(ctx context.Context, folder, workspace string, progress io
 	if _, err := repo.Reference(branch, false); err != nil {
 		return false, fmt.Errorf("workspace branch %s has no commit: %w", branch.Short(), err)
 	}
-	unfinished := createUnfinished(folder)
+	unfinished, err := createUnfinished(folder)
+	if err != nil {
+		return false, err
+	}
 	if unfinished {
 		archived, err := r.Archive(ctx, folder, workspace, time.Now(), progress)
 		if err != nil {
