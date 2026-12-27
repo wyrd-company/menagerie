@@ -566,8 +566,14 @@ func TestOneRequestAtATimeCancelsAJob(t *testing.T) {
 			r.Errorf("the first is answered before the job ended: %v", <-first)
 		}
 		close(r.ending)
-		if err := <-first; err != nil {
-			r.Errorf("the first: %v", err)
+		synctest.Wait()
+		select {
+		case err := <-first:
+			if err != nil {
+				r.Errorf("the first: %v", err)
+			}
+		default:
+			r.Error("the first still waits")
 		}
 	})
 }
