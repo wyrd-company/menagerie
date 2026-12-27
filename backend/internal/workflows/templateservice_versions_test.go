@@ -13,10 +13,7 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
-	"github.com/wyrd-company/menagerie/backend/internal/templates"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // templateVersions reads a template as the API lists it.
@@ -76,18 +73,13 @@ func TestVersionsAreFoundOnTheScheduleAndOnRequestWithNoRestart(t *testing.T) {
 	if status, body := a.post(t, "/api/templates", `{"name":"Found","address":"`+kit+`"}`); status != http.StatusCreated {
 		t.Fatalf("register: %d %s", status, body)
 	}
-	root, err := workspace.NewRoot(a.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := &registry.Registry{Data: a.data, Templates: templates.New(a.socket), Root: root}
 	ctx, cancel := context.WithCancel(context.Background())
 	ticks := make(chan time.Time)
 	logged := &lockedText{}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		reg.Schedule(ctx, ticks, func(format string, args ...any) { fmt.Fprintf(logged, format+"\n", args...) })
+		a.registry.Schedule(ctx, ticks, func(format string, args ...any) { fmt.Fprintf(logged, format+"\n", args...) })
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	waitUntil(t, "the check at start", func() bool {
