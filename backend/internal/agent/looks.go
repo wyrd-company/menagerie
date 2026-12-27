@@ -34,8 +34,8 @@ const (
 	// bindingWait is how long Wyrwood may take of a look, so that a start with a Wyrwood
 	// that does not answer is not kept waiting, as its first inventory waits for the looks.
 	bindingWait = 3 * time.Second
-	// bindingEvery is how often Wyrwood is asked again for a binding that it could not say.
-	bindingEvery = time.Minute
+	// againEvery is how often a workspace is looked at again that a look did not find whole.
+	againEvery = time.Minute
 )
 
 // looks is what the agent found as it last looked at each workspace of its host, and what
@@ -225,15 +225,15 @@ func (l *looks) keep(ctx context.Context) {
 			}
 		})
 	}
-	lists, bindings := time.NewTicker(listEvery), time.NewTicker(bindingEvery)
+	lists, again := time.NewTicker(listEvery), time.NewTicker(againEvery)
 	defer lists.Stop()
-	defer bindings.Stop()
+	defer again.Stop()
 	for {
 		select {
 		case <-lists.C:
 			// While a listing hangs, this asks for one more at most.
 			l.list()
-		case <-bindings.C:
+		case <-again.C:
 			l.again()
 		case <-ctx.Done():
 			return
@@ -241,12 +241,19 @@ func (l *looks) keep(ctx context.Context) {
 	}
 }
 
-// again has the workspaces looked at whose binding Wyrwood could not say.
+// again has the workspaces looked at that a look did not find whole: those whose binding
+// Wyrwood could not say, and those whose folder has no applied record, as while it is
+// being cloned.
 func (l *looks) again() {
 	l.mu.Lock()
-	unread := slices.Collect(maps.Keys(l.unread))
+	names := maps.Clone(l.unread)
+	for name := range l.folders {
+		if l.latest[name].AppliedRecord == nil {
+			names[name] = true
+		}
+	}
 	l.mu.Unlock()
-	for _, name := range unread {
+	for name := range names {
 		l.at(name)
 	}
 }

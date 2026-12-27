@@ -42,7 +42,8 @@
 // The agent reports what its host has of each workspace: of all of them once a session
 // has opened, and of one again when that has changed. A workspace is looked at when a job
 // on it ends, when Docker Engine tells of its container and when its folder appears or
-// goes, for which the workspace root is listed again and again.
+// goes, for which the workspace root is listed again and again. One that a look did not
+// find whole is looked at again every minute.
 //
 //   - What a job left is reported before the job gives back its workspace's slot, and in
 //     each session before its end is sent, also when the inventory still waits for

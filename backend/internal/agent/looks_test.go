@@ -135,13 +135,21 @@ func TestAChangeIsReportedOnce(t *testing.T) {
 		r.makes("beta")
 		time.Sleep(3 * time.Second)
 		r.wants("a folder made by hand", "beta=no-container")
+		// It is a clone, whose files come later.
+		r.applies("beta", kit, "1.0.0", commit1)
+		time.Sleep(time.Minute)
+		if reports := r.reports(); len(reports) != 1 {
+			r.Errorf("an applied record that came later: %s", said(reports))
+		} else if beta := reports[0].(agentprotocol.WorkspaceReport).Report; beta.Workspace != "beta" || beta.AppliedRecord == nil || beta.AppliedRecord.Commit != commit1 {
+			r.Errorf("an applied record that came later: %+v", beta)
+		}
 		r.ok(os.RemoveAll(r.folder("beta")))
 		time.Sleep(3 * time.Second)
 		r.wants("a folder removed by hand", "beta gone")
 		r.again()
 		r.wants("the next session", "[alpha=running]")
 	}, func(r *rig) {
-		r.makes("alpha")
+		r.applies("alpha", kit, "1.0.0", commit1)
 		r.states["alpha"] = "running"
 		r.assigned(assignment("alpha"))
 	})

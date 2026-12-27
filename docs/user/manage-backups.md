@@ -53,4 +53,4 @@ To restore a deleted or lost workspace, clone its branch directly into a new fol
 git clone --branch <workspace-name> --single-branch <backup-repository-url> /srv/menagerie/workspaces/<workspace-name>
 ```
 
-Replace `<workspace-name>` with the workspace's folder name and `<backup-repository-url>` with the backup repository URL. Ensure the cloned folder belongs to the workspace root's owner, then choose **Refresh** on **Workspaces** and start or rebuild the workspace.
+Replace `<workspace-name>` with the workspace's folder name and `<backup-repository-url>` with the backup repository URL. Ensure the cloned folder belongs to the workspace root's owner, then choose **Refresh** on **Workspaces** and start or rebuild the workspace. Its template shows within a minute, or as soon as that start or rebuild ends.

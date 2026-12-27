@@ -39,7 +39,7 @@ description: >-
   key is listed too, in name order with the folders, with `state` `no-folder`
   and `containerId` null, so that a `delete` can remove what it holds; one
   that holds neither and that no create is making leaves the data.
-  The list has what each workspace's host last reported. Its agent lists the workspace root every two seconds and hears from Docker Engine of each container that changes, so a folder or a container that someone changed by hand shows as it is within seconds, and what a job left shows before the job has ended.
+  The list has what each workspace's host last reported. Its agent lists the workspace root every two seconds and hears from Docker Engine of each container that changes, so a folder or a container that someone changed by hand shows as it is within seconds, an applied record that comes into a folder later within a minute, and what a job left shows before the job has ended.
   `template` is the workspace's registered template, `{id, name}`, or null.
   A folder reported for the first time joins the registered template whose
   source its applied record `.toha.json` names for the workspace's root; a

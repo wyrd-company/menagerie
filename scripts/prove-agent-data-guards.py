@@ -98,6 +98,7 @@ MUTANTS = [
     ("a-look-that-hangs-has-an-end", LOOKS, "\tlookWait = 10 * time.Second\n", "\tlookWait = 10 * time.Hour\n", "TestALookThatHangsKeepsNothingElse"),
     ("one-look-at-a-workspace-at-a-time", LOOKS, "\tif running := l.flights[key]; running != nil {\n", "\tif running := l.flights[key]; false && running != nil {\n", "TestALookThatHangsKeepsNothingElse"),
     ("a-binding-is-read-while-it-is-lacked", LOOKS, "lacking := !h.Imported && ", "lacking := ", "TestTheBindingIsReadForAControllerThatLacksTheSelection"),
+    ("a-clone-is-looked-at-again", LOOKS, "\t\tif l.latest[name].AppliedRecord == nil {\n", "\t\tif false {\n", "TestAChangeIsReportedOnce"),
     ("a-binding-is-asked-for-again", LOOKS, "\t\tl.unread[workspace] = true\n", "", "TestTheBindingIsReadForAControllerThatLacksTheSelection"),
     ("a-hanging-wyrwood-keeps-no-start", LOOKS, "\tbindingWait = 3 * time.Second\n", "\tbindingWait = time.Minute\n", "TestServiceListensWhilePolicyImportCannotReachWyrwood", MENAGERIE),
     # The first start.
