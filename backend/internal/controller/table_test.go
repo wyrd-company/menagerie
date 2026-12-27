@@ -19,6 +19,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // These tests make their cases from the table in the package documentation. A
@@ -86,7 +87,7 @@ var impossible = map[string]map[string]string{
 	"cannot be carried":       only("nobody made a command, or it was carried", "chosen"),
 	"is sent":                 only("nobody made a command, or it was sent", "chosen"),
 	"refused":                 only("nobody sent a command, or it was decided", "sent"),
-	"refused as busy":         only("nobody sent a command, or it was decided", "sent"),
+	"refused for now":         only("nobody sent a command, or it was decided", "sent"),
 	"outdated":                only("nobody sent a command, or it was decided", "sent"),
 	"started":                 only("nobody sent a command", "sent", "shown", "cancelling", "cancelled", "unanswered", "ended"),
 	"cut":                     only("there is no such job", states[1:]...),
@@ -417,7 +418,7 @@ var happenings = map[string]func(s *scene) bool{
 	"refused": func(s *scene) bool {
 		return s.decides(nil, &agentprotocol.Error{Kind: "invalid-branch", Message: "refused"})
 	},
-	"refused as busy": func(s *scene) bool {
+	"refused for now": func(s *scene) bool {
 		return s.decides(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: agentprotocol.NewID()})
 	},
 	"outdated":             func(s *scene) bool { return s.outdated() },
@@ -985,7 +986,7 @@ func (s *scene) unsettled(row row) {
 
 var (
 	commands  = []string{"is asked for", "is asked for, host away", "cannot be prepared"}
-	startSay  = []string{"refused", "refused as busy", "outdated", "started"}
+	startSay  = []string{"refused", "refused for now", "outdated", "started"}
 	cancelSay = []string{"cancelled", "not cancelled"}
 	ends      = []string{"its end", "its success", "its failure"}
 	events    = []string{"its first event", "another event"}
@@ -1139,8 +1140,12 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 			a.with(nil, &agentprotocol.Error{Kind: "workspace-not-found", Message: "workspace not found: other"})
 			return "a refusal"
 		},
-		"refused as busy": func(_ *peer, _ string, a *asking) string { a.with(nil, busy); return "queued" },
-		"restarts":        func(p *peer, _ string, _ *asking) string { p.restarts(); return "the job" },
+		"refused for now": func(_ *peer, _ string, a *asking) string { a.with(nil, busy); return "queued" },
+		"without its root": func(_ *peer, _ string, a *asking) string {
+			a.with(nil, &agentprotocol.Error{Kind: workspace.KindUnusable, Message: "the root is away"})
+			return "queued"
+		},
+		"restarts": func(p *peer, _ string, _ *asking) string { p.restarts(); return "the job" },
 		"its first event": func(p *peer, id string, a *asking) string {
 			a.with(agentprotocol.StartJobResult{JobID: id}, nil)
 			p.tells(id, mine, "apply-policies", 1, "state", running)
@@ -1165,7 +1170,15 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 		}
 		return "something else"
 	}
-	for _, row := range table(t) {
+	rows := table(t)
+	for _, row := range rows {
+		if row.happens == "refused for now" {
+			// It has two reasons.
+			row.happens = "without its root"
+			rows = append(rows, row)
+		}
+	}
+	for _, row := range rows {
 		if row.own == "-" {
 			continue
 		}

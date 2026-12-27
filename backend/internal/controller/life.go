@@ -177,7 +177,14 @@ func (s state) releases(h happening) bool {
 // agent decided it. Nobody can apply those of a workspace that no host has.
 func (x happened) stays(from state) bool {
 	var refused *agentprotocol.Error
-	return x.h == cannotBeSent && !errors.Is(x.refusal, workspace.ErrNotFound) || from.unsent(x.h) || errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy
+	return x.h == cannotBeSent && !errors.Is(x.refusal, workspace.ErrNotFound) || from.unsent(x.h) ||
+		errors.As(x.refusal, &refused) && (refused.Kind == kindWorkspaceBusy || refused.Kind == workspace.KindUnusable)
+}
+
+// lostRoot says that this is the end of a job that failed because the workspace root went.
+func (x happened) lostRoot() bool {
+	var data jobs.ResultData
+	return x.event.Type == jobs.EventResult && json.Unmarshal(x.event.Data, &data) == nil && data.Error != nil && data.Error.Kind == workspace.KindUnusable
 }
 
 // outdatedAgain is how often a command is sent again whose assignment was out of date. One
@@ -353,6 +360,10 @@ func (c *Controller) take(job *Job, x happened) bool {
 	c.watch(job)
 	if to.over() && !from.over() || from == toldEnded && to == gone {
 		c.policies.try(job.workspace)
+		if job.operation == agentprotocol.OperationApplyPolicies && x.lostRoot() {
+			// Not before the root is back.
+			c.policies.keep(job.workspace)
+		}
 	}
 	return true
 }

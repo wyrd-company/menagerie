@@ -41,7 +41,7 @@ type appliedPolicies struct {
 }
 
 // ApplyPolicies starts an apply-policies on a workspace. While the workspace has
-// another job or its host is away it is queued instead, once for a workspace,
+// another job, or its host or the host's workspace root is away, it is queued instead, once for a workspace,
 // and no job is returned. It applies the selection of the moment it starts. When
 // ctx ends first, it stays queued.
 func (c *Controller) ApplyPolicies(ctx context.Context, workspace string) (*Job, error) {
@@ -74,6 +74,17 @@ func (p *policies) want(workspace string, outcome chan appliedPolicies) {
 	p.tryLocked(workspace, q)
 }
 
+// keep queues a workspace's policies without trying them now, as nothing that they may have been
+// refused for has passed.
+func (p *policies) keep(workspace string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.queued[workspace] == nil {
+		p.queued[workspace] = &queued{}
+	}
+	p.queued[workspace].wanted, p.queued[workspace].tried = true, false
+}
+
 // try tries the policies of a workspace that are queued.
 func (p *policies) try(workspace string) {
 	p.mu.Lock()
@@ -83,8 +94,9 @@ func (p *policies) try(workspace string) {
 	}
 }
 
-// tryOn tries what is queued for the workspaces of a host in a session, which ctx is of.
-// What it has not found the host of by the end, the next session tries.
+// tryOn tries what is queued for the workspaces of a host, in a session that ctx is of or once
+// it has its workspace root. What it has not found the host of by the end, the next session
+// tries.
 func (p *policies) tryOn(ctx context.Context, host string) {
 	p.mu.Lock()
 	waiting := slices.Collect(maps.Keys(p.queued))

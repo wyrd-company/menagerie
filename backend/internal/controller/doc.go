@@ -70,7 +70,7 @@
 //	cannot be carried              chosen      gone        the refusal     released  done          -          -
 //	is sent                        chosen      sent        -               kept      -             -          -
 //	refused                        sent        gone        the refusal     released  done          -          -
-//	refused as busy                sent        gone        -               released  stay          -          -
+//	refused for now                sent        gone        -               released  stay          -          -
 //	outdated                       sent        chosen      -               kept      -             -          -
 //	started                        sent        sent        -               kept      -             -          -
 //	started                        shown       shown       -               kept      -             -          -
@@ -382,9 +382,11 @@
 //     workspace. It goes on when the manager's request ends. A command that was not
 //     sent by the end of the session is not accepted.
 //   - The policies of a workspace are queued until its agent has started the job
-//     that applies them, or has refused it for another reason than a busy
-//     workspace. They are tried when they are queued, when a job of the workspace
-//     has ended or gone, and when its host connects.
+//     that applies them, or has refused it for good. It refuses one for now while another
+//     job has the workspace, and while the host's workspace root is away. A job that
+//     started and failed because the root went has them queued again. They are tried when
+//     they are queued, when a job of the workspace has ended or gone, when its host
+//     connects, and when an inventory says that the host has its root.
 //   - A refusal names the job that keeps a workspace busy only when the controller
 //     shows that job. It waits for the job's first event.
 //   - What the API says of a job is of one moment: its state, whether it is the

@@ -191,6 +191,76 @@ func TestAFolderIsAnotherAfterItWasGone(t *testing.T) {
 	}
 }
 
+// TestPoliciesWaitForTheRoot has policies be applied while the workspace root is away, and has it
+// go while they are being applied. They stay queued, nobody tries them meanwhile, and they are
+// applied once the root is back, with nobody asking again.
+func TestPoliciesWaitForTheRoot(t *testing.T) {
+	for name, goes := range map[string]func(r *rig) (back func()){
+		"it is away": func(r *rig) func() {
+			back := r.unmount()
+			time.Sleep(3 * time.Second)
+			if job, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); job != nil || err != nil {
+				r.Errorf("whoever asked gets %+v, %v", job, err)
+			}
+			return back
+		},
+		"it goes meanwhile": func(r *rig) func() {
+			if job, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); job == nil || err != nil {
+				r.Errorf("whoever asked gets %+v, %v", job, err)
+			}
+			synctest.Wait()
+			back := r.unmount()
+			r.end("alpha", nil) // What it did last says nothing without the root.
+			return back
+		},
+		"it is away as the controller starts": func(r *rig) func() {
+			if err := r.data.Update(r.Context(), func(tx *store.Tx) error {
+				return tx.SetCreateSelection("alpha", []string{"ssh"}, []string{"ssh"})
+			}); err != nil {
+				r.Fatal(err)
+			}
+			back := r.unmount()
+			time.Sleep(3 * time.Second)
+			r.stopController()
+			r.startController()
+			r.connect()
+			return back
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				r.has("alpha")
+				time.Sleep(3 * time.Second)
+				running := func() (n int) {
+					for _, job := range r.jobs.All() {
+						if snap := job.Snapshot(); snap.Operation == agentprotocol.OperationApplyPolicies && !snap.State.Terminal() {
+							n++
+						}
+					}
+					return n
+				}
+				back := goes(r)
+				time.Sleep(3 * time.Second)
+				asked := len(r.network.Sent(agentprotocol.Controller, `"operation":"apply-policies"`))
+				time.Sleep(time.Minute)
+				if n := running(); n != 0 {
+					r.Errorf("%d jobs apply them without the root", n)
+				}
+				if again := len(r.network.Sent(agentprotocol.Controller, `"operation":"apply-policies"`)); again != asked {
+					r.Errorf("%d commands were sent while it was away", again-asked)
+				}
+				back()
+				time.Sleep(3 * time.Second)
+				synctest.Wait()
+				if n := running(); n != 1 {
+					r.Fatalf("%d jobs apply them with the root back", n)
+				}
+				r.end("alpha", nil)
+			})
+		})
+	}
+}
+
 // comesToAnEnd are the ends of a create, each with what its agent says of it.
 var comesToAnEnd = map[string]func(r *rig){
 	"it is cancelled": func(r *rig) { r.end("alpha", jobs.ErrEnded) },

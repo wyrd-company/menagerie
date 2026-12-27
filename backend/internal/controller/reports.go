@@ -127,6 +127,10 @@ func (r *reports) received(host, process string, message agentprotocol.Report) {
 			then: func() {
 				r.c.followed(out)
 				r.first(host, out)
+				if m.Host.WorkspaceRootProblem == nil {
+					// It can have been away until now.
+					r.c.spawn(func() { r.c.policies.tryOn(r.c.ctx, host) })
+				}
 			},
 		})
 	}
