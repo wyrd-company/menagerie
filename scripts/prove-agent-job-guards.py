@@ -166,7 +166,7 @@ MUTANTS = [
     ("a-look-ends-with-the-time-it-is-given", ALERTING, "retry.Until(ctx, c.logged(\"looking", "retry.Until(context.WithoutCancel(ctx), c.logged(\"looking", "TestAnAlertThatFellDueAsTheServiceStops"),
     ("an-alert-due-at-a-stop-is-sent", ALERTING, "retry.Until(ctx, c.logged(\"looking", "retry.Until(c.ctx, c.logged(\"looking", "TestAnAlertThatFellDueAsTheServiceStops"),
     ("a-stop-bounds-a-record", WEBHOOK, "a.Attempted(w.stop)", "a.Attempted(context.Background())", "TestCloseBoundsTheRecordOfAnAttempt"),
-    ("an-alert-that-is-not-due-is-not-sent", WEBHOOK, "\tif !due {\n\t\treturn nil\n\t}\n", "", "TestAnAlertThatIsNotDueIsNotSent"),
+    ("an-alert-that-is-not-due-is-not-sent", WEBHOOK, "\tif !due {\n", "\tif !due && false {\n", "TestAnAlertThatIsNotDueIsNotSent"),
     ("a-dropped-alert-is-logged", WEBHOOK, "if err := w.attempt(a); err != nil {", "if err := w.attempt(a); err != nil && err != errShuttingDown {", "TestAnAlertThatFellDueAsTheServiceStops", CONTROLLER),
     ("one-queue-holds-all-that-waits", WEBHOOK, "make(chan queued, QueueSize)", "make(chan queued, 10*QueueSize)", "TestTheQueueOfAlertsIsBoundedWhileTheDatabaseIsBusy", CONTROLLER),
     ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "c.opts.Data.KeepAlerts(ctx, s.Host(), nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),

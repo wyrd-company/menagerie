@@ -269,36 +269,6 @@ func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
 	})
 }
 
-// TestTheActiveJobIsUnfinished looks at the workspace's job without a pause while its
-// jobs end.
-func TestTheActiveJobIsUnfinished(t *testing.T) {
-	inBubble(t, func(r *rig) {
-		p := r.peerOn(otherHost)
-		for range 50 {
-			id := agentprotocol.NewID()
-			p.tells(id, mine, "rebuild", 1, "state", running)
-			found := make(chan jobs.Snapshot, 4)
-			for range cap(found) {
-				go func() {
-					for {
-						snap, ok := r.hosts.Active(mine)
-						if !ok || snap.State.Terminal() {
-							found <- snap
-							return
-						}
-					}
-				}()
-			}
-			p.tells(id, mine, "rebuild", 2, "result", result("succeeded", ""))
-			for range cap(found) {
-				if snap := <-found; snap.JobID != "" {
-					r.Fatalf("the workspace's unfinished job is %s", text(snap))
-				}
-			}
-		}
-	})
-}
-
 // TestABusyDatabaseSendsNoAlertTwice restarts the controller after an alert was
 // recorded, and has the database busy as the alert's job is replayed.
 func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {

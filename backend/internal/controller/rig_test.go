@@ -456,7 +456,11 @@ func (h hearing) RoundTrip(request *http.Request) (*http.Response, error) {
 	}
 	line := fmt.Sprintf("long-running %s %s in %q", a.Operation, a.Workspace, a.Phase)
 	if a.Event == alerts.EventJobFailed {
-		line = fmt.Sprintf("failed %s %s %s", a.Operation, a.Workspace, a.Error.Kind)
+		kind := "without an error"
+		if a.Error != nil {
+			kind = a.Error.Kind
+		}
+		line = fmt.Sprintf("failed %s %s %s", a.Operation, a.Workspace, kind)
 	}
 	h.r.mu.Lock()
 	defer h.r.mu.Unlock()

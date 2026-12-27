@@ -35,6 +35,49 @@ func inside(t *testing.T, process string) *Controller {
 	return c
 }
 
+// begins and succeeds are the two events of a job.
+func (c *Controller) begins(id, workspace string) {
+	c.tell("host-a", "process", id, workspace, happened{h: getsEvent, event: jobs.Event{ID: 1, At: time.Now(), Type: jobs.EventState, Data: []byte(`{"state":"running"}`)}})
+}
+
+func (c *Controller) succeeds(id, workspace string) {
+	c.tell("host-a", "process", id, workspace, happened{h: getsResult, event: jobs.Event{ID: 2, At: time.Now(), Type: jobs.EventResult, Data: []byte(`{"state":"succeeded"}`)}})
+}
+
+// TestTheActiveJobIsUnfinished looks for a workspace's job without a pause while its
+// jobs end.
+func TestTheActiveJobIsUnfinished(t *testing.T) {
+	c := inside(t, "process")
+	for range 2000 {
+		id := agentprotocol.NewID()
+		c.begins(id, "alpha")
+		found := make(chan jobs.Snapshot, 4)
+		var looking sync.WaitGroup
+		for range cap(found) {
+			looking.Add(1)
+			go func() {
+				looking.Done()
+				for {
+					if snap, ok := c.Active("alpha"); !ok || snap.State.Terminal() {
+						found <- snap
+						return
+					}
+				}
+			}()
+		}
+		looking.Wait()
+		c.succeeds(id, "alpha")
+		for range cap(found) {
+			if snap := <-found; snap.JobID != "" {
+				t.Fatalf("the workspace's unfinished job is %+v", snap)
+			}
+		}
+		c.mu.Lock()
+		delete(c.jobs, id)
+		c.mu.Unlock()
+	}
+}
+
 // TestARestartFindsNoJobThatIsNotAskedFor has the agent's process end again and again
 // while creates are asked for, as starting settles it. Each create comes to a job that
 // can be opened and has failed.
@@ -79,20 +122,17 @@ func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 // being read while the jobs of one of them are.
 func TestTheActiveJobIsLookedForInItsWorkspaceAlone(t *testing.T) {
 	c := inside(t, "process")
-	event := func(id string, number int64, kind, data string) jobs.Event {
-		return jobs.Event{ID: number, At: time.Now(), Type: kind, Data: []byte(data)}
-	}
 	workspaces := make([]string, 40)
 	for i := range workspaces {
 		workspaces[i] = "workspace-" + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		for range 100 {
 			id := agentprotocol.NewID()
-			c.tell("host-a", "process", id, workspaces[i], happened{h: getsEvent, event: event(id, 1, jobs.EventState, `{"state":"running"}`)})
-			c.tell("host-a", "process", id, workspaces[i], happened{h: getsResult, event: event(id, 2, jobs.EventResult, `{"state":"succeeded"}`)})
+			c.begins(id, workspaces[i])
+			c.succeeds(id, workspaces[i])
 		}
 	}
 	active := agentprotocol.NewID()
-	c.tell("host-a", "process", active, workspaces[0], happened{h: getsEvent, event: event(active, 1, jobs.EventState, `{"state":"running"}`)})
+	c.begins(active, workspaces[0])
 	others := c.those(func(job *Job) bool { return job.workspace != workspaces[0] })
 	if len(others) != 3900 {
 		t.Fatalf("%d jobs", len(others))
