@@ -13,6 +13,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
@@ -122,15 +123,16 @@ func (s stalledRepositoryReads) Check(ctx context.Context, _, _ string, _ *templ
 
 func TestTemplateCheckDeadlinesNameTheWaitInTheHTTPRefusal(t *testing.T) {
 	for _, tc := range []struct {
-		name, route, request string
-		service              registry.TemplateService
+		name, method, route, request string
+		service                      registry.TemplateService
 	}{
-		{"parse", "/api/templates/addresses", `{"address":"` + kitAddress + `"}`, waitingTemplateChecks{wait: func(ctx context.Context) error {
+		{"parse", http.MethodPost, "/api/templates/addresses", `{"address":"` + kitAddress + `"}`, waitingTemplateChecks{wait: func(ctx context.Context) error {
 			<-ctx.Done()
 			return ctx.Err()
 		}}},
-		{"registration listing", "/api/templates", `{"name":"Other","address":"` + kitAddress + `"}`, stalledRepositoryReads{&templateService{}}},
-		{"upgrade fetch", "/api/templates/kit/upgrades", `{"version":"1.1.0"}`, stalledRepositoryReads{&templateService{}}},
+		{"registration listing", http.MethodPost, "/api/templates", `{"name":"Other","address":"` + kitAddress + `"}`, stalledRepositoryReads{&templateService{}}},
+		{"upgrade fetch", http.MethodPost, "/api/templates/kit/upgrades", `{"version":"1.1.0"}`, stalledRepositoryReads{&templateService{}}},
+		{"credential change", http.MethodPut, "/api/templates/kit/credential", `{"credential":{"githubApp":"kit-app"}}`, stalledRepositoryReads{&templateService{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -146,10 +148,13 @@ func TestTemplateCheckDeadlinesNameTheWaitInTheHTTPRefusal(t *testing.T) {
 					t.Fatal(err)
 				}
 				c := hostController(t, &fixture{server: &Server{}}, nil, nil)
-				connectHost(t, c, "local", agent.HostRequests{Templates: registry.AgentChecks{Templates: tc.service}}, nil, nil, nil)
+				connectHost(t, c, "local", agent.HostRequests{
+					Credentials: offeredCredentials{apps: []gitcreds.App{{Name: "kit-app"}}},
+					Templates:   registry.AgentChecks{Templates: tc.service, Credentials: acceptAll{}},
+				}, nil, nil, nil)
 				s := New(Options{Hosts: c, Registry: &registry.Registry{Data: data, Hosts: c}})
 				start := time.Now()
-				r := policyCall(s, http.MethodPost, tc.route, tc.request)
+				r := policyCall(s, tc.method, tc.route, tc.request)
 				if elapsed := time.Since(start); elapsed != 2*time.Minute {
 					t.Fatalf("the request waited %s, want two minutes", elapsed)
 				}
