@@ -242,8 +242,11 @@ test.describe("as a manager", () => {
           templateId: "kept-kit",
         }),
       ).toBe(409);
-      await page.goto("/");
-      await expect(entry(page, "held-space")).toHaveClass(/is-busy/);
+      // The host's agent reports the new folder within seconds.
+      await expect(async () => {
+        await page.goto("/");
+        await expect(entry(page, "held-space")).toHaveClass(/is-busy/, { timeout: 1000 });
+      }).toPass();
       await shot(page, "12-held-job");
       // Another workspace stops and starts meanwhile.
       await entry(page, "sample-space").getByRole("button", { name: "Stop" }).click();
