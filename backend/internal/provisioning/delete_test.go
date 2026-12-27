@@ -311,26 +311,36 @@ func TestAFolderThatCannotBeReadKeepsWhatADeleteBegan(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root reads every folder")
 	}
-	h := newHost(t)
-	h.provisioned()
-	s := h.steps()
-	real := sampleAt(t, h, false)
-	id := idOf(t, real)
-	if err := h.data.SetRemoving(context.Background(), "sample", id); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(real, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(real, 0o755) })
-	for name, err := range map[string]error{"start": s.Start(context.Background(), real, h), "delete": h.deleteAt(s, real)} {
-		if !errors.Is(err, os.ErrPermission) {
-			t.Errorf("the %s ended with %v", name, err)
-		}
-	}
-	h.wantCalls(t, "stop")
-	if removing, err := h.data.Removing(context.Background(), "sample"); err != nil || removing != id {
-		t.Errorf("removing %q %v", removing, err)
+	for name, c := range map[string]struct {
+		unread func(real string) string
+		calls  []string
+	}{
+		"what is in it":     {func(real string) string { return real }, []string{"stop"}},
+		"what it is itself": {filepath.Dir, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			h.provisioned()
+			s := h.steps()
+			real := sampleAt(t, h, false)
+			id := idOf(t, real)
+			if err := h.data.SetRemoving(context.Background(), "sample", id); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(c.unread(real), 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(c.unread(real), 0o755) })
+			for name, err := range map[string]error{"start": s.Start(context.Background(), real, h), "delete": h.deleteAt(s, real)} {
+				if err == nil || !strings.Contains(err.Error(), "permission denied") {
+					t.Errorf("the %s ended with %v", name, err)
+				}
+			}
+			h.wantCalls(t, c.calls...)
+			if removing, err := h.data.Removing(context.Background(), "sample"); err != nil || removing != id {
+				t.Errorf("removing %q %v", removing, err)
+			}
+		})
 	}
 }
 

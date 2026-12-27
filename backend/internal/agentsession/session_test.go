@@ -292,12 +292,18 @@ func TestAnswerRunsBesideEachOtherCall(t *testing.T) {
 	}
 }
 
-// TestAReplyIsHandedOverAfterTheReportsBeforeIt has the other side report twice, answer and
-// report again, and holds Received open at each. Whoever waits for the reply, Started too, has
-// it once both reports before it were taken, and without waiting for the one after it.
+// TestAReplyIsHandedOverAfterTheReportsBeforeIt has the other side report, answer and report
+// again, and holds Received open at each. Whoever waits for the reply, Started too, has it once
+// the reports before it were taken, the one that is being taken as it arrives included, and
+// without waiting for the one after it.
 func TestAReplyIsHandedOverAfterTheReportsBeforeIt(t *testing.T) {
 	t.Parallel()
-	for name, inStarted := range map[string]bool{"to a call": false, "to Started": true} {
+	for name, c := range map[string]struct{ inStarted, waits bool }{
+		"to a call":                             {},
+		"to a call, as a report is being taken": {waits: true},
+		"to Started":                            {inStarted: true},
+	} {
+		inStarted, waits := c.inStarted, c.waits
 		t.Run(name, func(t *testing.T) {
 			each(t, func(t *testing.T, over transport) {
 				c := newRig(t)
@@ -324,10 +330,23 @@ func TestAReplyIsHandedOverAfterTheReportsBeforeIt(t *testing.T) {
 				if err := json.Unmarshal([]byte(p.read()), &request); err != nil || request.ID == "" {
 					t.Fatalf("the request is %+v, %v", request, err)
 				}
-				p.sendAtOnce(reportText(1), reportText(2), `{"type":"reply","id":"`+request.ID+`","method":"cancel-job","result":{}}`, reportText(3))
-				for _, want := range [][]string{{"started"}, {"started", "event 1"}, {"started", "event 1", "event 2", "reply"}, {"started", "event 1", "event 2", "reply", "event 3"}} {
-					if len(want) > 1 {
-						release <- struct{}{}
+				reply := `{"type":"reply","id":"` + request.ID + `","method":"cancel-job","result":{}}`
+				after := [][]string{{"started"}, {"started", "event 1"}, {"started", "event 1", "event 2", "reply"}, {"started", "event 1", "event 2", "reply", "event 3"}}
+				if waits {
+					p.send(reportText(1))
+					synctest.Wait()
+					p.sendAtOnce(reply, reportText(2))
+					after = [][]string{{"started"}, {"started", "event 1", "reply"}, {"started", "event 1", "reply", "event 2"}}
+				} else {
+					p.sendAtOnce(reportText(1), reportText(2), reply, reportText(3))
+				}
+				for i, want := range after {
+					if i > 0 {
+						select {
+						case release <- struct{}{}:
+						case <-time.After(time.Second):
+							t.Fatalf("no report is being taken after %v", after[i-1])
+						}
 					}
 					c.expect(t, want...)
 				}

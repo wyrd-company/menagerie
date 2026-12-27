@@ -38,6 +38,7 @@ type host struct {
 	calls       []string
 	definitions map[string]devcontainer.Definition
 	definedErr  error
+	defined     int
 	// state and container are the workspace's container before Create.
 	state, container string
 	// created is the id Create gives; rebuilds replace container with it.
@@ -229,6 +230,7 @@ func (h *host) CheckHostPrerequisites(context.Context, string, devcontainer.Prog
 func (h *host) Definition(folder string) (devcontainer.Definition, error) {
 	h.Lock()
 	defer h.Unlock()
+	h.defined++
 	return h.definitions[folder], h.definedErr
 }
 func (h *host) ContainerHolder(_ context.Context, name string) (string, bool, error) {

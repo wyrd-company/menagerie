@@ -37,7 +37,7 @@ func TestNothingOfAFolderStaysOpen(t *testing.T) {
 	remote := bareRemote(t)
 	folder, commit := pushable(t, remote, "sample", "content")
 	elsewhere := &Remote{URL: filepath.Join(t.TempDir(), "absent.git")}
-	empty := t.TempDir()
+	empty, without := t.TempDir(), t.TempDir()
 	fails := func(err error) error {
 		if err == nil {
 			return errors.New("it succeeded")
@@ -52,7 +52,7 @@ func TestNothingOfAFolderStaysOpen(t *testing.T) {
 	}{
 		{"init", func() error { return Init(empty, "sample") }},
 		{"init of a folder that is not empty", func() error { return fails(Init(empty, "sample")) }},
-		{"a repository that is not there", func() error { _, err := CommitAll(filepath.Dir(folder), "sample", "m", log); return fails(err) }},
+		{"a repository that is not there", func() error { _, err := CommitAll(without, "sample", "m", log); return fails(err) }},
 		{"a branch without a commit", func() error { _, err := CommitAll(empty, "sample", "m", log); return fails(err) }},
 		{"pending without a commit", func() error { _, err := Pending(empty, "sample"); return fails(err) }},
 		{"create pending", func() error { _, err := CreatePending(folder, "sample"); return err }},
@@ -82,7 +82,7 @@ func TestNothingOfAFolderStaysOpen(t *testing.T) {
 		if err := step.does(); err != nil {
 			t.Errorf("%s: %v", step.name, err)
 		}
-		for _, in := range []string{folder, empty} {
+		for _, in := range []string{folder, empty, without} {
 			if open := openIn(t, in); len(open) != 0 {
 				t.Fatalf("after %s these stay open: %q", step.name, open)
 			}

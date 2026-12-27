@@ -31,6 +31,8 @@ type startingEngine struct {
 	// is a refusal with that text, "" for none.
 	starting  func()
 	executing func() string
+	// silent says that it lists no containers.
+	silent bool
 }
 
 const startedID = "deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678"
@@ -48,6 +50,8 @@ func (e *startingEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	labels := map[string]string{"devcontainer.local_folder": e.folder}
 	state := map[bool]string{true: "running", false: "exited"}[e.running]
 	switch path := r.URL.Path[strings.Index(r.URL.Path[1:], "/")+1:]; {
+	case r.Method == http.MethodGet && path == "/containers/json" && e.silent:
+		reply(http.StatusInternalServerError, map[string]any{"message": "it does not answer"})
 	case r.Method == http.MethodGet && path == "/containers/json":
 		if strings.Contains(r.URL.Query().Get("filters"), "com.docker.compose.project=") {
 			reply(http.StatusOK, []any{})
@@ -97,8 +101,9 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 		during func(l *leavingRoot, cancel func())
 		in     func(l *leavingRoot, cancel func())
 		// gone says that the error is that of the root, and runs that the container still does.
-		gone, runs bool
-		says       string
+		// silent says that Docker does not answer any more once something is to run in it.
+		gone, runs, silent bool
+		says               string
 	}{
 		"a command fails, and the root is there": {runs: true, says: "a command failed"},
 		"the root goes as it is started, and a command fails": {during: func(l *leavingRoot, _ func()) { goes(l) },
@@ -107,6 +112,8 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 			gone: true, says: "the container was stopped again"},
 		"the root goes, and the job is cancelled": {during: func(l *leavingRoot, cancel func()) { goes(l); cancel() },
 			gone: true, says: "the container was stopped again"},
+		"the root goes, and Docker does not say what runs": {during: func(l *leavingRoot, _ func()) { goes(l) }, silent: true,
+			gone: true, runs: true, says: "the container can run on another folder, and stopping it failed: "},
 		"it ran before, and the root goes": {ran: true, in: func(l *leavingRoot, _ func()) { goes(l) },
 			gone: true, runs: true, says: "was replaced by another folder meanwhile; before that, the start had failed: up: "},
 	} {
@@ -123,7 +130,7 @@ func TestAStartThatEndsWithoutItsRootLeavesNothingRunning(t *testing.T) {
 				if c.in != nil {
 					c.in(l, cancel)
 				}
-				c.in = nil
+				c.in, engine.silent = nil, c.silent
 				return "a command failed"
 			}
 			srv := httptest.NewServer(engine)

@@ -355,38 +355,49 @@ var comesToAnEnd = map[string]func(r *rig){
 }
 
 // TestAFolderMadeByHandIsNotTheCreates has someone make a folder of the name while its create
-// waits, which then comes to each of its ends. The folder is a workspace that was found: it
-// gets neither the backup repository nor anything else that the create was asked with.
+// waits, before its host has the assignment or after that, and the create come to each of its
+// ends. The folder is a workspace that was found: it gets neither the backup repository nor
+// anything else that the create was asked with.
 func TestAFolderMadeByHandIsNotTheCreates(t *testing.T) {
 	for name, end := range comesToAnEnd {
-		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
-				r.backups = r.repositories("old")[0].ID
-				time.Sleep(3 * time.Second)
-				r.start("create", "alpha")
-				asked := r.facts("alpha")
-				if !strings.Contains(asked, r.backups) {
-					r.Fatalf("the create has %s", asked)
-				}
-				if err := os.Mkdir(filepath.Join(r.root.Path(), "alpha"), 0o755); err != nil {
-					r.Fatal(err)
-				}
-				time.Sleep(3 * time.Second)
-				end(r)
-				time.Sleep(5 * time.Second)
-				found := r.facts("alpha")
-				if found == "null" || strings.Contains(found, r.backups) || found[:len(`["0123`)] == asked[:len(`["0123`)] {
-					r.Errorf("the folder has %s, and the create was asked with %s", found, asked)
-				}
-				if a, err := r.own.BackedUp(r.Context(), "alpha"); err == nil && a.BackupRepository != nil {
-					r.Errorf("its host backs it up to %+v", a.BackupRepository)
-				}
-				// It is one like any other.
-				if a, err := r.own.Assignment(r.Context(), "alpha"); err != nil || a.Role != agentprotocol.RoleActive {
-					r.Errorf("its host has the assignment %+v, %v", a, err)
-				}
+		for when, before := range map[string]bool{"before the assignment": true, "after it": false} {
+			t.Run(name+", "+when, func(t *testing.T) {
+				inBubble(t, func(r *rig) {
+					r.backups = r.repositories("old")[0].ID
+					time.Sleep(3 * time.Second)
+					byHand := func() {
+						if err := os.Mkdir(filepath.Join(r.root.Path(), "alpha"), 0o755); err != nil {
+							r.Fatal(err)
+						}
+					}
+					if before {
+						byHand()
+					}
+					r.start("create", "alpha")
+					asked := r.facts("alpha")
+					if !strings.Contains(asked, r.backups) {
+						r.Fatalf("the create has %s", asked)
+					}
+					if !before {
+						byHand()
+					}
+					time.Sleep(3 * time.Second)
+					end(r)
+					time.Sleep(5 * time.Second)
+					found := r.facts("alpha")
+					if found == "null" || strings.Contains(found, r.backups) || found[:len(`["0123`)] == asked[:len(`["0123`)] {
+						r.Errorf("the folder has %s, and the create was asked with %s", found, asked)
+					}
+					if a, err := r.own.BackedUp(r.Context(), "alpha"); err == nil && a.BackupRepository != nil {
+						r.Errorf("its host backs it up to %+v", a.BackupRepository)
+					}
+					// It is one like any other.
+					if a, err := r.own.Assignment(r.Context(), "alpha"); err != nil || a.Role != agentprotocol.RoleActive {
+						r.Errorf("its host has the assignment %+v, %v", a, err)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

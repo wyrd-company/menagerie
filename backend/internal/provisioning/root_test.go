@@ -70,16 +70,26 @@ func TestNoBindingChangesOnceTheRootHasGone(t *testing.T) {
 }
 
 // The definition is read for a binding that is missing. When the root went as Wyrwood answered,
-// it is the root that is away, and not the definition that is not valid.
+// or as it was read, it is the root that is away, and not the definition that is not valid.
 func TestAMissingBindingWithoutTheRootBlamesNoDefinition(t *testing.T) {
-	h := newPolicyHost(t, []string{"workspace"})
-	h.hold("sample", "container-sample", true)
-	h.definedErr = errors.New("no such file")
-	err := h.steps().ApplyPolicies(context.Background(), folder, leftBy{h.host, func() bool { return h.policyReads > 0 }})
-	if !errors.As(err, new(*workspace.Unusable)) {
-		t.Errorf("the job ended with %v", err)
-	}
-	if failure := h.selection().ApplyFailure; failure == nil || failure.Kind == KindInvalid {
-		t.Errorf("the host reports %+v", failure)
+	for name, c := range map[string]struct {
+		gone  func(h *policyHost) bool
+		reads int
+	}{
+		"before it is read": {func(h *policyHost) bool { return h.policyReads > 0 }, 0},
+		"as it is read":     {func(h *policyHost) bool { return h.defined > 0 }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newPolicyHost(t, []string{"workspace"})
+			h.hold("sample", "container-sample", true)
+			h.definedErr = errors.New("no such file")
+			err := h.steps().ApplyPolicies(context.Background(), folder, leftBy{h.host, func() bool { return c.gone(h) }})
+			if !errors.As(err, new(*workspace.Unusable)) || h.defined != c.reads {
+				t.Errorf("the job ended with %v, and read the definition %d times", err, h.defined)
+			}
+			if failure := h.selection().ApplyFailure; failure == nil || failure.Kind == KindInvalid {
+				t.Errorf("the host reports %+v", failure)
+			}
+		})
 	}
 }
