@@ -193,7 +193,7 @@ Always back up `/var/lib/menagerie` before upgrading. A release refuses to start
 
 ### Return to 0.6.2
 
-The first start of a release after `0.6.2` divides `state/menagerie.db` into two databases: `state/menagerie.db` keeps your registrations, settings and selections, and `state/agent.db` keeps what this host holds for each workspace. It needs no action, starts, stops or rebuilds no container, and completes at the next start if it is interrupted. Only on a host where no workspace has a Git repository, the first start stops short of its workspaces and says what to do; see [The workspace root is not the one it was](troubleshooting.md#the-workspace-root-is-not-the-one-it-was).
+The first start of a release after `0.6.2` divides `state/menagerie.db` into two databases: `state/menagerie.db` keeps your registrations, settings and selections, and `state/agent.db` keeps what this host holds for each workspace. It needs no action, starts, stops or rebuilds no container, and completes at the next start if it is interrupted. The exception is a host where no workspace has a Git repository: Menagerie cannot recognise its workspace root, leaves the workspaces alone and says in the log what to do. See [The workspace root is not the one it was](troubleshooting.md#the-workspace-root-is-not-the-one-it-was).
 
 Before it changes anything, that start keeps a copy of the earlier database as `state/menagerie.db.before-split`. To return to `0.6.2` without restoring a whole backup:
 
