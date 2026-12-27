@@ -319,8 +319,8 @@ type Job struct {
 	deadline *time.Time
 	limit    *Limit
 	timedOut *Error
-	// final says the runner's final step succeeded (Run.Final): no time
-	// limit counts from then on, so the outcome is the step's.
+	// final says that the runner's final step has begun (Run.Final), or the runner has
+	// returned: no time limit counts from then on, so the outcome is the step's.
 	final bool
 }
 
