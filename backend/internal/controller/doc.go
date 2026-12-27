@@ -385,8 +385,9 @@
 //     that applies them, or has refused it for good. It refuses one for now while another
 //     job has the workspace, and while the host's workspace root is away. A job that
 //     started and failed because the root went has them queued again. They are tried when
-//     they are queued, when a job of the workspace has ended or gone, when its host
-//     connects, and when an inventory says that the host has its root.
+//     they are queued, when a job of the workspace has ended or gone, and when its host
+//     connects. Those that were refused because the root was away are tried too when an
+//     inventory says that the host has it, as its agent sends one after such a refusal.
 //   - A refusal names the job that keeps a workspace busy only when the controller
 //     shows that job. It waits for the job's first event.
 //   - What the API says of a job is of one moment: its state, whether it is the

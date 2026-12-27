@@ -31,6 +31,9 @@ type queued struct {
 	// trying says that a command is under way, and tried that something it may
 	// be refused for has passed since it was sent.
 	trying, tried bool
+	// rootless says that the agent refused the last command because its workspace root was
+	// away, and back that it said since the command was sent that it has it.
+	rootless, back bool
 	// waiting get what the next command comes to.
 	waiting []chan appliedPolicies
 }
@@ -74,17 +77,6 @@ func (p *policies) want(workspace string, outcome chan appliedPolicies) {
 	p.tryLocked(workspace, q)
 }
 
-// keep queues a workspace's policies without trying them now, as nothing that they may have been
-// refused for has passed.
-func (p *policies) keep(workspace string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.queued[workspace] == nil {
-		p.queued[workspace] = &queued{}
-	}
-	p.queued[workspace].wanted, p.queued[workspace].tried = true, false
-}
-
 // try tries the policies of a workspace that are queued.
 func (p *policies) try(workspace string) {
 	p.mu.Lock()
@@ -94,18 +86,39 @@ func (p *policies) try(workspace string) {
 	}
 }
 
-// tryOn tries what is queued for the workspaces of a host, in a session that ctx is of or once
-// it has its workspace root. What it has not found the host of by the end, the next session
-// tries.
+// tryOn tries what is queued for the workspaces of a host in a session, which ctx is of.
+// What it has not found the host of by the end, the next session tries.
 func (p *policies) tryOn(ctx context.Context, host string) {
+	for _, workspace := range p.on(ctx, host) {
+		p.try(workspace)
+	}
+}
+
+// hasRoot tries what a host refused because its workspace root was away, now that it has it.
+func (p *policies) hasRoot(host string) {
+	for _, workspace := range p.on(p.c.ctx, host) {
+		p.mu.Lock()
+		if q := p.queued[workspace]; q != nil && q.rootless {
+			p.tryLocked(workspace, q)
+		} else if q != nil {
+			// The refusal of the one under way may be older than this.
+			q.back = true
+		}
+		p.mu.Unlock()
+	}
+}
+
+// on are the workspaces of a host whose policies are queued.
+func (p *policies) on(ctx context.Context, host string) (out []string) {
 	p.mu.Lock()
 	waiting := slices.Collect(maps.Keys(p.queued))
 	p.mu.Unlock()
 	for _, workspace := range waiting {
 		if p.c.holds(ctx, host, workspace) {
-			p.try(workspace)
+			out = append(out, workspace)
 		}
 	}
+	return out
 }
 
 func (p *policies) tryLocked(workspace string, q *queued) {
@@ -124,6 +137,7 @@ func (p *policies) run(workspace string, q *queued) {
 	for q.wanted && q.tried {
 		waiting := q.waiting
 		q.wanted, q.tried, q.waiting = false, false, nil
+		q.rootless, q.back = false, false
 		p.mu.Unlock()
 
 		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies})
@@ -145,6 +159,9 @@ func (p *policies) run(workspace string, q *queued) {
 
 		p.mu.Lock()
 		q.wanted = q.wanted || a.job == nil && a.err == nil
+		if q.rootless = lacksRoot(job.refusal); q.rootless && q.back {
+			q.tried = true
+		}
 	}
 	q.trying = false
 	if !q.wanted {

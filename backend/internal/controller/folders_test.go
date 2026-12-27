@@ -35,6 +35,15 @@ func (r *rig) unmount() (back func()) {
 	}
 }
 
+// idOf is the workspace that has a name, "" for none.
+func (r *rig) idOf(name string) (id string) {
+	r.Helper()
+	if err := r.data.Update(r.Context(), func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID(name); return err }); err != nil {
+		r.Fatal(err)
+	}
+	return id
+}
+
 func (r *rig) removes(workspace string) {
 	r.Helper()
 	if err := os.RemoveAll(filepath.Join(r.root.Path(), workspace)); err != nil {
@@ -261,6 +270,71 @@ func TestPoliciesWaitForTheRoot(t *testing.T) {
 	}
 }
 
+// TestTheReturnOfTheRootHasItsPoliciesTried has the agent decide the policies of a workspace, and
+// its host say with an inventory that it has its root, in either order. Only what waits for the
+// root is sent again, and only once it can be there.
+func TestTheReturnOfTheRootHasItsPoliciesTried(t *testing.T) {
+	away := &agentprotocol.Error{Kind: workspace.KindUnusable, Message: "the root is away"}
+	busy := &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: agentprotocol.NewID()}
+	refuses := func(why error) func(p *peer, id string, a *asking) {
+		return func(_ *peer, _ string, a *asking) { a.with(nil, why) }
+	}
+	fails := func(kind string) func(p *peer, id string, a *asking) {
+		return func(p *peer, id string, a *asking) {
+			a.with(agentprotocol.StartJobResult{JobID: id}, nil)
+			p.tells(id, mine, "apply-policies", 1, "state", running)
+			p.tells(id, mine, "apply-policies", 2, "result", result("failed", kind))
+		}
+	}
+	for name, c := range map[string]struct {
+		before  bool // The inventory comes before the decision.
+		decides func(p *peer, id string, a *asking)
+		after   *agentprotocol.WorkspaceRootProblem
+		silent  bool // No inventory comes after it.
+		again   bool
+	}{
+		"refused, and it is back":                      {decides: refuses(away), again: true},
+		"refused, and it is away still":                {decides: refuses(away), after: &agentprotocol.WorkspaceRootProblem{Message: "away"}},
+		"refused, after it was back":                   {decides: refuses(away), before: true, silent: true, again: true},
+		"busy, and the root is there":                  {decides: refuses(busy)},
+		"busy, after the root was there":               {decides: refuses(busy), before: true},
+		"it went for a moment as they were applied":    {decides: fails(workspace.KindUnusable), silent: true, again: true},
+		"applying them failed, and the root was there": {decides: fails("operation-failed")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				r.has(mine)
+				p.quiet = true
+				says := func(problem *agentprotocol.WorkspaceRootProblem) {
+					host := p.hello.Host
+					host.WorkspaceRootProblem = problem
+					p.sends(agentprotocol.Inventory{Host: host, Workspaces: []agentprotocol.ReportedWorkspace{{Workspace: mine, State: "stopped"}}})
+				}
+				says(nil)
+				p.quiet = false
+				go func() { _, _ = r.hosts.ApplyPolicies(r.Context(), mine) }()
+				start, a := next[agentprotocol.StartJob](p)
+				if c.before {
+					says(nil)
+				}
+				c.decides(p, start.JobID, a)
+				if !c.silent {
+					says(c.after)
+				}
+				if !c.again {
+					p.idle()
+					return
+				}
+				if again, _ := next[agentprotocol.StartJob](p); again.Operation != agentprotocol.OperationApplyPolicies {
+					r.Errorf("asked for %s", again.Operation)
+				}
+				p.idle()
+			})
+		})
+	}
+}
+
 // comesToAnEnd are the ends of a create, each with what its agent says of it.
 var comesToAnEnd = map[string]func(r *rig){
 	"it is cancelled": func(r *rig) { r.end("alpha", jobs.ErrEnded) },
@@ -308,7 +382,9 @@ func TestAFolderMadeByHandIsNotTheCreates(t *testing.T) {
 					r.Errorf("its host backs it up to %+v", a.BackupRepository)
 				}
 				// It is one like any other.
-				r.start("rebuild", "alpha")
+				if a, err := r.own.Assignment(r.Context(), "alpha"); err != nil || a.Role != agentprotocol.RoleActive {
+					r.Errorf("its host has the assignment %+v, %v", a, err)
+				}
 			})
 		})
 	}
@@ -336,7 +412,6 @@ func TestACreateKeepsTheFolderThatItMade(t *testing.T) {
 				if a, err := r.own.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository == nil || a.BackupRepository.ID != r.backups || a.Role != agentprotocol.RoleActive {
 					r.Errorf("its host has the assignment %+v, %v", a, err)
 				}
-				r.start("start", "alpha")
 			})
 		})
 	}

@@ -178,7 +178,13 @@ func (s state) releases(h happening) bool {
 func (x happened) stays(from state) bool {
 	var refused *agentprotocol.Error
 	return x.h == cannotBeSent && !errors.Is(x.refusal, workspace.ErrNotFound) || from.unsent(x.h) ||
-		errors.As(x.refusal, &refused) && (refused.Kind == kindWorkspaceBusy || refused.Kind == workspace.KindUnusable)
+		errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy || lacksRoot(x.refusal)
+}
+
+// lacksRoot says that the agent refused a command because its workspace root was away.
+func lacksRoot(refusal error) bool {
+	var refused *agentprotocol.Error
+	return errors.As(refusal, &refused) && refused.Kind == workspace.KindUnusable
 }
 
 // lostRoot says that this is the end of a job that failed because the workspace root went.
@@ -361,8 +367,9 @@ func (c *Controller) take(job *Job, x happened) bool {
 	if to.over() && !from.over() || from == toldEnded && to == gone {
 		c.policies.try(job.workspace)
 		if job.operation == agentprotocol.OperationApplyPolicies && x.lostRoot() {
-			// Not before the root is back.
-			c.policies.keep(job.workspace)
+			// The agent refuses them while the root is away, and says when it is back. When it
+			// is already, nobody else tries them.
+			c.policies.want(job.workspace, nil)
 		}
 	}
 	return true
