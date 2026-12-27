@@ -127,7 +127,14 @@ func (j *Job) become(to state, event jobs.Event, opened time.Time, refusal, unre
 	if event.ID != 0 {
 		alerts = j.appendLocked(event, opened)
 	}
-	j.refusal, j.unreleased = refusal, unreleased
+	// Both are read without the lock once decided or done is closed, so nothing
+	// writes them after that.
+	if refusal != nil {
+		j.refusal = refusal
+	}
+	if to == ended {
+		j.unreleased = unreleased
+	}
 	if to.known() && !from.known() || to == gone && from != gone {
 		close(j.decided)
 	}
