@@ -714,13 +714,15 @@ func TestAnAgentThatRestartsWhileItsCommandIsPreparedGetsNone(t *testing.T) {
 		p := r.peerOn(otherHost)
 		command := r.command("rebuild", mine)
 		prepare := command.Prepare
-		restarted := make(chan struct{})
+		preparing, restarted := make(chan struct{}), make(chan struct{})
 		command.Prepare = func(tx *store.Tx, job string) (agentprotocol.Parameters, error) {
+			close(preparing)
 			<-restarted
 			return prepare(tx, job)
 		}
 		started := make(chan answer, 1)
 		go func() { job, err := r.hosts.Start(r.Context(), command); started <- answer{job, err} }()
+		<-preparing
 		p.restarts()
 		close(restarted)
 		synctest.Wait()
