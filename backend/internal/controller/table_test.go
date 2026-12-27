@@ -182,9 +182,11 @@ func (s *scene) look() {
 	synctest.Wait()
 	for len(s.asked) > 0 {
 		a := <-s.asked
-		switch a.params.(type) {
+		switch params := a.params.(type) {
 		case agentprotocol.StartJob:
-			s.command = a
+			if s.command = a; params.Operation == agentprotocol.OperationCreate {
+				s.id = params.JobID
+			}
 		case agentprotocol.CancelJob:
 			s.cancel = a
 		case agentprotocol.AnswerJob:
@@ -200,9 +202,6 @@ func (s *scene) starts(operation string) {
 		return answer{job, err}
 	})
 	s.waits, s.leave, s.asker = s.asker, s.going, nil
-	if s.command != nil && operation == "create" {
-		s.id = s.command.params.(agentprotocol.StartJob).JobID
-	}
 }
 
 func (s *scene) cancels() {
@@ -445,7 +444,7 @@ func (s *scene) outcome(of chan answer) string {
 		return "not waiting"
 	case errors.Is(a.err, controller.ErrNoJob):
 		return "no job"
-	case errors.Is(a.err, store.ErrExists):
+	case errors.Is(a.err, store.ErrExists), a.err != nil && strings.Contains(a.err.Error(), "SQLITE_BUSY"):
 		return "the error"
 	case errors.As(a.err, &refused) && refused.Message == "refused":
 		return "the refusal"
@@ -714,15 +713,22 @@ func TestWhatHappensToAJob(t *testing.T) {
 				continue
 			}
 			for name, owner := range map[string]bool{"its own name": true, "a name of a later create": false} {
+				if row.happens == "is asked for" && !owner {
+					continue // It reserves the name itself, which nobody else has then.
+				}
 				for database, begins := range databases {
-					if database != "" && (row.in == "gone" && strings.HasPrefix(row.happens, "is asked") || row.happens == "cannot be prepared") {
-						continue // The manager is told that the data cannot be read.
-					}
 					t.Run(strings.Join([]string{row.happens, row.in, origin.name, name, database}, "/"), func(t *testing.T) {
 						inBubbleWith(t, tooLong, func(r *rig) {
 							s := r.begin(row, origin.bring, owner)
 							want := &expected{}
 							over := begins(r)
+							row := row
+							if row.happens == "is asked for" && database == "while busy" {
+								// The manager is told that it cannot be prepared, and nothing
+								// is reserved.
+								row = cannotBePrepared(t)
+								want.released = true
+							}
 							if !s.happens(row, want) {
 								r.Fatal("it did not happen")
 							}
@@ -738,6 +744,18 @@ func TestWhatHappensToAJob(t *testing.T) {
 			}
 		}
 	}
+}
+
+// cannotBePrepared is the row of a command whose data cannot be stored, which happens
+// to one that is asked for while the database is busy.
+func cannotBePrepared(t *testing.T) row {
+	for _, row := range table(t) {
+		if row.happens == "cannot be prepared" {
+			return row
+		}
+	}
+	t.Fatal("the table has no such row")
+	return row{}
 }
 
 // unsettled checks what can be seen while the data can be neither read nor changed:
@@ -760,23 +778,78 @@ func (s *scene) unsettled(row row) {
 	}
 }
 
+var (
+	commands  = []string{"is asked for", "is asked for, host away", "cannot be prepared"}
+	startSay  = []string{"refused", "refused as busy", "outdated", "started"}
+	cancelSay = []string{"cancelled", "not cancelled"}
+	ends      = []string{"its end", "its success", "its failure"}
+	events    = []string{"its first event", "another event"}
+)
+
+// neverInTurn are the pairs of rows whose second cannot happen after the first, though
+// the state between them allows it, with the reason. No first or no in stands for any.
+// It says nothing of what the controller does: when that keeps something from happening
+// that is not here, the pair fails.
+var neverInTurn = []struct {
+	first  []string
+	in     string
+	second []string
+	reason string
+	// shows says that the test sees it when the second happens nevertheless.
+	shows bool
+}{
+	{second: commands, reason: "each command has a new ID"},
+	{first: slices.Concat(commands[1:], startSay[:2]), second: events, reason: "no agent has the job"},
+	{first: []string{"restarts"}, in: "told-ended", second: events, reason: "the process that had the job is gone"},
+	{first: []string{"restarts"}, second: slices.Concat(startSay, cancelSay), reason: "the process that was asked is gone", shows: true},
+	{first: []string{"started"}, second: startSay, reason: "the agent has answered the command", shows: true},
+	{first: []string{"its first event"}, in: "gone", second: startSay, reason: "nobody sent a command", shows: true},
+	{first: []string{"its first event"}, in: "told", second: startSay, reason: "nobody sent a command", shows: true},
+	{first: []string{"its first event"}, in: "told-ended", second: startSay, reason: "nobody sent a command", shows: true},
+	{first: cancelSay, second: cancelSay, reason: "the agent has answered the request to cancel", shows: true},
+	{first: ends, in: "shown", second: cancelSay, reason: "nobody asked to cancel it", shows: true},
+	{first: ends, in: "cancelled", second: cancelSay, reason: "the agent has answered the request to cancel", shows: true},
+	{first: []string{"who waits leaves"}, second: []string{"who waits leaves"}, reason: "nobody waits any more", shows: true},
+	{first: []string{"starts, told of it", "starts, told of its end"}, second: []string{"who waits leaves"}, reason: "nobody waits at a controller that starts", shows: true},
+}
+
+// never says why a pair of rows is not one, "" for one that is, and which entry of
+// neverInTurn says so, -1 for none.
+func never(first, second row) (reason string, entry int) {
+	stopped := first.happens == "the controller stops"
+	away := first.happens == "cut" || strings.HasSuffix(first.happens, ", host away")
+	switch {
+	case strings.HasPrefix(second.happens, "starts, ") != stopped:
+		return "a controller that stopped starts again, and no other does", -1
+	case !needs(second.happens, away):
+		return "it needs the host there, or away", -1
+	}
+	for i, n := range neverInTurn {
+		if (n.first == nil || slices.Contains(n.first, first.happens)) && (n.in == "" || n.in == first.in) && slices.Contains(n.second, second.happens) {
+			return n.reason, i
+		}
+	}
+	return "", -1
+}
+
 // TestWhatHappensToAJobInTurn makes each two things happen one after the other that
 // can. The rows of both say what comes of it. Where the first releases a name, it is
 // done once more with a database that is busy until both have happened.
 func TestWhatHappensToAJobInTurn(t *testing.T) {
 	rows := table(t)
+	used := map[int]bool{}
 	for _, first := range rows {
-		if first.then == "gone" && first.happens != "the controller stops" {
-			continue // Nothing more happens to it.
-		}
 		for _, second := range rows {
-			again := strings.HasPrefix(second.happens, "starts, ")
-			away := first.happens == "cut" || strings.HasSuffix(first.happens, ", host away")
-			if second.in != first.then || again != (first.happens == "the controller stops") || !needs(second.happens, away) {
+			if second.in != first.then {
+				continue
+			}
+			reason, entry := never(first, second)
+			used[entry] = true
+			if reason != "" && (entry < 0 || !neverInTurn[entry].shows) {
 				continue
 			}
 			for database, begins := range databases {
-				if database == "while slow" || database != "" && (first.name != "released" || again) {
+				if database == "while slow" || database != "" && (first.name != "released" || reason != "") {
 					continue
 				}
 				origin := origins[first.in][0]
@@ -800,9 +873,12 @@ func TestWhatHappensToAJobInTurn(t *testing.T) {
 						}
 						happened := s.happens(second, want)
 						over()
-						if !happened {
-							// Nobody waits any more, or the agent was not asked.
-							r.Log("the second cannot happen now")
+						switch {
+						case reason == "" && !happened:
+							r.Fatal("the second did not happen")
+						case reason != "" && happened:
+							r.Fatalf("the second happened, although %s", reason)
+						case reason != "":
 							return
 						}
 						s.holds(want, true)
@@ -810,6 +886,11 @@ func TestWhatHappensToAJobInTurn(t *testing.T) {
 					})
 				})
 			}
+		}
+	}
+	for i, n := range neverInTurn {
+		if !used[i] {
+			t.Errorf("no pair is left out because %s: %v, %s, %v", n.reason, n.first, n.in, n.second)
 		}
 	}
 }
