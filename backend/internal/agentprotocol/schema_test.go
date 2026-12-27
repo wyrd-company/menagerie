@@ -508,4 +508,7 @@ func TestNamesAgreeWithTheSchema(t *testing.T) {
 	if want := []string{RoleActive, RoleHeld, RoleOldCopy}; !slices.Equal(want, readSchema(t).Defs["assignment"].Properties["role"].Enum) {
 		t.Errorf("the roles differ from the schema's")
 	}
+	if want := []string{StateRunning, StateStopped, StateNoContainer, StateNoFolder, StateUnknown}; !slices.Equal(want, readSchema(t).Defs["workspaceReport"].Properties["state"].Enum) {
+		t.Errorf("the states of a workspace differ from the schema's")
+	}
 }

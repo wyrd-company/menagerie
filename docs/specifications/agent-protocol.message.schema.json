@@ -382,6 +382,10 @@
             "type": "string"
           }
         },
+        "selectionImported": {
+          "type": "boolean",
+          "description": "Whether the controller has the workspace's selection. While it is false, `policies` is empty and says nothing: the agent changes no binding, and reports what the workspace's binding holds as `binding`."
+        },
         "selectionRevision": {
           "type": "integer",
           "minimum": 0
@@ -447,6 +451,7 @@
         "backupRepository",
         "policies",
         "role",
+        "selectionImported",
         "selectionRevision",
         "template",
         "values",
@@ -467,8 +472,10 @@
             "running",
             "stopped",
             "no-container",
-            "no-folder"
-          ]
+            "no-folder",
+            "unknown"
+          ],
+          "description": "`no-folder` is a workspace whose folder is gone. It is no longer on the host when the report names nothing it holds. `unknown` is one whose folder is there while Docker Engine does not answer. Nothing is concluded from it."
         },
         "containerId": {
           "anyOf": [
@@ -528,7 +535,15 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "The name of the workspace's Xolotl key, or, of a `no-folder`, that of a key it still holds."
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The per-binding values the workspace has, imported or named by the agent."
         },
         "appliedRevision": {
           "anyOf": [
@@ -551,6 +566,48 @@
             }
           ]
         },
+        "failedRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The selection revision that `applyFailure` is of."
+        },
+        "binding": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "policies": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "values": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "policies",
+                "values"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the binding of the workspace's current name holds, or, when Wyrwood shows none, what the workspace's definition declared to an earlier release. Only while the assignment's `selectionImported` is false or the workspace has no assignment, and null while Wyrwood does not answer. The controller takes it once."
+        },
         "removing": {
           "type": "boolean",
           "description": "A delete began to remove the folder."
@@ -570,11 +627,14 @@
         "appliedRecord",
         "appliedRevision",
         "applyFailure",
+        "binding",
         "boundNames",
         "containerId",
+        "failedRevision",
         "heldFor",
         "removing",
         "state",
+        "values",
         "workspace",
         "xolotlKey"
       ]
@@ -2776,8 +2836,13 @@
             "sample"
           ],
           "xolotlKey": "workspaces/sample",
+          "values": {
+            "xolotl_key_name": "sample"
+          },
           "appliedRevision": 3,
           "applyFailure": null,
+          "failedRevision": null,
+          "binding": null,
           "removing": false,
           "heldFor": null
         }
@@ -2798,8 +2863,93 @@
           "sample"
         ],
         "xolotlKey": "workspaces/sample",
+        "values": {
+          "xolotl_key_name": "sample"
+        },
         "appliedRevision": 3,
         "applyFailure": null,
+        "failedRevision": null,
+        "binding": null,
+        "removing": false,
+        "heldFor": null
+      }
+    },
+    {
+      "type": "workspace-report",
+      "report": {
+        "workspace": "sample",
+        "state": "stopped",
+        "containerId": "4f1d",
+        "appliedRecord": {
+          "source": "github.com/example-org/template",
+          "ref": "1.4.0",
+          "commit": "9999999999999999999999999999999999999999"
+        },
+        "boundNames": [
+          "sample"
+        ],
+        "xolotlKey": "workspaces/sample",
+        "values": {
+          "xolotl_key_name": "sample"
+        },
+        "appliedRevision": 2,
+        "applyFailure": {
+          "kind": "policy-outside-grant",
+          "message": "Policies outside the operator key's grant or missing in Wyrwood: deploy"
+        },
+        "failedRevision": 3,
+        "binding": null,
+        "removing": false,
+        "heldFor": null
+      }
+    },
+    {
+      "type": "workspace-report",
+      "report": {
+        "workspace": "sample",
+        "state": "unknown",
+        "containerId": null,
+        "appliedRecord": {
+          "source": "github.com/example-org/template",
+          "ref": "1.4.0",
+          "commit": "9999999999999999999999999999999999999999"
+        },
+        "boundNames": [
+          "sample"
+        ],
+        "xolotlKey": "workspaces/sample",
+        "values": {
+          "xolotl_key_name": "sample"
+        },
+        "appliedRevision": null,
+        "applyFailure": null,
+        "failedRevision": null,
+        "binding": {
+          "policies": [
+            "workspace"
+          ],
+          "values": {
+            "xolotl_key_name": "sample"
+          }
+        },
+        "removing": false,
+        "heldFor": null
+      }
+    },
+    {
+      "type": "workspace-report",
+      "report": {
+        "workspace": "sample",
+        "state": "no-folder",
+        "containerId": null,
+        "appliedRecord": null,
+        "boundNames": [],
+        "xolotlKey": null,
+        "values": {},
+        "appliedRevision": null,
+        "applyFailure": null,
+        "failedRevision": null,
+        "binding": null,
         "removing": false,
         "heldFor": null
       }
@@ -2854,6 +3004,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -2925,10 +3076,51 @@
             "policies": [
               "workspace"
             ],
+            "selectionImported": true,
             "selectionRevision": 3,
             "values": {
               "xolotl_key_name": "sample"
             },
+            "xolotlKey": "workspaces/sample",
+            "applied": {
+              "version": "1.4.0",
+              "commit": "9999999999999999999999999999999999999999"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "assign",
+      "params": {
+        "revision": 13,
+        "assignments": [
+          {
+            "workspace": "sample",
+            "role": "active",
+            "template": {
+              "id": "template",
+              "source": "github.com/example-org/template",
+              "address": "gh:example-org/template",
+              "runnerImage": null,
+              "credential": {
+                "githubApp": "example-org"
+              }
+            },
+            "backupRepository": {
+              "id": "workspace-backups",
+              "name": "Workspace backups",
+              "url": "https://github.com/example-org/workspace-backups.git",
+              "credential": {
+                "githubApp": "example-org"
+              }
+            },
+            "policies": [],
+            "selectionImported": false,
+            "selectionRevision": 3,
+            "values": {},
             "xolotlKey": "workspaces/sample",
             "applied": {
               "version": "1.4.0",
@@ -3033,6 +3225,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3140,6 +3333,7 @@
               "policies": [
                 "workspace"
               ],
+              "selectionImported": true,
               "selectionRevision": 3,
               "values": {
                 "xolotl_key_name": "sample"
@@ -3187,6 +3381,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3236,6 +3431,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3286,6 +3482,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3331,6 +3528,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3387,6 +3585,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3439,6 +3638,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3489,6 +3689,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"
@@ -3533,6 +3734,7 @@
           "policies": [
             "workspace"
           ],
+          "selectionImported": true,
           "selectionRevision": 3,
           "values": {
             "xolotl_key_name": "sample"

@@ -182,11 +182,15 @@ const (
 
 // Assignment is what an agent needs to know about one workspace on its host.
 type Assignment struct {
-	Workspace         string            `json:"workspace"`
-	Role              string            `json:"role"`
-	Template          *Template         `json:"template"`
-	BackupRepository  *BackupRepository `json:"backupRepository"`
-	Policies          []string          `json:"policies"`
+	Workspace        string            `json:"workspace"`
+	Role             string            `json:"role"`
+	Template         *Template         `json:"template"`
+	BackupRepository *BackupRepository `json:"backupRepository"`
+	Policies         []string          `json:"policies"`
+	// SelectionImported is false while the controller does not have the
+	// workspace's selection. Policies says nothing then: the agent changes no
+	// binding, and reports what the workspace's binding holds.
+	SelectionImported bool              `json:"selectionImported"`
 	SelectionRevision int64             `json:"selectionRevision"`
 	Values            map[string]string `json:"values"`
 	// XolotlKey is the key's policy and name, as policy/name.
@@ -228,6 +232,19 @@ type PinnedVersion struct {
 	Commit  *string `json:"commit"`
 }
 
+// The states of a reported workspace.
+const (
+	StateRunning     = "running"
+	StateStopped     = "stopped"
+	StateNoContainer = "no-container"
+	// StateNoFolder is that of a workspace whose folder is gone. It is no longer on
+	// the host when the report names nothing that it holds.
+	StateNoFolder = "no-folder"
+	// StateUnknown is that of a workspace whose folder is there while Docker Engine
+	// does not answer. Nothing is concluded from it.
+	StateUnknown = "unknown"
+)
+
 // ReportedWorkspace is what a host holds for one workspace.
 type ReportedWorkspace struct {
 	Workspace     string         `json:"workspace"`
@@ -235,14 +252,29 @@ type ReportedWorkspace struct {
 	ContainerID   *string        `json:"containerId"`
 	AppliedRecord *AppliedRecord `json:"appliedRecord"`
 	BoundNames    []string       `json:"boundNames"`
-	XolotlKey     *string        `json:"xolotlKey"`
+	// XolotlKey is the name of the workspace's key, or, of a no-folder, that of one
+	// it still holds.
+	XolotlKey *string `json:"xolotlKey"`
+	// Values are the per-binding values it has, imported or named by the agent.
+	Values map[string]string `json:"values"`
 	// AppliedRevision is the selection revision applied to the binding.
 	AppliedRevision *int64 `json:"appliedRevision"`
 	ApplyFailure    *Error `json:"applyFailure"`
+	// FailedRevision is the selection revision that ApplyFailure is of.
+	FailedRevision *int64 `json:"failedRevision"`
+	// Binding is what the binding of its current name holds, only while the
+	// controller does not have its selection. The controller takes it once.
+	Binding *Binding `json:"binding"`
 	// Removing says that a delete began to remove the folder.
 	Removing bool `json:"removing"`
 	// HeldFor is the move the workspace is held for.
 	HeldFor *string `json:"heldFor"`
+}
+
+// Binding is what a workspace's Wyrwood binding holds.
+type Binding struct {
+	Policies []string          `json:"policies"`
+	Values   map[string]string `json:"values"`
 }
 
 // AppliedRecord is what a workspace folder's applied record says.
