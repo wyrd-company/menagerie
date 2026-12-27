@@ -448,8 +448,11 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 		runtimeOf = func(agentprotocol.Assignment) Runtime { return runtime }
 	}
 	flows := New(Options{
-		Root:      root,
-		Holds:     func(context.Context, string) (bool, error) { return false, nil },
+		Root:  root,
+		Holds: func(context.Context, string) (bool, error) { return false, nil },
+		Made: func(ctx context.Context, a agentprotocol.Assignment) error {
+			return own.Made(ctx, a.Workspace, a.WorkspaceID)
+		},
 		Record:    records.BackupRepository,
 		Templates: service,
 		Remotes:   &backups.Repositories{Credentials: &gitcreds.Source{Socket: a.host.AgentPath}},
