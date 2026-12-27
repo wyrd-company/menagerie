@@ -574,21 +574,28 @@ func (n *naming) orders(before account) []*account {
 	return append(out, &before)
 }
 
+// everyPair has TestWhatHappensToAName do all pairs. They take minutes, so a run of all
+// tests does one in pairShare of them.
+var everyPair = os.Getenv("MENAGERIE_TEST_EVERY_PAIR") != ""
+
+const pairShare = 6
+
 // TestWhatHappensToAName has each thing happen to a name from every origin, and each two
 // one after the other from one origin of each state, with the data at hand and with the
-// data away until all of it has happened.
+// data away until all of it has happened. Of the pairs it does another share from each
+// origin.
 func TestWhatHappensToAName(t *testing.T) {
 	all := append([]step{{name: ""}}, steps()...)
 	used := map[nameRow]bool{}
 	t.Run("each", func(t *testing.T) {
-		for _, origin := range nameOrigins() {
-			for _, first := range all[1:] {
-				for _, second := range all {
+		for i, origin := range nameOrigins() {
+			for j, first := range all[1:] {
+				for k, second := range all {
 					for database, begins := range databases {
 						if database != "" && (first.reads || second.reads) {
 							continue
 						}
-						if second.name != "" && (!origin.pairs || database == "while slow" && !origin.away || database == "while busy") {
+						if second.name != "" && (!origin.pairs || database == "while slow" && !origin.away || database == "while busy" || !everyPair && (i+j+k)%pairShare != 0) {
 							continue
 						}
 						t.Run(strings.Join([]string{origin.name, first.name, cmp.Or(second.name, "nothing more"), database}, "/"), func(t *testing.T) {
