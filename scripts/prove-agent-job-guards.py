@@ -43,6 +43,7 @@ SELECTION = API + "/selection.go"
 TABLE = "TestWhatHappensToAJob"
 # The same, of each two things that can happen in turn.
 TURN = "TestWhatHappensToAJobInTurn"
+RETURNED = "TestTheReturnOfTheRootHasItsPoliciesTried"
 
 # name, file, the text it replaces (once), its replacement, the test it fails,
 # and that test's package when it is not the file's.
@@ -137,7 +138,7 @@ MUTANTS = [
     ("a-command-is-sent-again", COMMANDS, "if !errors.Is(err, agentsession.ErrEnded) && !errors.Is(err, agentsession.ErrNotSent) {", "if true {", "TestACommandOnASessionThatEndsIsNotLost"),
     ("a-lost-command-is-sent-again", COMMANDS, "\tif errors.Is(err, agentsession.ErrEnded) {\n", "\tif false {\n", "TestALostStartRunsOnce"),
     ("an-answer-only-to-the-same-process", COMMANDS, "\t\tif s.Hello().ProcessID != job.process {\n", "\t\tif false {\n", "TestARequestAboutAJobOfAGoneProcessIsRefused"),
-    ("a-command-has-the-present-assignment", COMMANDS, "\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tif start.Assignment, err = c.present(job.workspace); err != nil {\n", "\tfirst, unread := c.present(job.workspace)\n\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tif start.Assignment, err = first, unread; err != nil {\n", "TestARepeatedCommandHasThePresentAssignment"),
+    ("a-command-has-the-present-assignment", COMMANDS, "\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = c.present(job.workspace)\n", "\tfirst, unread := c.present(job.workspace)\n\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = first, unread\n", "TestARepeatedCommandHasThePresentAssignment"),
     ("an-outdated-command-is-sent-again", COMMANDS, "refused.Kind == agentprotocol.KindAssignmentOutdated && job.again():", "refused.Kind == \"\" && job.again():", TABLE),
     ("it-is-sent-each-time", LIFE, "\t\t\t\t\tc.sendStart(job, x.session)\n", "", "TestARepeatedCommandHasThePresentAssignment"),
     ("a-busy-database-delays-a-command", COMMANDS, "\tif err := retry.Until(c.ctx, c.logged(\"reading the assignment", "\t_ = retry.Until\n\tonce := func(ctx context.Context, _ func(error), do func(context.Context) error) error { return do(ctx) }\n\tif err := once(c.ctx, c.logged(\"reading the assignment", "TestACommandWaitsForItsAssignment"),
@@ -166,7 +167,13 @@ MUTANTS = [
     ("an-unsent-job-goes-with-its-process", LIFE, "(h == isCut || h == restarts)", "h == isCut", "TestARestartBeforeTheCommandWasSentLeavesNoJob"),
     ("a-sent-job-does-not-go", LIFE, "return s == chosen && (h", "return (s == chosen || s == sent) && (h", TABLE),
     ("an-unsent-create-is-released", LIFE, "h == isRefused && !s.known() || s.unsent(h)", "h == isRefused && !s.known()", TABLE),
-    ("an-unsent-policy-change-stays-queued", LIFE, "from.unsent(x.h) || errors.As", "errors.As", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("an-unsent-policy-change-stays-queued", LIFE, " || from.unsent(x.h) ||\n\t\terrors.As", " ||\n\t\terrors.As", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("so-does-one-that-lacks-the-root", LIFE, " && refused.Kind == kindWorkspaceBusy || lacksRoot(x.refusal)\n", " && refused.Kind == kindWorkspaceBusy\n", "TestPoliciesAreOwnedUntilTheAgentDecides"),
+    ("which-is-tried-when-the-root-is-back", REPORTS, "\t\t\t\tif m.Host.WorkspaceRootProblem == nil {\n\t\t\t\t\tr.c.spawn(", "\t\t\t\tif false {\n\t\t\t\t\tr.c.spawn(", "TestPoliciesWaitForTheRoot"),
+    ("and-not-before", REPORTS, "\t\t\t\tif m.Host.WorkspaceRootProblem == nil {\n\t\t\t\t\tr.c.spawn(", "\t\t\t\tif true {\n\t\t\t\t\tr.c.spawn(", RETURNED),
+    ("alone", QUEUE, "q != nil && q.rootless {", "q != nil {", RETURNED),
+    ("also-when-it-is-back-before-the-refusal", QUEUE, "q.rootless && q.back {", "false && q.back {", RETURNED),
+    ("and-one-whose-job-lost-the-root", LIFE, "x.lostRoot() {\n", "false && x.lostRoot() {\n", RETURNED),
     ("who-waits-for-an-unsent-job-hears-of-the-host", LIFE, "\t\tif from.unsent(x.h) {\n\t\t\tjob.refusal = ErrOffline\n\t\t}\n", "", TABLE),
     ("an-outdated-command-is-unsent-again", LIFE, "\t\tif s == sent {\n\t\t\treturn chosen\n\t\t}\n", "", TABLE),
     ("nothing-is-sent-for-an-ended-job", LIFE, "\tif x.h == isSent && from.over() {\n\t\treturn false\n\t}\n", "", "TestACommandOfAJobThatEndedIsNotSentAgain"),
