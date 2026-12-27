@@ -56,9 +56,11 @@
 //     answer gives the state unknown.
 //   - A folder is gone only when it is not in the host's workspace root. The agent stores
 //     which folder the root is, by its device and inode, and which workspaces were in it.
-//     Another folder is the root when it has one of them, as after a reboot that numbered
-//     the devices anew, or when there were none. One that has none of them is not: a mount
-//     is missing, or somebody replaced it. Then, and while the root cannot be listed, every
+//     Another folder is the root when it has one of them with its repository, as after a
+//     reboot that numbered the devices anew, or when there were none, or when an operator
+//     says so with a file. One that has none of them is not: a mount is missing, or somebody
+//     replaced it. A folder without a repository proves nothing, because Docker makes the
+//     sources of bind mounts that are missing. Then, and while the root cannot be listed, every
 //     workspace is unknown, the inventory says why, and no command and no commit is begun.
 //   - A look that hangs holds up nothing but the looks at the same workspace, of which
 //     there is one at a time.

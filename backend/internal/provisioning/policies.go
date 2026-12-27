@@ -46,7 +46,9 @@ func fail(kind, message string) error { return &jobs.Failure{Kind: kind, Err: er
 // ApplyPolicies applies the assignment's selection without changing workspace files or
 // starting its container. Existing bindings supply their own access group.
 func (s *Steps) ApplyPolicies(ctx context.Context, folder string, p devcontainer.Progress) error {
-	p.Phase("bind")
+	if err := p.Phase("bind"); err != nil {
+		return err
+	}
 	workspace := filepath.Base(folder)
 	if err := s.imported(ctx, workspace); err != nil {
 		return err
@@ -245,6 +247,9 @@ func (s *Steps) applySelection(ctx context.Context, folder, name string, group *
 			return e
 		}
 		if e = covered(wanted.Policies, policies); e != nil {
+			return e
+		}
+		if e = p.Here(); e != nil {
 			return e
 		}
 		// Persist before the external write: even a crash or panic before its

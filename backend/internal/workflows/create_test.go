@@ -404,7 +404,11 @@ func (w *world) lookedFor(t *testing.T, name string) (id string) {
 		t.Fatal(err)
 	}
 	for ended := ""; ended != id; time.Sleep(time.Millisecond) {
-		if _, err := w.own.Gone(t.Context(), name, agentstore.Folder{}); err != nil {
+		known, err := w.own.Known(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.own.Gone(t.Context(), name, agentstore.Folder{}, known.Identity); err != nil {
 			t.Fatal(err)
 		}
 		holding, err := w.own.Holding(t.Context(), name)

@@ -2,6 +2,7 @@ package firststart
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -249,22 +250,83 @@ func TestALostControllerDatabaseTakesTheConfiguredRepository(t *testing.T) {
 	h.logged("menagerie.db is missing")
 }
 
+// away puts an empty folder in the place of the workspace root, and returns what brings it back.
+func away(h *host) (back func()) {
+	h.t.Helper()
+	root := h.root.Path()
+	if err := errors.Join(os.Rename(root, root+".away"), os.Mkdir(root, 0o755)); err != nil {
+		h.t.Fatal(err)
+	}
+	return func() {
+		h.t.Helper()
+		if err := errors.Join(os.Remove(root), os.Rename(root+".away", root)); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// TestTheRootCanGoAtEachStepOfAnImport has the workspace root go away each time that a first
+// start asks something of its host, for good and until the next time. The start stops, unless
+// it had read nothing meanwhile, and the next one imports all that it would have.
+func TestTheRootCanGoAtEachStepOfAnImport(t *testing.T) {
+	begin := func(t *testing.T) *host {
+		h := newHost(t)
+		h.repository = "https://git.example.test/backups.git"
+		h.provisioned("alpha", "beta")
+		h.folders("plain", "broken")
+		h.unreadable = map[string]bool{h.folder("broken"): true}
+		h.containers = map[string][]string{h.folder("broken"): {"container-broken"}}
+		return h
+	}
+	whole := begin(t)
+	if err := whole.started(sampleAgent).close(); err != nil {
+		t.Fatal(err)
+	}
+	want := after(t, whole)
+	if whole.asked < 8 {
+		t.Fatalf("a start asks %d times", whole.asked)
+	}
+	for i := range whole.asked {
+		for name, stays := range map[string]bool{"for good": true, "until the next": false} {
+			t.Run(fmt.Sprintf("%d, %s", i, name), func(t *testing.T) {
+				h := begin(t)
+				var back func()
+				h.at = func(at int) {
+					if at == i {
+						back = away(h)
+					} else if at == i+1 && !stays {
+						back()
+						back = nil
+					}
+				}
+				d, err := h.start(sampleAgent)
+				h.at = nil
+				if err == nil && !stays {
+					// Nothing was read from the folders while they were away.
+					if err := d.close(); err != nil {
+						t.Fatal(err)
+					}
+					compare(t, after(t, h), want)
+				} else if !errors.As(err, new(*workspace.Unusable)) {
+					t.Errorf("the start came to %v", err)
+				}
+				if back != nil {
+					back()
+				}
+				if err := h.started(sampleAgent).close(); err != nil {
+					t.Fatal(err)
+				}
+				compare(t, after(t, h), want)
+			})
+		}
+	}
+}
+
 // TestAStartWithoutTheHostsRootConcludesNothing starts with an empty folder in the place of the
 // workspace root. A start that has to read the workspaces stops, and changes nothing. One that
 // has not goes on, and the agent knows the folders by then. With the root back each is as it
 // would have been.
 func TestAStartWithoutTheHostsRootConcludesNothing(t *testing.T) {
-	away := func(h *host) (back func()) {
-		root := h.root.Path()
-		if err := errors.Join(os.Rename(root, root+".away"), os.Mkdir(root, 0o755)); err != nil {
-			t.Fatal(err)
-		}
-		return func() {
-			if err := errors.Join(os.Remove(root), os.Rename(root+".away", root)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
 	t.Run("0.6.2, with every import done", func(t *testing.T) {
 		h := released(t, "0.6.2-states")
 		want := before(t, h.controller())

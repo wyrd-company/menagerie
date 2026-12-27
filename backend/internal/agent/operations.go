@@ -100,6 +100,10 @@ func ContainerFailure(err error) error {
 	if errors.As(err, &initErr) {
 		return &jobs.Failure{Kind: KindInitializeCommandFailed, Err: err}
 	}
+	var unusable *workspace.Unusable
+	if errors.As(err, &unusable) {
+		return &jobs.Failure{Kind: workspace.KindUnusable, Err: err}
+	}
 	var missing *devcontainer.HostPrerequisitesError
 	if errors.As(err, &missing) {
 		return &jobs.Failure{Kind: KindHostPrerequisitesMissing, Err: err}

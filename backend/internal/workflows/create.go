@@ -53,30 +53,31 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 			return t.AnswerInterview(ctx, sel, session, submission)
 		},
 	})
+	if err == nil {
+		if err = run.Phase("initialize-repository"); err == nil {
+			err = run.Make(ctx, c.assignment.WorkspaceID)
+		}
+		if err != nil {
+			err = fmt.Errorf("the workspace folder was not made, and nothing was written: %w", err)
+		}
+	}
+	if errors.Is(err, os.ErrExist) {
+		return &jobs.Failure{Kind: KindWorkspaceExists, Err: fmt.Errorf("workspace %s was created while the interview ran; nothing was written", c.name)}
+	}
 	if err != nil {
 		return err
 	}
-
-	run.Phase("initialize-repository")
-	if err := os.Mkdir(c.folder, 0o755); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return &jobs.Failure{Kind: KindWorkspaceExists, Err: fmt.Errorf("workspace %s was created while the interview ran; nothing was written", c.name)}
-		}
-		return fmt.Errorf("create workspace folder: %w", err)
-	}
-	// Also when the job is cancelled by now: without it the folder is not known to be that of
-	// the workspace.
-	if err := c.w.opts.Made(context.WithoutCancel(ctx), c.assignment); err != nil {
-		return fmt.Errorf("%w; %s", err, c.recovery("is empty"))
-	}
-	if err := backup.Init(c.folder, c.name); err != nil {
+	own := run.Own(c.folder)
+	if err := backup.Init(own, c.name); err != nil {
 		return fmt.Errorf("%w; %s", err, c.recovery("holds what the repository initialization left"))
 	}
-	if err := backup.MarkCreate(c.folder); err != nil {
+	if err := backup.MarkCreate(own); err != nil {
 		return fmt.Errorf("%w; %s", err, c.recovery("holds only the initialized repository"))
 	}
 
-	run.Phase("generate")
+	if err := run.Phase("generate"); err != nil {
+		return fmt.Errorf("%w; %s", err, c.recovery("holds only the initialized repository"))
+	}
 	grant, err := c.w.grantHooks(ctx, run, c.folder, tpl, throwaway.TargetFolder)
 	if err != nil {
 		return fmt.Errorf("%w; %s", err, c.recovery("holds only the initialized repository"))
@@ -85,6 +86,9 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 	grant.revoke()
 	if err != nil {
 		return &jobs.Failure{Kind: grant.kind(KindGenerationFailed), Err: fmt.Errorf("%s; %s", generationError(err), c.recovery("holds the files written before the failure and no applied record"))}
+	}
+	if err := run.Here(); err != nil {
+		return fmt.Errorf("%w; the template was generated at the path of the workspace folder %s meanwhile", err, c.folder)
 	}
 	if err := run.SetApply(applied.Raw); err != nil {
 		return err
@@ -147,8 +151,11 @@ func (s *saving) save(ctx context.Context, run *jobs.Run) error {
 		s.failure = &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the workspace was generated with its applied record, but committing it failed: %w; the workspace was not started; the workspace folder %s holds the generated files; start the workspace when this is fixed, or inspect the folder and remove it before creating workspace %s again", err, s.folder, s.name)}
 		return s.failure
 	}
-	run.Phase("backup")
-	if err := push(ctx, s.remote, s.folder, s.name, run); err != nil {
+	err = run.Phase("backup")
+	if err == nil {
+		err = push(ctx, s.remote, s.folder, s.name, run)
+	}
+	if err != nil {
 		s.failure = &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the workspace was generated and committed as %s, but its backup failed: %w; the workspace was not started; start it with the start operation, which backs it up first", commit, err)}
 		return s.failure
 	}
@@ -159,10 +166,14 @@ func (s *saving) save(ctx context.Context, run *jobs.Run) error {
 // rootCommit makes the workspace's root commit, or finds the one an earlier
 // attempt made.
 func (s *saving) rootCommit(run *jobs.Run) (plumbing.Hash, error) {
-	if err := backup.MarkCreate(s.folder); err != nil {
+	if err := run.Here(); err != nil {
 		return plumbing.ZeroHash, err
 	}
-	made, err := backup.CreateCommit(s.folder, s.name)
+	own := run.Own(s.folder)
+	if err := backup.MarkCreate(own); err != nil {
+		return plumbing.ZeroHash, err
+	}
+	made, err := backup.CreateCommit(own, s.name)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
@@ -170,13 +181,15 @@ func (s *saving) rootCommit(run *jobs.Run) (plumbing.Hash, error) {
 		fmt.Fprintf(run.Log(""), "branch %s is already committed, at %s\n", s.name, made)
 		return made, nil
 	}
-	run.Phase("commit")
-	commit, err := backup.CommitRoot(s.folder, s.name, s.output, s.message, run.Log("commit: "))
+	if err := run.Phase("commit"); err != nil {
+		return plumbing.ZeroHash, err
+	}
+	commit, err := backup.CommitRoot(own, s.name, s.output, s.message, run.Log("commit: "))
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
 	fmt.Fprintf(run.Log(""), "committed %s as the root of branch %s\n", commit.Hash, s.name)
-	return commit.Hash, backup.RecordCreateCommit(s.folder, commit.Hash)
+	return commit.Hash, backup.RecordCreateCommit(own, commit.Hash)
 }
 
 // recovery is the manual recovery guidance of a create that failed before its
@@ -246,7 +259,7 @@ func push(ctx context.Context, to backupOf, folder, name string, run *jobs.Run) 
 	if err != nil {
 		return err
 	}
-	pushed, err := r.Push(ctx, folder, name, run.Log("backup: "))
+	pushed, err := r.Push(ctx, run.Own(folder), name, run.Log("backup: "))
 	if err != nil {
 		return err
 	}

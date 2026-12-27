@@ -63,7 +63,7 @@ func assigned(workspace, repository string) agentprotocol.Assignment {
 // A document replaces the one before, and one that is not newer changes nothing.
 func TestTheNewestAssignmentsReplaceTheOnesBefore(t *testing.T) {
 	s, ctx := open(t), t.Context()
-	must(t, s.Found(ctx, "alpha"), s.Found(ctx, "beta"), s.Found(ctx, "gamma"))
+	must(t, found(s, "alpha"), found(s, "beta"), found(s, "gamma"))
 	for _, c := range []struct {
 		revision    int64
 		assignments []agentprotocol.Assignment
@@ -99,7 +99,7 @@ func TestTheNewestAssignmentsReplaceTheOnesBefore(t *testing.T) {
 // workspace goes. The controller's own key and values win.
 func TestWhatAJobNamesOutlivesTheAssignments(t *testing.T) {
 	s, ctx := open(t), t.Context()
-	must(t, s.Found(ctx, "alpha"))
+	must(t, found(s, "alpha"))
 	command := assigned("alpha", "one")
 	command.Values = map[string]string{"team": "crew"}
 	named, err := s.NameFor(ctx, command, []string{"team", "account"}, "workspaces/alpha")
@@ -161,7 +161,7 @@ func TestAnUnansweredRecordKeepsTheRepositoryUnknown(t *testing.T) {
 			t.Fatalf("the repository is %+v, %v", a.BackupRepository, err)
 		}
 	}
-	must(t, s.Found(ctx, "alpha"))
+	must(t, found(s, "alpha"))
 	assign(1, "first", "one")
 	unknown(false)
 	must(t, s.Recording(ctx, "alpha", "job", "first"))
@@ -278,7 +278,7 @@ func TestAHoldingIsAllThatTheHostHas(t *testing.T) {
 	if names, err := s.Holders(ctx); err != nil || !slices.Equal(names, []string{"alpha"}) {
 		t.Errorf("holders %v, %v", names, err)
 	}
-	must(t, s.Found(ctx, "alpha"), s.Found(ctx, "beta"))
+	must(t, found(s, "alpha"), found(s, "beta"))
 	if _, _, err := s.Assign(ctx, 1, []agentprotocol.Assignment{{Workspace: "alpha", WorkspaceID: "first-alpha"}, assigned("beta", "one")}, "process"); err != nil {
 		t.Fatal(err)
 	}

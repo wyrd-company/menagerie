@@ -14,6 +14,9 @@
 // branch of the workspace repository, backs up every local change, brings
 // the branch into the workspace, backs up and rebuilds. Delete backs up and
 // removes the workspace from the host.
+//
+// The workspace root can go away while a job waits. README.md lists the waits of every
+// operation, also of those that other packages run, with the check after each.
 package workflows
 
 import (
@@ -82,8 +85,6 @@ type Options struct {
 	// Holds says whether this host holds a container name or a key for a workspace,
 	// which a delete then removes also when the folder is gone.
 	Holds func(ctx context.Context, workspace string) (bool, error)
-	// Made stores that a create made the folder of the workspace that its assignment is of.
-	Made func(ctx context.Context, assignment agentprotocol.Assignment) error
 	// Record has the controller record the backup repository that a job moved a
 	// workspace's backups to, and returns once this host knows that it has. A refusal is
 	// an *agentprotocol.Error.
@@ -268,7 +269,7 @@ func (w *Workflows) start(_ context.Context, command agentprotocol.StartJob) (jo
 	}
 	runtime := w.opts.Runtime(command.Assignment)
 	return func(ctx context.Context, run *jobs.Run) error {
-		pending, err := backup.CreatePending(folder, name)
+		pending, err := backup.CreatePending(run.Own(folder), name)
 		if err != nil {
 			return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("reading the workspace repository failed: %w; the devcontainer was not started", err)}
 		}
@@ -307,6 +308,7 @@ func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string
 	grant, err := w.opts.Hooks.Grant(ctx, throwaway.HookJob{
 		ID:     run.JobID(),
 		Folder: folder,
+		Here:   run.Here,
 		Target: kind,
 		Image: func(ctx context.Context) (string, error) {
 			if image == nil {

@@ -137,7 +137,7 @@ func run(configPath string) error {
 		return err
 	}
 	credentials := gitCredentials(cfg, apps)
-	manager := jobs.NewManager(ctx, jobs.Options{Limits: jobLimits(cfg)})
+	manager := jobs.NewManager(ctx, jobs.Options{Limits: jobLimits(cfg), Place: agent.Places(held, root)})
 	commitJobs := newCommits(root, held, &backups.Repositories{Credentials: credentials}, manager)
 	client, err := clientPath()
 	if err != nil {
@@ -436,9 +436,6 @@ func hostOperations(cfg *config.Config, root *workspace.Root, held *agentstore.S
 		Holds: func(ctx context.Context, workspace string) (bool, error) {
 			h, err := held.Held(ctx, workspace)
 			return !h.Empty(), err
-		},
-		Made: func(ctx context.Context, a agentprotocol.Assignment) error {
-			return held.Made(ctx, a.Workspace, a.WorkspaceID)
 		},
 		Record:    records.BackupRepository,
 		Templates: templates.New(cfg.TemplateService.Socket),

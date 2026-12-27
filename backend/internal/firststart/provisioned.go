@@ -35,14 +35,14 @@ func (u undividedHolder) HoldKey(workspace string, key provisioning.Key) error {
 // importProvisioned takes over, once, the container names and Xolotl keys that this
 // host's retirement records, definitions and containers name. run runs it and
 // records its mark, in one transaction of the database that keeps them.
-func (o Options) importProvisioned(ctx context.Context, folders []string, run func(func(holder) error) (bool, error)) error {
+func (o Options) importProvisioned(ctx context.Context, folders []string, still func() error, run func(func(holder) error) (bool, error)) error {
 	recorded, err := o.Records.Workspaces()
 	if err != nil {
 		return err
 	}
 	var plan *importPlan
 	ran, err := run(func(to holder) error {
-		plan, err = o.plan(ctx, folders, recorded)
+		plan, err = o.plan(ctx, folders, recorded, still)
 		if err != nil {
 			return err
 		}
@@ -108,7 +108,7 @@ func addClaim[K comparable](claims map[K][]claim, key K, workspace string, decla
 // valid included, and, when its definition cannot be read and WyrwoodAgent is set, the
 // names of its containers. A declared name that a container outside the
 // workspace holds is not taken.
-func (o Options) plan(ctx context.Context, folders, recorded []string) (*importPlan, error) {
+func (o Options) plan(ctx context.Context, folders, recorded []string, still func() error) (*importPlan, error) {
 	p := &importPlan{
 		folders: map[string]string{}, removing: map[string]string{},
 		names: map[string][]claim{}, keys: map[provisioning.Key][]claim{}, logf: o.Logf,
@@ -139,7 +139,7 @@ func (o Options) plan(ctx context.Context, folders, recorded []string) (*importP
 		if !slices.Contains(folders, name) {
 			continue
 		}
-		if err := o.declared(ctx, p, name, folder); err != nil {
+		if err := o.declared(ctx, p, name, folder, still); err != nil {
 			return nil, err
 		}
 	}
@@ -172,8 +172,11 @@ func (p *importPlan) dropHeldOutside() {
 
 // declared adds what a workspace's definition declares, or, when it cannot be
 // read, what its containers are called.
-func (o Options) declared(ctx context.Context, p *importPlan, name, folder string) error {
+func (o Options) declared(ctx context.Context, p *importPlan, name, folder string, still func() error) error {
 	def, err := o.Runtime.Definition(folder)
+	if gone := still(); gone != nil {
+		return gone
+	}
 	if err != nil {
 		if o.WyrwoodAgent == "" {
 			return nil

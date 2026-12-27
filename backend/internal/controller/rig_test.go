@@ -68,6 +68,8 @@ type rig struct {
 	begun []string
 	// scripts has a workspace's running job do what the test says.
 	scripts map[string]chan func(*jobs.Run) (ended bool, err error)
+	// runs has the last job of each workspace.
+	runs    map[string]*jobs.Run
 	refusal error
 	// logged are the controller's lines.
 	logged []string
@@ -144,9 +146,6 @@ func (r *rig) has(workspaces ...string) {
 // makes makes the folder of a workspace on the agent's host, as its create does while it runs.
 func (r *rig) makes(workspace string) {
 	r.Helper()
-	if err := os.MkdirAll(filepath.Join(r.root.Path(), workspace), 0o755); err != nil {
-		r.Fatal(err)
-	}
 	var id string
 	var creating bool
 	if err := r.data.Update(context.Background(), func(tx *store.Tx) (err error) {
@@ -157,10 +156,17 @@ func (r *rig) makes(workspace string) {
 	}); err != nil {
 		r.Fatal(err)
 	}
-	if creating {
-		if err := r.own.Made(context.Background(), workspace, id); err != nil {
-			r.Fatal(err)
-		}
+	r.mu.Lock()
+	run := r.runs[workspace]
+	r.mu.Unlock()
+	err := error(nil)
+	if creating && run != nil {
+		err = run.Make(context.Background(), id)
+	} else {
+		err = os.MkdirAll(filepath.Join(r.root.Path(), workspace), 0o755)
+	}
+	if err != nil {
+		r.Fatal(err)
 	}
 }
 
@@ -259,7 +265,7 @@ func inRig(t *testing.T, watch time.Duration, withAgent bool, test func(r *rig))
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &rig{T: t, data: data, network: &controllertest.Network{}, watch: watch, scripts: map[string]chan func(*jobs.Run) (bool, error){}, stopAgent: func() {}}
+		r := &rig{T: t, data: data, network: &controllertest.Network{}, watch: watch, scripts: map[string]chan func(*jobs.Run) (bool, error){}, runs: map[string]*jobs.Run{}, stopAgent: func() {}}
 		if r.webhook, err = alerts.New(alerts.Options{URL: "https://hook.example.test", Origin: "https://menagerie.example.test", Logf: r.logs, Transport: hearing{r}}); err != nil {
 			t.Fatal(err)
 		}
@@ -332,7 +338,7 @@ func (r *rig) stopController() {
 
 func (r *rig) startAgent() {
 	process, end := context.WithCancel(context.Background())
-	r.jobs = jobs.NewManager(process, jobs.Options{Limits: r.limits})
+	r.jobs = jobs.NewManager(process, jobs.Options{Limits: r.limits, Place: agent.Places(r.own, r.root)})
 	operations := agent.Operations{}
 	for _, name := range []string{"create", "start", "rebuild", "upgrade", "commit", "apply-policies", "move-backup"} {
 		operations[name] = r.operation
@@ -394,6 +400,7 @@ func (r *rig) operation(_ context.Context, command agentprotocol.StartJob) (jobs
 		r.mu.Lock()
 		r.begun, r.context = append(r.begun, run.JobID()), ctx
 		r.scripts[workspace] = script
+		r.runs[workspace] = run
 		r.mu.Unlock()
 		for {
 			select {

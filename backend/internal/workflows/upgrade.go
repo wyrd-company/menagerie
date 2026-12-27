@@ -54,8 +54,11 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	}
 	fmt.Fprintf(run.Log(""), "upgrading from %s to template %s, version %s\n", from, tpl.ID, tpl.Version.Version)
 	target := tpl.ID + " " + tpl.Version.Version
-	run.Phase("backup-local-changes")
-	before, err := backup.CommitTracked(u.folder, u.name, fmt.Sprintf("Back up local changes before upgrading to %s", target))
+	if err := run.Phase("backup-local-changes"); err != nil {
+		return fmt.Errorf("%w; nothing was upgraded", err)
+	}
+	own := run.Own(u.folder)
+	before, err := backup.CommitTracked(own, u.name, fmt.Sprintf("Back up local changes before upgrading to %s", target))
 	if err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("committing local changes failed: %w; nothing was upgraded", err)}
 	}
@@ -64,7 +67,9 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	} else {
 		fmt.Fprintf(run.Log(""), "no local changes to tracked files; branch %s is at %s\n", u.name, before.Hash)
 	}
-	run.Phase("backup")
+	if err := run.Phase("backup"); err != nil {
+		return fmt.Errorf("%w; nothing was upgraded", err)
+	}
 	if err := push(ctx, u.remote, u.folder, u.name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace before the upgrade failed: %w; nothing was upgraded", err)}
 	}
@@ -84,7 +89,9 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 		return err
 	}
 
-	run.Phase("apply")
+	if err := run.Phase("apply"); err != nil {
+		return fmt.Errorf("%w; nothing was upgraded", err)
+	}
 	grant, err := u.w.grantHooks(ctx, run, u.folder, tpl, throwaway.TargetCandidate)
 	if err != nil {
 		return fmt.Errorf("%w; nothing was upgraded", err)
@@ -93,6 +100,9 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	grant.revoke()
 	if err != nil {
 		return &jobs.Failure{Kind: grant.kind(KindUpgradeFailed), Err: fmt.Errorf("%s; files written before the failure remain in %s; the state before the upgrade is backed up as %s; recovery is manual", applyError(err), u.folder, before.Hash)}
+	}
+	if err := run.Here(); err != nil {
+		return fmt.Errorf("%w; the upgrade was written at the path of the workspace folder %s meanwhile; the state before it is backed up as %s", err, u.folder, before.Hash)
 	}
 	if err := run.SetApply(result.Raw); err != nil {
 		return err
@@ -106,8 +116,10 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 		return &jobs.Failure{Kind: KindNotApplied, Err: fmt.Errorf("the upgrade reported %s and wrote nothing; the workspace is unchanged", result.Outcome)}
 	}
 
-	run.Phase("commit")
-	commit, err := backup.CommitUpgrade(u.folder, u.name, output(result), fmt.Sprintf("Upgrade workspace %s to %s", u.name, target), run.Log("commit: "))
+	if err := run.Phase("commit"); err != nil {
+		return fmt.Errorf("%w; the upgrade was written and is not committed", err)
+	}
+	commit, err := backup.CommitUpgrade(own, u.name, output(result), fmt.Sprintf("Upgrade workspace %s to %s", u.name, target), run.Log("commit: "))
 	if err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the upgrade was written, but committing it failed: %w; the devcontainer was not rebuilt", err)}
 	}
@@ -117,7 +129,9 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 		fmt.Fprintln(run.Log(""), "the upgrade changed no tracked file")
 	}
 
-	run.Phase("backup")
+	if err := run.Phase("backup"); err != nil {
+		return fmt.Errorf("%w; the upgrade was written and committed as %s, and is not backed up", err, commit.Hash)
+	}
 	if err := push(ctx, u.remote, u.folder, u.name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the upgrade was written and committed as %s, but its backup failed: %w; the devcontainer was not rebuilt", commit.Hash, err)}
 	}

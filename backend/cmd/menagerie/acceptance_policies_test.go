@@ -47,7 +47,8 @@ func (r *policyDefinition) Definition(string) (devcontainer.Definition, error) {
 
 type policyProgress struct{ strings.Builder }
 
-func (*policyProgress) Phase(string)           {}
+func (*policyProgress) Phase(string) error     { return nil }
+func (*policyProgress) Here() error            { return nil }
 func (p *policyProgress) Log(string) io.Writer { return &p.Builder }
 
 func TestImageWorkspacePolicies(t *testing.T) {

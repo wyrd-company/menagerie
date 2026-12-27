@@ -12,6 +12,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -32,24 +33,31 @@ func (r *rig) replaced(folders ...string) (back func()) {
 
 // TestAbsenceCountsOnlyInTheHostsRoot has another folder in the place of the workspace root.
 // One that has none of the host's workspaces, as a mountpoint has while its mount is
-// missing, is not the root: every workspace is unknown, and nothing runs. One that has a
-// workspace of the host is, as after a reboot that numbered the devices anew: the others
-// are gone.
+// missing, is not the root: every workspace is unknown, and nothing runs. Neither is one in
+// which Docker made the sources of bind mounts, as it does for containers that it starts
+// again by itself. One that has a workspace of the host is, as after a reboot that numbered
+// the devices anew: the others are gone.
 func TestAbsenceCountsOnlyInTheHostsRoot(t *testing.T) {
 	for name, c := range map[string]struct {
-		has      []string
+		has []string
+		// docker are folders that Docker made there.
+		docker   []string
 		reported string
 		is       bool
 	}{
-		"an empty one":              {nil, "[alpha=unknown beta=unknown]", false},
-		"one with other workspaces": {[]string{"gamma"}, "[alpha=unknown beta=unknown]", false},
-		"one with a workspace":      {[]string{"beta"}, "alpha gone, beta=no-container", true},
+		"an empty one":                    {nil, nil, "[alpha=unknown beta=unknown]", false},
+		"one with other workspaces":       {[]string{"gamma"}, nil, "[alpha=unknown beta=unknown]", false},
+		"one with sources of bind mounts": {nil, []string{"alpha", "beta/.git"}, "[alpha=unknown beta=unknown]", false},
+		"one with a workspace":            {[]string{"beta"}, nil, "alpha gone, beta=no-container", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting, "create": r.waiting} }, func(r *rig) {
 				s := r.session()
 				r.wants("a new session", "[alpha=no-container beta=running]")
 				back := r.replaced(c.has...)
+				for _, name := range c.docker {
+					r.ok(os.MkdirAll(r.folder(name), 0o755))
+				}
 				r.with(func() { delete(r.states, "beta") })
 				r.containers <- "beta"
 				time.Sleep(5 * time.Second)
@@ -67,7 +75,7 @@ func TestAbsenceCountsOnlyInTheHostsRoot(t *testing.T) {
 				if known != nil {
 					r.Errorf("the host forgets where a workspace backs up to: %v", known)
 				}
-				if problem := rootProblem(r.T, reports); !strings.Contains(problem, r.root.Path()) || !strings.Contains(problem, "make an empty folder named alpha in it") {
+				if problem := rootProblem(r.T, reports); !strings.Contains(problem, r.root.Path()) || !strings.Contains(problem, workspace.AcceptName) {
 					r.Errorf("the problem is %q", problem)
 				}
 				for _, command := range []agentprotocol.StartJob{start(jobA, "stop", "alpha"), create(jobB)} {
@@ -106,23 +114,23 @@ func TestAbsenceCountsOnlyInTheHostsRoot(t *testing.T) {
 	}
 }
 
-// TestARootThatWasReplacedOnPurposeIsTakenWithOneFolder does what the problem says.
-func TestARootThatWasReplacedOnPurposeIsTakenWithOneFolder(t *testing.T) {
+// TestARootThatWasReplacedOnPurposeIsAccepted does what the problem says.
+func TestARootThatWasReplacedOnPurposeIsAccepted(t *testing.T) {
 	inBubble(t, none, func(r *rig) {
 		r.session()
 		r.reports()
 		r.replaced("fresh")
 		time.Sleep(3 * time.Second)
 		r.wants("it is replaced", "[alpha=unknown beta=unknown]")
-		r.makes("alpha")
+		r.ok(os.WriteFile(r.folder(workspace.AcceptName), nil, 0o644))
 		time.Sleep(3 * time.Second)
 		reports := r.reports()
-		if got := said(reports); got != "[alpha=no-container fresh=no-container]" || rootProblem(r.T, reports) != "" {
+		if got := said(reports); got != "[fresh=no-container]" || rootProblem(r.T, reports) != "" {
 			r.Errorf("the host reports %q", got)
 		}
-		r.ok(os.Remove(r.folder("alpha")))
-		time.Sleep(3 * time.Second)
-		r.wants("the folder is removed again", "alpha gone")
+		if _, err := os.Lstat(r.folder(workspace.AcceptName)); !os.IsNotExist(err) {
+			r.Errorf("the file stays: %v", err)
+		}
 	}, func(r *rig) {
 		r.makes("alpha", "beta")
 		r.assigned(assignment("alpha"), assignment("beta"))
@@ -152,7 +160,7 @@ func TestAProcessThatStartsWithoutItsRootConcludesNothing(t *testing.T) {
 						r.Fatal(err)
 					}
 				}
-				r.ok(r.data.Found(context.Background(), "alpha"), r.data.HoldName(context.Background(), "held", "held", "a", true))
+				r.ok(r.data.Update(context.Background(), func(tx *agentstore.Tx) error { return tx.HasFolder("alpha") }), r.data.HoldName(context.Background(), "held", "held", "a", true))
 				back = r.replaced()
 			})
 		})
@@ -343,17 +351,15 @@ func TestAnAssignmentThatIsNotKnownIsTaken(t *testing.T) {
 	}
 }
 
-// TestACreateIsOfTheWorkspaceThatItMakes looks for the folder of a create at each point: before
-// it is there, once it is made and once the data have it. The folder is the workspace of the
-// create, and one that someone else makes meanwhile is not.
+// TestACreateIsOfTheWorkspaceThatItMakes looks for the folder of a create before it is there and
+// once it is made. The folder is the workspace of the create, also when the host had found
+// before that it is not there.
 func TestACreateIsOfTheWorkspaceThatItMakes(t *testing.T) {
 	inBubble(t, func(r *rig) agent.Operations {
 		return agent.Operations{"create": func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
-			return func(ctx context.Context, _ *jobs.Run) error {
+			return func(ctx context.Context, run *jobs.Run) error {
 				<-r.steps2
-				r.makes("alpha")
-				<-r.steps2
-				if err := r.data.Made(ctx, "alpha", command.Assignment.WorkspaceID); err != nil {
+				if err := run.Make(ctx, command.Assignment.WorkspaceID); err != nil {
 					return err
 				}
 				<-r.steps2
@@ -370,19 +376,17 @@ func TestACreateIsOfTheWorkspaceThatItMakes(t *testing.T) {
 			r.Fatal(err)
 		}
 		r.agent.Look()
-		for _, c := range []struct {
-			want string
-			is   bool
-		}{{"none", false}, {idOf("alpha"), true}} {
-			r.steps2 <- struct{}{}
-			synctest.Wait()
-			r.agent.Look()
-			if got := latest(r.T, r.reports(), "alpha"); orNone(got.WorkspaceID) != c.want {
-				r.Errorf("the folder is %s, not %s", orNone(got.WorkspaceID), c.want)
-			}
-			if _, err := r.data.BackedUp(r.Context(), "alpha"); (err == nil) != c.is {
-				r.Errorf("it is backed up: %v", err)
-			}
+		if holding, err := r.data.Holding(r.Context(), "alpha"); err != nil || holding.Ended != idOf("alpha") {
+			r.Errorf("before it is made the host holds %+v, %v", holding, err)
+		}
+		r.steps2 <- struct{}{}
+		synctest.Wait()
+		r.agent.Look()
+		if got := latest(r.T, r.reports(), "alpha"); orNone(got.WorkspaceID) != idOf("alpha") {
+			r.Errorf("the folder is %s, not %s", orNone(got.WorkspaceID), idOf("alpha"))
+		}
+		if _, err := r.data.BackedUp(r.Context(), "alpha"); err != nil {
+			r.Errorf("it is not backed up: %v", err)
 		}
 		r.steps2 <- struct{}{}
 		r.wants("then", "alpha ended")

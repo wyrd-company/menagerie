@@ -156,7 +156,7 @@ type Host struct {
 }
 
 // WorkspaceRootProblem says that a workspace root cannot be listed, or that it is another
-// folder than before that has none of the host's workspaces.
+// folder than before in which none of the host's workspaces has its repository.
 type WorkspaceRootProblem struct {
 	Message string `json:"message"`
 }

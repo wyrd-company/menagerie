@@ -35,6 +35,9 @@ type host struct {
 
 	mu  sync.Mutex
 	log []string
+	// asked is how often a start asked its host for something, and at is called at each.
+	asked int
+	at    func(i int)
 }
 
 func newHost(t testing.TB, workspaces ...string) *host {
@@ -54,7 +57,8 @@ func (h *host) folder(name string) string { return filepath.Join(h.root.Path(), 
 func (h *host) folders(names ...string) {
 	h.t.Helper()
 	for _, name := range names {
-		if err := os.MkdirAll(filepath.Join(h.folder(name), ".git"), 0o755); err != nil {
+		git := filepath.Join(h.folder(name), ".git")
+		if err := errors.Join(os.MkdirAll(git, 0o755), os.WriteFile(filepath.Join(git, "HEAD"), nil, 0o644)); err != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -167,7 +171,19 @@ func all(line string, parts []string) bool {
 	return true
 }
 
+// waits counts what a start asks of its host, and has at called with each.
+func (h *host) waits() {
+	h.asked++
+	if h.at != nil {
+		h.at(h.asked - 1)
+	}
+}
+
 func (h *host) Definition(folder string) (devcontainer.Definition, error) {
+	h.waits()
+	if _, err := os.Stat(folder); err != nil {
+		return devcontainer.Definition{}, err
+	}
 	if h.unreadable[folder] {
 		return devcontainer.Definition{}, errors.New("devcontainer.json: invalid character")
 	}
@@ -175,10 +191,12 @@ func (h *host) Definition(folder string) (devcontainer.Definition, error) {
 }
 
 func (h *host) ContainerHolder(_ context.Context, name string) (string, bool, error) {
+	h.waits()
 	folder, found := h.holders[name]
 	return folder, found, nil
 }
 
 func (h *host) ContainerNames(_ context.Context, folder string) ([]string, error) {
+	h.waits()
 	return h.containers[folder], nil
 }

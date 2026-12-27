@@ -153,7 +153,8 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 		// A container labelled for a path outside the root is never asked for.
 		"/elsewhere/outsider": {State: devcontainer.StateRunning, ContainerID: "c-outsider"},
 	}}
-	manager := jobs.NewManager(context.Background(), jobs.Options{})
+	own := controllertest.AgentData(t)
+	manager := jobs.NewManager(context.Background(), jobs.Options{Place: agent.Places(own, root)})
 	tokens := &fakeMinter{}
 	data, err := store.Open(filepath.Join(t.TempDir(), "menagerie.db"))
 	if err != nil {
@@ -168,7 +169,7 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 	server := New(opts)
 	hs := httptest.NewServer(server)
 	t.Cleanup(hs.Close)
-	f := &fixture{root: dir, rt: rt, manager: manager, server: server, http: hs, tokens: tokens, data: data, own: controllertest.AgentData(t), application: &selectionApplication{}, operations: operations, interviews: interviews,
+	f := &fixture{root: dir, rt: rt, manager: manager, server: server, http: hs, tokens: tokens, data: data, own: own, application: &selectionApplication{}, operations: operations, interviews: interviews,
 		hostOptions: agent.HostRequests{Root: root, Status: rt, PairingTokens: tokens}}
 	operations[agentprotocol.OperationApplyPolicies] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
 		folder, err := agent.ExistingFolder(root, command.Assignment.Workspace)

@@ -367,11 +367,12 @@ func TestADeleteTakesNoFolderForGoneWhileItsRootIsAway(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := h.data.See(t.Context(), root); err != nil {
+			seen, err := h.data.See(t.Context(), root)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := h.data.Found(t.Context(), "sample"); err != nil {
-				t.Fatal(err)
+			if recorded, err := h.data.Found(t.Context(), "sample", seen.Identity); err != nil || !recorded {
+				t.Fatal(recorded, err)
 			}
 			away := func() {
 				if err := errors.Join(os.Rename(root.Path(), root.Path()+".away"), os.Mkdir(root.Path(), 0o755)); err != nil {

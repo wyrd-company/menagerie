@@ -9,6 +9,10 @@
 // this process: a restart drops them. Optional time limits count a job's
 // running time: a job past a limit is cancelled and fails as timed-out.
 // Time spent waiting for answers is never counted.
+//
+// A job works in its Place, the workspace folder of the workspace root that it began in. Each
+// step begins with Run.Phase, and goes on after a wait with Run.Here. Both fail once the path
+// leads to another folder, and the step must stop then.
 package jobs
 
 import (
@@ -236,9 +240,12 @@ func (m *Manager) run(ctx context.Context, job *Job, runner Runner) {
 				err = &Failure{Kind: "internal-error", Err: fmt.Errorf("operation panicked: %v", p)}
 			}
 		}()
-		err = runner(ctx, run)
+		if err = run.enter(ctx); err == nil {
+			err = runner(ctx, run)
+		}
 	}()
 	run.flush()
+	err = run.leave(err)
 	outcome := job.decide(err)
 	m.mu.Lock()
 	ending := m.ending

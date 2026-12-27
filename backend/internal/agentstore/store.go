@@ -62,6 +62,7 @@ var migrations = []string{
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		name TEXT CHECK (name != ''),
 		root_identity TEXT CHECK (root_identity != ''),
+		accepting_root TEXT CHECK (accepting_root != ''),
 		assignment_revision INTEGER NOT NULL DEFAULT 0
 	);
 	INSERT INTO host (id) VALUES (1);

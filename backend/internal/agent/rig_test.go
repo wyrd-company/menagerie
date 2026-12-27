@@ -100,7 +100,7 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		process, end := context.WithCancel(context.Background())
-		r := &rig{T: t, jobs: jobs.NewManager(process, jobs.Options{}), interviews: &interviews{release: make(chan struct{})},
+		r := &rig{T: t, interviews: &interviews{release: make(chan struct{})},
 			release: make(chan struct{}), steps: make(chan string, 1), steps2: make(chan struct{}), run: make(chan *jobs.Run, 1), cancelled: make(chan struct{}), containers: make(chan string),
 			records: agent.NewRecords(), states: map[string]string{}, bindings: map[string]agentprotocol.Binding{}}
 		dir := t.TempDir()
@@ -114,6 +114,7 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 		if r.root, err = workspace.NewRoot(filepath.Join(dir, "workspaces")); err != nil {
 			t.Fatal(err)
 		}
+		r.jobs = jobs.NewManager(process, jobs.Options{Place: agent.Places(r.data, r.root)})
 		for _, p := range prepare {
 			p(r)
 		}
@@ -179,9 +180,8 @@ func (r *rig) folder(name string) string { return filepath.Join(r.root.Path(), n
 func (r *rig) makes(names ...string) {
 	r.Helper()
 	for _, name := range names {
-		if err := os.MkdirAll(r.folder(name), 0o755); err != nil {
-			r.Fatal(err)
-		}
+		git := filepath.Join(r.folder(name), ".git")
+		r.ok(os.MkdirAll(git, 0o755), os.WriteFile(filepath.Join(git, "HEAD"), nil, 0o644))
 	}
 }
 

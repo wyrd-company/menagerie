@@ -155,11 +155,15 @@ func (h *host) note(call string) error {
 	return h.failOn[call]
 }
 
-func (h *host) Phase(name string) {
+func (h *host) Phase(name string) error {
 	h.Lock()
 	defer h.Unlock()
 	h.phases = append(h.phases, name)
+	return nil
 }
+
+// Here is that of a host whose workspace root stays.
+func (h *host) Here() error          { return nil }
 func (h *host) Log(string) io.Writer { return writerFunc(h.write) }
 func (h *host) write(b []byte) (int, error) {
 	h.Lock()

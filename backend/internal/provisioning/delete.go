@@ -32,7 +32,9 @@ import (
 // is not in the host's workspace root: while that is away, a delete fails, and what it had
 // not removed by then stays.
 func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
-	p.Phase("read-definition")
+	if err := p.Phase("read-definition"); err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
 	workspace := filepath.Base(folder)
 	held, err := s.opts.Data.Held(ctx, workspace)
 	if err != nil {
@@ -55,9 +57,14 @@ func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progre
 	}
 
 	if len(held.Names) > 0 {
-		p.Phase("unbind")
+		if err := p.Phase("unbind"); err != nil {
+			return fmt.Errorf("%w; nothing was removed", err)
+		}
 	}
 	for _, name := range held.Names {
+		if err := p.Here(); err != nil {
+			return err
+		}
 		if err := s.removeBinding(ctx, workspace, name, p); err != nil {
 			return err
 		}
@@ -67,9 +74,14 @@ func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progre
 		return err
 	}
 	if len(held.Keys) > 0 {
-		p.Phase("revoke-key")
+		if err := p.Phase("revoke-key"); err != nil {
+			return err
+		}
 	}
 	for _, key := range held.Keys {
+		if err := p.Here(); err != nil {
+			return err
+		}
 		if err := s.revokeKey(ctx, workspace, key, p); err != nil {
 			return err
 		}
@@ -78,6 +90,9 @@ func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progre
 	// does not back up what is left of the folder, and no job starts its
 	// devcontainer. The state ends while the empty folder still stands, so it
 	// never outlives the folder it is about. A folder that is gone has none.
+	if err := p.Here(); err != nil {
+		return err
+	}
 	if err := s.opts.Data.SetRemoving(ctx, workspace, folderID(folder)); err != nil {
 		return err
 	}
@@ -130,6 +145,9 @@ func (s *Steps) saveBeforeRemoval(ctx context.Context, folder string, p devconta
 	if err != nil {
 		return err
 	}
+	if err := p.Here(); err != nil {
+		return err
+	}
 	if removalBegan(began, folder) {
 		fmt.Fprintln(p.Log(""), "an earlier delete backed this workspace up and began to remove its folder, so there is no backup to make")
 		return nil
@@ -166,15 +184,19 @@ func removalBegan(removing, folder string) bool {
 		return false
 	}
 	_, err := os.Lstat(filepath.Join(folder, ".git"))
-	return errors.Is(err, os.ErrNotExist)
+	// The path led to that folder before and after it had no repository.
+	return errors.Is(err, os.ErrNotExist) && removing == folderID(folder)
 }
 
 // refuseRemoving keeps a job from starting a devcontainer on what is left of a
 // folder. Any other folder of this name was not touched, so the state ends.
-func (s *Steps) refuseRemoving(ctx context.Context, folder string) error {
+func (s *Steps) refuseRemoving(ctx context.Context, folder string, p devcontainer.Progress) error {
 	workspace := filepath.Base(folder)
 	removing, err := s.opts.Data.Removing(ctx, workspace)
 	if err != nil || removing == "" {
+		return err
+	}
+	if err := p.Here(); err != nil {
 		return err
 	}
 	if removalBegan(removing, folder) {

@@ -64,14 +64,16 @@ func nothingRemoved(err error) bool {
 // saveBeforeDelete commits and backs up what the backup can hold. A folder with
 // no applied record has no backup.
 func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder, name string, to backupOf) error {
-	if _, err := os.Lstat(filepath.Join(folder, backup.RecordName)); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(run.Own(folder), backup.RecordName)); errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(run.Log(""), "the folder has no applied record, so it has no backup")
 		return nil
 	} else if err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("reading the applied record failed: %w; nothing was removed", err)}
 	}
-	run.Phase("commit")
-	commit, err := backup.CommitAll(folder, name, fmt.Sprintf("Back up workspace %s before its delete", name), run.Log("commit: "))
+	if err := run.Phase("commit"); err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
+	commit, err := backup.CommitAll(run.Own(folder), name, fmt.Sprintf("Back up workspace %s before its delete", name), run.Log("commit: "))
 	if err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("committing the workspace's changes failed: %w; nothing was removed", err)}
 	}
@@ -80,7 +82,9 @@ func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder,
 	} else {
 		fmt.Fprintf(run.Log(""), "nothing to commit; branch %s is at %s\n", name, commit.Hash)
 	}
-	run.Phase("backup")
+	if err := run.Phase("backup"); err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
 	if err := push(ctx, to, folder, name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace failed; branch %s is at %s; nothing was removed", name, commit.Hash)}
 	}

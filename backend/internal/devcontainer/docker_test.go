@@ -54,7 +54,11 @@ type logProgress struct {
 	phases []string
 }
 
-func (p *logProgress) Phase(name string) { p.phases = append(p.phases, name) }
+func (p *logProgress) Phase(name string) error {
+	p.phases = append(p.phases, name)
+	return nil
+}
+func (p *logProgress) Here() error { return nil }
 func (p *logProgress) Log(prefix string) io.Writer {
 	return writerFunc(func(b []byte) (int, error) {
 		p.t.Logf("%s%s", prefix, strings.TrimRight(string(b), "\n"))

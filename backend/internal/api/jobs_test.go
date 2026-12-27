@@ -38,7 +38,8 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 				tx.SetWorkspaceBackupRepository("alpha", "backups"))
 		}),
 		f.own.Update(ctx, func(tx *agentstore.Tx) error {
-			return tx.SetNamed("alpha", agentstore.Named{Values: map[string]string{"team": "alpha"}, Key: "workspaces/alpha"})
+			// Its first look can be still to come, which would give it its row.
+			return errors.Join(tx.Add(agentstore.Workspace{Name: "alpha"}), tx.SetNamed("alpha", agentstore.Named{Values: map[string]string{"team": "alpha"}, Key: "workspaces/alpha"}))
 		}),
 		second(f.data.SaveSelection(ctx, "alpha", []string{"ssh"}, 0, []string{"ssh"})),
 		second(f.data.RecordCheck(ctx, "sample", 0, versions, time.Now())),
@@ -50,7 +51,12 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 	for name := range operations {
 		f.operations[name] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
 			commands <- command
-			return func(context.Context, *jobs.Run) error { return nil }, nil
+			return func(ctx context.Context, run *jobs.Run) error {
+				if command.Operation == agentprotocol.OperationCreate {
+					return run.Make(ctx, command.Assignment.WorkspaceID)
+				}
+				return nil
+			}, nil
 		}
 	}
 	const (
@@ -176,9 +182,9 @@ func TestAJobOnAWorkspaceThatIsBeingCreatedIsForItsHostToRefuse(t *testing.T) {
 	f.register(t)
 	makes, made, ends := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	f.operations["create"] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
-		return func(ctx context.Context, _ *jobs.Run) error {
+		return func(ctx context.Context, run *jobs.Run) error {
 			<-makes
-			err := errors.Join(os.Mkdir(filepath.Join(f.root, "new"), 0o755), f.own.Made(ctx, "new", command.Assignment.WorkspaceID))
+			err := run.Make(ctx, command.Assignment.WorkspaceID)
 			close(made)
 			select {
 			case <-ends:

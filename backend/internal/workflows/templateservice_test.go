@@ -419,7 +419,11 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a.manager = jobs.NewManager(ctx, jobs.Options{Limits: opts.limits})
+	own := opts.own
+	if own == nil {
+		own = controllertest.AgentData(t)
+	}
+	a.manager = jobs.NewManager(ctx, jobs.Options{Limits: opts.limits, Place: agent.Places(own, root)})
 	a.dataPath = filepath.Join(base, "state", "menagerie.db")
 	data, err := store.Open(a.dataPath)
 	if err != nil {
@@ -440,19 +444,13 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 		t.Fatal(err)
 	}
 	service := templates.New(socket)
-	own, runtimeOf, records := opts.own, opts.runtimeOf, agent.NewRecords()
-	if own == nil {
-		own = controllertest.AgentData(t)
-	}
+	runtimeOf, records := opts.runtimeOf, agent.NewRecords()
 	if runtimeOf == nil {
 		runtimeOf = func(agentprotocol.Assignment) Runtime { return runtime }
 	}
 	flows := New(Options{
-		Root:  root,
-		Holds: func(context.Context, string) (bool, error) { return false, nil },
-		Made: func(ctx context.Context, a agentprotocol.Assignment) error {
-			return own.Made(ctx, a.Workspace, a.WorkspaceID)
-		},
+		Root:      root,
+		Holds:     func(context.Context, string) (bool, error) { return false, nil },
 		Record:    records.BackupRepository,
 		Templates: service,
 		Remotes:   &backups.Repositories{Credentials: &gitcreds.Source{Socket: a.host.AgentPath}},

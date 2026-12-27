@@ -578,21 +578,26 @@ func (l *looks) folder(ctx context.Context, name string) (state, path string, ho
 		if holding, ok = l.holding(ctx, name); !ok {
 			return "", "", holding, false
 		}
-		there, known := l.there(ctx, name)
+		there, in, known := l.there(ctx, name)
 		if !known {
 			return agentprotocol.StateUnknown, "", holding, true
 		}
 		recorded := true
 		if err := retry.Until(ctx, l.a.logged("recording whether workspace "+name+" has its folder"), func(ctx context.Context) (err error) {
 			if ctx = l.atTheEnd(ctx); there {
-				return l.a.opts.Data.Found(ctx, name)
+				recorded, err = l.a.opts.Data.Found(ctx, name, in)
+			} else {
+				recorded, err = l.a.opts.Data.Gone(ctx, name, holding.Folder, in)
 			}
-			recorded, err = l.a.opts.Data.Gone(ctx, name, holding.Folder)
 			return err
 		}); err != nil {
 			return "", "", holding, false
 		}
 		if !recorded {
+			// The data may know another root by now.
+			l.mu.Lock()
+			l.root = ""
+			l.mu.Unlock()
 			continue
 		}
 		if holding, ok = l.holding(ctx, name); !ok || !there {
@@ -603,31 +608,31 @@ func (l *looks) folder(ctx context.Context, name string) (state, path string, ho
 	}
 }
 
-// there says whether a workspace's folder is in the host's workspace root, and is not known
-// while that cannot be used.
-func (l *looks) there(ctx context.Context, name string) (there, known bool) {
+// there says whether a workspace's folder is in the host's workspace root, whose identity is
+// in, and is not known while that cannot be used.
+func (l *looks) there(ctx context.Context, name string) (there bool, in string, known bool) {
 	root := l.a.opts.HostRequests.Root
-	if workspace.ValidName(name) != nil {
-		return false, true
-	}
 	for range 2 {
 		l.mu.Lock()
 		is, problem := l.root, l.problem
 		l.mu.Unlock()
 		if problem != "" {
-			return false, false
+			return false, "", false
+		}
+		if workspace.ValidName(name) != nil && is != "" {
+			return false, is, true
 		}
 		there, in, err := root.SeeFolder(name)
 		if err == nil && in == is {
-			return there, true
+			return there, in, true
 		}
 		// It is another folder than the one that was last seen to be the root, or none.
 		if _, err := l.see(ctx); err != nil {
 			l.trouble(err)
-			return false, false
+			return false, "", false
 		}
 	}
-	return false, false
+	return false, "", false
 }
 
 // holding reads what the host's data say of a workspace.

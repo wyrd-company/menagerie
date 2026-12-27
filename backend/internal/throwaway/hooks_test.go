@@ -223,6 +223,34 @@ func TestCapturedStreamsReturnToTohaOnly(t *testing.T) {
 	}
 }
 
+// The runner's image can take long to come, and the workspace folder can be another one by
+// then. Docker would have the hook work in that.
+func TestNoHookRunsInAnotherFolderThanTheJobs(t *testing.T) {
+	f := newFixture(t, nil)
+	var gone error
+	grant, err := f.runner.Grant(context.Background(), HookJob{
+		ID: "job-1", Folder: f.folder, Target: TargetFolder, Log: f.console.Log,
+		Image: func(context.Context) (string, error) {
+			gone = errors.New("the workspace root was replaced")
+			return "runner:sample", nil
+		},
+		Here: func() error { return gone },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.grant = grant
+	if r := f.post(f.request(nil)); r.status != http.StatusConflict || r.kind() != KindHookCancelled {
+		t.Errorf("reply %d %s", r.status, r.raw)
+	}
+	if ran := f.fake.ran(); len(ran) != 0 {
+		t.Errorf("ran %+v", ran)
+	}
+	if out := f.console.String(); !strings.Contains(out, "a template hook did not run: the workspace root was replaced") {
+		t.Errorf("console %q", out)
+	}
+}
+
 func TestUnknownAndRevokedTokensAreRefused(t *testing.T) {
 	f := newFixture(t, nil)
 	for name, token := range map[string]any{"unknown": strings.Repeat("0", 64), "empty": "", "absent": nil} {

@@ -11,19 +11,132 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"syscall"
 )
 
 // That a folder is not in the workspace root says that its workspace is gone, unless the
 // root itself is not there: a mount that is missing leaves an empty folder in its place.
 // So whoever concludes something from an absence takes it from one look, which says of
-// which folder it is, and only when that is the root of the host.
+// which folder it is, and only when that is the root of the host. Whoever writes does so in
+// the root that such a look has opened, and not in what is at its path by then.
+
+// Opened is the workspace root as one folder, which stays open. What is looked for or made
+// through it is in that folder, whatever is at its path meanwhile.
+type Opened struct {
+	path     string
+	root     *os.Root
+	dir      *os.File
+	identity string
+}
+
+// Open opens the workspace root.
+func (r *Root) Open() (*Opened, error) {
+	root, err := os.OpenRoot(r.path)
+	if err != nil {
+		return nil, fmt.Errorf("read workspace root: %w", err)
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("read workspace root: %w", errors.Join(err, root.Close()))
+	}
+	info, err := dir.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("read workspace root: %w", errors.Join(err, dir.Close(), root.Close()))
+	}
+	return &Opened{path: r.path, root: root, dir: dir, identity: identity(info)}, nil
+}
+
+// Close closes it.
+func (o *Opened) Close() error { return errors.Join(o.dir.Close(), o.root.Close()) }
+
+// Identity is the folder's device and inode. A device can have another number after a
+// reboot.
+func (o *Opened) Identity() string { return o.identity }
+
+// Names are its workspaces, sorted.
+func (o *Opened) Names() ([]string, error) {
+	dir, err := o.root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("read workspace root: %w", err)
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("read workspace root: %w", err)
+	}
+	return names(entries), nil
+}
+
+// Folder is the identity of a workspace's folder, "" when it is not there.
+func (o *Opened) Folder(name string) (string, error) {
+	if err := ValidName(name); err != nil {
+		return "", err
+	}
+	info, err := o.root.Lstat(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("workspace %s: %w", name, err)
+	}
+	if err != nil || !info.IsDir() {
+		return "", nil
+	}
+	return identity(info), nil
+}
+
+// holdsRepository says that a workspace's folder has its repository. Docker makes the source
+// of a bind mount that is missing, so an empty folder of a workspace's name can be in any
+// root, but Docker makes no files.
+func (o *Opened) holdsRepository(name string) bool {
+	info, err := o.root.Lstat(filepath.Join(name, ".git", "HEAD"))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// Make makes the folder of a workspace, which is not there, and returns its identity.
+func (o *Opened) Make(name string) (string, error) {
+	if err := ValidName(name); err != nil {
+		return "", err
+	}
+	if err := o.root.Mkdir(name, 0o755); err != nil {
+		return "", err
+	}
+	return o.Folder(name)
+}
+
+// Unmake removes the folder of a workspace again that Make made and nothing is in.
+func (o *Opened) Unmake(name string) error { return o.root.Remove(name) }
+
+// Own is a path of a workspace's folder in this root that only this process can use. It is
+// good until Close.
+func (o *Opened) Own(name string) string { return filepath.Join(o.own(), name) }
+
+func (o *Opened) own() string {
+	return "/proc/self/fd/" + strconv.FormatUint(uint64(o.dir.Fd()), 10)
+}
+
+// OwnRoot is what every path that Own gives begins with, and Path what it stands for.
+func (o *Opened) OwnRoot() string { return o.own() + string(filepath.Separator) }
+
+// Path is the path of a workspace's folder at the usual path of the root.
+func (o *Opened) Path(name string) string { return filepath.Join(o.path, name) }
+
+// AtItsPath fails, with an *Unusable, when the path of the workspace root leads to another
+// folder than this one, or to none.
+func (o *Opened) AtItsPath() error {
+	info, err := os.Stat(o.path)
+	if err != nil {
+		return &Unusable{fmt.Sprintf("the workspace root %s cannot be read any more: %v", o.path, err)}
+	}
+	if identity(info) == o.identity {
+		return nil
+	}
+	return &Unusable{fmt.Sprintf("the workspace root %s was replaced by another folder meanwhile", o.path)}
+}
 
 // Sight is what one look at the workspace root found, all of one folder.
 type Sight struct {
-	// Identity is the folder's device and inode. A device can have another number after a
-	// reboot.
+	// Identity is the folder's; see Opened.Identity.
 	Identity string
 	// Names are its workspaces, sorted.
 	Names []string
@@ -31,42 +144,28 @@ type Sight struct {
 
 // See lists the workspace root.
 func (r *Root) See() (Sight, error) {
-	folder, err := os.Open(r.path)
+	opened, err := r.Open()
 	if err != nil {
-		return Sight{}, fmt.Errorf("read workspace root: %w", err)
+		return Sight{}, err
 	}
-	defer folder.Close()
-	info, err := folder.Stat()
-	if err != nil {
-		return Sight{}, fmt.Errorf("read workspace root: %w", err)
-	}
-	entries, err := folder.ReadDir(-1)
-	if err != nil {
-		return Sight{}, fmt.Errorf("read workspace root: %w", err)
-	}
-	return Sight{Identity: identity(info), Names: names(entries)}, nil
+	defer opened.Close()
+	names, err := opened.Names()
+	return Sight{Identity: opened.identity, Names: names}, err
 }
 
-// SeeFolder says whether a workspace's folder is there, and the identity of the folder in
+// SeeFolder says whether a workspace's folder is there, and the identity of the root in
 // which it was looked for.
 func (r *Root) SeeFolder(name string) (there bool, in string, err error) {
 	if err := ValidName(name); err != nil {
 		return false, "", err
 	}
-	folder, err := os.OpenRoot(r.path)
+	opened, err := r.Open()
 	if err != nil {
-		return false, "", fmt.Errorf("read workspace root: %w", err)
+		return false, "", err
 	}
-	defer folder.Close()
-	info, err := folder.Stat(".")
-	if err != nil {
-		return false, "", fmt.Errorf("read workspace root: %w", err)
-	}
-	found, err := folder.Lstat(name)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, "", fmt.Errorf("workspace %s: %w", name, err)
-	}
-	return err == nil && found.IsDir(), identity(info), nil
+	defer opened.Close()
+	folder, err := opened.Folder(name)
+	return folder != "", opened.identity, err
 }
 
 func identity(info fs.FileInfo) string {
@@ -84,28 +183,48 @@ type Known struct {
 	Folders []string
 }
 
-// Is says whether what is seen is that root: the same folder, or another one that has at
-// least one of its workspaces. Of a root that had none, any folder can be the next.
-func (k Known) Is(s Sight) bool {
-	return len(k.Folders) == 0 || k.Identity != "" && k.Identity == s.Identity ||
-		slices.ContainsFunc(k.Folders, func(name string) bool { return slices.Contains(s.Names, name) })
+// Is says whether an opened root is that one: the same folder, or another one that has at
+// least one of its workspaces with its repository. Of a root that had none, any folder can
+// be the next.
+func (k Known) Is(o *Opened) bool {
+	return len(k.Folders) == 0 || k.Identity != "" && k.Identity == o.identity || slices.ContainsFunc(k.Folders, o.holdsRepository)
 }
 
-// Unusable says why a workspace root cannot be used now: it cannot be listed, or it is not
-// the host's. Nothing is concluded from what it lacks, and nothing is written there.
+// AcceptName is the file with which an operator says that another folder is the workspace
+// root from now on.
+const AcceptName = ".menagerie-workspace-root"
+
+// Accepted says that an operator has put the file of AcceptName in it.
+func (o *Opened) Accepted() bool {
+	info, err := o.root.Lstat(AcceptName)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// Accept removes the file of AcceptName, so that it counts once: the folder can be the one
+// below a mount, which is seen again when that is missing.
+func (o *Opened) Accept() error {
+	if err := o.root.Remove(AcceptName); err != nil {
+		return &Unusable{fmt.Sprintf("the workspace root %s has the file %s, and Menagerie cannot remove it: %v", o.path, AcceptName, err)}
+	}
+	return nil
+}
+
+// Unusable says why a workspace root cannot be used now: it cannot be listed, it is not
+// the host's, or it is no longer the one that a job began in. Nothing is concluded from what
+// it lacks, and nothing is written there.
 type Unusable struct{ Message string }
 
 func (e *Unusable) Error() string { return e.Message }
 
-// KindUnusable is the kind of the refusal of a request that needs the workspace root while
-// it cannot be used.
+// KindUnusable is the kind of the refusal of a request, and of the failure of a job, that
+// needs the workspace root while it cannot be used.
 const KindUnusable = "workspace-root-unreadable"
 
 // NotTheHosts is the Unusable of a root at path that is not the known one.
 func (k Known) NotTheHosts(path string) *Unusable {
-	what := fmt.Sprintf("has none of the %d workspaces that were in it", len(k.Folders))
+	what := fmt.Sprintf("none of the %d workspaces that were in it has its repository there", len(k.Folders))
 	if len(k.Folders) == 1 {
-		what = "does not have the workspace that was in it"
+		what = "the workspace that was in it does not have its repository there"
 	}
-	return &Unusable{fmt.Sprintf("the workspace root %s is another folder than before and %s, so Menagerie concludes nothing from it and runs nothing there; mount the right folder again, or, when it was replaced on purpose, make an empty folder named %s in it", path, what, slices.Min(k.Folders))}
+	return &Unusable{fmt.Sprintf("the workspace root %s is another folder than before, and %s, so Menagerie concludes nothing from it and runs nothing there; mount the right folder again, or, when it was replaced on purpose, make an empty file %s in it, and Menagerie accepts it and forgets the workspaces that are not in it", path, what, AcceptName)}
 }

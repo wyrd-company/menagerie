@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -292,7 +293,9 @@ func (r *fakeRuntime) Mounting(context.Context, string) ([]string, error) {
 }
 
 func (r *fakeRuntime) do(op, folder string, p devcontainer.Progress) error {
-	p.Phase(op)
+	if err := p.Phase(op); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, op+" "+filepath.Base(folder))
@@ -339,7 +342,9 @@ func (r *fakeRuntime) Rebuild(ctx context.Context, folder string, p devcontainer
 // Create runs as provisioning does without a declaration: the check, the
 // save, the start.
 func (r *fakeRuntime) Create(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
-	p.Phase("host-prerequisites")
+	if err := p.Phase("host-prerequisites"); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	if r.onCheck != nil {
 		r.onCheck(folder)
@@ -424,7 +429,12 @@ type world struct {
 func newWorld(t *testing.T) *world { return newWorldWith(t, jobs.Options{}) }
 
 // newWorldWith is newWorld with jobs options, such as time limits.
-func newWorldWith(t *testing.T, opts jobs.Options) *world {
+func newWorldWith(t *testing.T, opts jobs.Options) *world { return newComposed(t, opts, nil) }
+
+// newComposed is newWorldWith for a test that composes the agent's part itself: compose
+// changes the options of the jobs and of the workflows, and returns operations that the
+// workflows do not have.
+func newComposed(t *testing.T, opts jobs.Options, compose func(w *world, root *workspace.Root, opts *jobs.Options, flows *Options) agent.Operations) *world {
 	t.Helper()
 	w := &world{root: t.TempDir(), remote: filepath.Join(t.TempDir(), "backups.git"), tmpl: defaultTemplates(t), rt: &fakeRuntime{released: make(chan struct{})}}
 	if _, err := git.PlainInit(w.remote, true); err != nil {
@@ -436,7 +446,8 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
-	w.manager = jobs.NewManager(ctx, opts)
+	w.own = controllertest.AgentData(t)
+	opts.Place = agent.Places(w.own, root)
 	w.data = testData(t)
 	if _, err := w.data.RegisterTemplate(context.Background(), sampleTemplate); err != nil {
 		t.Fatal(err)
@@ -451,26 +462,29 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 		t.Fatal(err)
 	}
 	w.backups = &backup.Remote{URL: w.remote}
-	w.own = controllertest.AgentData(t)
 	w.rt.own = w.own
 	records := agent.NewRecords()
-	w.flows = New(Options{
+	flows := Options{
 		Root: root,
 		Holds: func(ctx context.Context, name string) (bool, error) {
 			held, err := w.own.Held(ctx, name)
 			return !held.Empty(), err
 		},
-		Made: func(ctx context.Context, a agentprotocol.Assignment) error {
-			return w.own.Made(ctx, a.Workspace, a.WorkspaceID)
-		},
 		Record:    records.BackupRepository,
 		Templates: w.tmpl,
 		Remotes:   fixedRemote{w.backups},
 		Runtime:   func(agentprotocol.Assignment) Runtime { return w.rt },
-	})
+	}
+	operations := agent.Operations{}
+	if compose != nil {
+		operations = compose(w, root, &opts, &flows)
+	}
+	w.manager = jobs.NewManager(ctx, opts)
+	w.flows = New(flows)
+	maps.Copy(operations, w.flows.Operations())
 	w.network = &controllertest.Network{}
 	w.hosts = controllertest.ConnectOver(t, ctx, w.network, w.data, agent.Options{HostRequests: agent.HostRequests{Root: root, Status: w.rt}, Data: w.own, Records: records,
-		Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
+		Jobs: w.manager, Operations: operations, Interviews: w.flows})
 	server := api.New(api.Options{Data: w.data, Hosts: w.hosts})
 	w.http = httptest.NewServer(server)
 	t.Cleanup(w.http.Close)

@@ -72,8 +72,10 @@
 //
 // The imports read the workspace folders, and what a folder that is missing had is lost for
 // them. So a start that has one to run first compares the workspace root with the folders
-// that the databases know, and stops, with nothing changed, when that has none of them. A
-// start with none to run goes on, and the agent concludes nothing from such a root either.
+// that the databases know, and stops, with nothing changed, when that has none of them with
+// its repository and no operator has accepted it. It compares the root again after each read
+// and before each import commits. A start with none to run goes on, and the agent concludes
+// nothing from such a root either.
 //
 // The copy is the way back to the release that wrote the database: stop Menagerie,
 // remove menagerie.db with its -wal and -shm files, give the copy its name, and start
@@ -126,7 +128,7 @@ type Runtime interface {
 // Workspaces lists the workspace folders under the root. *workspace.Root
 // satisfies it.
 type Workspaces interface {
-	See() (workspace.Sight, error)
+	Open() (*workspace.Opened, error)
 	FolderPath(name string) (string, error)
 	Path() string
 }
@@ -204,16 +206,47 @@ func OpenAgent(ctx context.Context, o Options, known []string) (*agentstore.Stor
 }
 
 // folders are the workspaces that are there. It refuses a workspace root that is not the
-// known one, from which an import would take that what it had is gone.
-func (o Options) folders(known workspace.Known) ([]string, error) {
-	seen, err := o.Workspaces.See()
+// known one, from which an import would take that what it had is gone, unless an operator has
+// said that it is from now on, which the agent takes in as it first looks at it.
+//
+// An import reads the folders by their paths, one after another, and a file that is not found
+// says something only in that root. So still, which it calls after each of them and before it
+// commits, fails when the path leads to another folder by then.
+func (o Options) folders(known workspace.Known) (names []string, still func() error, err error) {
+	opened, err := o.Workspaces.Open()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if !known.Is(seen) {
-		return nil, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(o.Workspaces.Path()))
+	defer opened.Close()
+	if !known.Is(opened) && !opened.Accepted() {
+		return nil, nil, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(o.Workspaces.Path()))
 	}
-	return seen.Names, nil
+	if names, err = opened.Names(); err != nil {
+		return nil, nil, err
+	}
+	is := opened.Identity()
+	return names, func() error {
+		now, err := o.Workspaces.Open()
+		if err != nil {
+			return err
+		}
+		defer now.Close()
+		if now.Identity() != is {
+			return &workspace.Unusable{Message: fmt.Sprintf("the workspace root %s was replaced by another folder while this start read what the workspaces have", o.Workspaces.Path())}
+		}
+		return nil
+	}, nil
+}
+
+// whole runs an import and then still, so that nothing is taken from a workspace root that has
+// gone since the last file was read.
+func whole[T any](still func() error, fn func(T) error) func(T) error {
+	return func(tx T) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return still()
+	}
 }
 
 func (o Options) ready(ctx context.Context, held *agentstore.Store, folders []string) error {
@@ -229,19 +262,19 @@ func (o Options) ready(ctx context.Context, held *agentstore.Store, folders []st
 		if len(known.Folders) == 0 {
 			known.Folders = folders
 		}
-		there, err := o.folders(known)
+		there, still, err := o.folders(known)
 		if err != nil {
 			return err
 		}
-		if err := o.importProvisioned(ctx, there, func(run func(holder) error) (bool, error) {
-			return held.Import(ctx, markProvisioned, func(tx *agentstore.Tx) error {
+		if err := o.importProvisioned(ctx, there, still, func(run func(holder) error) (bool, error) {
+			return held.Import(ctx, markProvisioned, whole(still, func(tx *agentstore.Tx) error {
 				for _, name := range known.Folders {
 					if err := tx.HasFolder(name); err != nil {
 						return err
 					}
 				}
 				return run(tx)
-			})
+			}))
 		}); err != nil {
 			return err
 		}
@@ -425,7 +458,7 @@ func (o Options) imports(ctx context.Context, data *store.Undivided) error {
 	if err := data.Update(ctx, func(tx store.UndividedTx) (err error) { known.Folders, err = tx.Workspaces(); return err }); err != nil {
 		return err
 	}
-	folders, err := o.folders(known)
+	folders, still, err := o.folders(known)
 	if err != nil {
 		return err
 	}
@@ -443,18 +476,18 @@ func (o Options) imports(ctx context.Context, data *store.Undivided) error {
 	if ran {
 		o.Logf("menagerie: imported %d workspaces into Menagerie's data", len(folders))
 	}
-	if err := o.importProvisioned(ctx, folders, func(run func(holder) error) (bool, error) {
-		return data.Import(ctx, markProvisioned, func(tx store.UndividedTx) error { return run(undividedHolder{tx}) })
+	if err := o.importProvisioned(ctx, folders, still, func(run func(holder) error) (bool, error) {
+		return data.Import(ctx, markProvisioned, whole(still, func(tx store.UndividedTx) error { return run(undividedHolder{tx}) }))
 	}); err != nil {
 		return err
 	}
-	if err := o.importApplied(ctx, data); err != nil {
+	if err := o.importApplied(ctx, data, still); err != nil {
 		return fmt.Errorf("import the applied versions: %w", err)
 	}
-	if err := o.importBackups(ctx, data, folders); err != nil {
+	if err := o.importBackups(ctx, data, folders, still); err != nil {
 		return fmt.Errorf("import the backup repository: %w", err)
 	}
-	if err := o.importSelections(ctx, data); err != nil {
+	if err := o.importSelections(ctx, data, still); err != nil {
 		return fmt.Errorf("import the policy selections: %w", err)
 	}
 	return nil
@@ -464,9 +497,9 @@ func (o Options) imports(ctx context.Context, data *store.Undivided) error {
 // registered template and whose applied version and commit the data do not know, from
 // its applied record, by the one rule of applied.Reading. A workspace with no template
 // takes its version when it joins one.
-func (o Options) importApplied(ctx context.Context, data *store.Undivided) error {
+func (o Options) importApplied(ctx context.Context, data *store.Undivided, still func() error) error {
 	known := 0
-	ran, err := data.Import(ctx, markApplied, func(tx store.UndividedTx) error {
+	ran, err := data.Import(ctx, markApplied, whole(still, func(tx store.UndividedTx) error {
 		names, err := tx.Workspaces()
 		if err != nil {
 			return err
@@ -483,7 +516,7 @@ func (o Options) importApplied(ctx context.Context, data *store.Undivided) error
 			if current != (store.AppliedVersion{}) || id == "" {
 				continue
 			}
-			read, err := o.readRecord(tx, name, id)
+			read, err := o.readRecord(tx, name, id, still)
 			if err != nil {
 				return err
 			}
@@ -492,7 +525,7 @@ func (o Options) importApplied(ctx context.Context, data *store.Undivided) error
 			}
 		}
 		return nil
-	})
+	}))
 	if ran {
 		o.Logf("menagerie: imported the applied versions of %d workspaces from their applied records", known)
 	}
@@ -501,12 +534,15 @@ func (o Options) importApplied(ctx context.Context, data *store.Undivided) error
 
 // readRecord gives a workspace the applied version that its record gives the template,
 // and says whether it gives one.
-func (o Options) readRecord(tx store.UndividedTx, name, template string) (bool, error) {
+func (o Options) readRecord(tx store.UndividedTx, name, template string, still func() error) (bool, error) {
 	folder, err := o.Workspaces.FolderPath(name)
 	if err != nil {
 		return false, nil
 	}
 	record, err := applied.Read(folder)
+	if gone := still(); gone != nil {
+		return false, gone
+	}
 	if err != nil {
 		return false, nil
 	}
@@ -523,16 +559,16 @@ func (o Options) readRecord(tx store.UndividedTx, name, template string) (bool, 
 // template its applied record names, so that a folder that was restored since an
 // earlier release's first start takes the repository too. A workspace whose folder is
 // away keeps its data.
-func (o Options) importBackups(ctx context.Context, data *store.Undivided, folders []string) error {
+func (o Options) importBackups(ctx context.Context, data *store.Undivided, folders []string, still func() error) error {
 	return backuprepos.Import(func(id int, fn func(*store.Tx) error) (bool, error) {
-		return data.Import(ctx, id, func(tx store.UndividedTx) error {
+		return data.Import(ctx, id, whole(still, func(tx store.UndividedTx) error {
 			if o.WorkspaceRepository != "" {
-				if err := o.addFolders(tx, folders); err != nil {
+				if err := o.addFolders(tx, folders, still); err != nil {
 					return err
 				}
 			}
 			return fn(tx.Tx)
-		})
+		}))
 	}, o.WorkspaceRepository, o.Logf)
 }
 
@@ -555,7 +591,7 @@ func (o Options) importAnew(ctx context.Context, decided *store.Store, held *age
 			if err != nil {
 				return false, err
 			}
-			if folders, err = o.folders(known); err != nil {
+			if folders, _, err = o.folders(known); err != nil {
 				return false, err
 			}
 			bound = map[string]bool{}
@@ -583,7 +619,7 @@ func (o Options) importAnew(ctx context.Context, decided *store.Store, held *age
 	}, o.WorkspaceRepository, o.Logf)
 }
 
-func (o Options) addFolders(tx store.UndividedTx, folders []string) error {
+func (o Options) addFolders(tx store.UndividedTx, folders []string, still func() error) error {
 	templates, err := tx.Templates()
 	if err != nil {
 		return err
@@ -604,6 +640,9 @@ func (o Options) addFolders(tx store.UndividedTx, folders []string) error {
 			return err
 		}
 		source := applied.Source(folder)
+		if err := still(); err != nil {
+			return err
+		}
 		i := slices.IndexFunc(templates, func(t store.Template) bool { return t.Source == source })
 		if i < 0 {
 			continue
@@ -611,7 +650,7 @@ func (o Options) addFolders(tx store.UndividedTx, folders []string) error {
 		if err := tx.SetWorkspaceTemplate(name, templates[i].ID); err != nil {
 			return err
 		}
-		if _, err := o.readRecord(tx, name, templates[i].ID); err != nil {
+		if _, err := o.readRecord(tx, name, templates[i].ID, still); err != nil {
 			return err
 		}
 	}
@@ -621,8 +660,8 @@ func (o Options) addFolders(tx store.UndividedTx, folders []string) error {
 // markSelections takes what each workspace's definition declares. It asks Wyrwood for
 // nothing: a workspace whose current name is the declared one waits for its agent to
 // read the binding.
-func (o Options) importSelections(ctx context.Context, data *store.Undivided) error {
-	_, err := data.Import(ctx, markSelections, func(tx store.UndividedTx) error {
+func (o Options) importSelections(ctx context.Context, data *store.Undivided, still func() error) error {
+	_, err := data.Import(ctx, markSelections, whole(still, func(tx store.UndividedTx) error {
 		names, err := tx.Workspaces()
 		if err != nil {
 			return err
@@ -633,6 +672,9 @@ func (o Options) importSelections(ctx context.Context, data *store.Undivided) er
 				return err
 			}
 			def, _ := o.Runtime.Definition(folder)
+			if err := still(); err != nil {
+				return err
+			}
 			holding, err := tx.Holding(name)
 			if err != nil {
 				return err
@@ -653,7 +695,7 @@ func (o Options) importSelections(ctx context.Context, data *store.Undivided) er
 			}
 		}
 		return nil
-	})
+	}))
 	return err
 }
 

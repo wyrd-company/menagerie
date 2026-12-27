@@ -98,7 +98,7 @@ func TestAMissingMountTakesNothing(t *testing.T) {
 					}
 				}
 				var problem string
-				if err := r.data.Update(r.Context(), func(tx *store.Tx) (err error) { problem, err = tx.RootProblem("host-a"); return err }); err != nil || !strings.Contains(problem, "make an empty folder named alpha in it") {
+				if err := r.data.Update(r.Context(), func(tx *store.Tx) (err error) { problem, err = tx.RootProblem("host-a"); return err }); err != nil || !strings.Contains(problem, workspace.AcceptName) {
 					r.Errorf("the host's problem is %q, %v", problem, err)
 				}
 				for _, asks := range [][2]string{{"create", "new"}, {"commit", "alpha"}} {

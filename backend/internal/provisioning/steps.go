@@ -210,7 +210,7 @@ type bringKind struct {
 }
 
 func (s *Steps) run(ctx context.Context, folder string, p devcontainer.Progress, kind bringKind) error {
-	if err := s.refuseRemoving(ctx, folder); err != nil {
+	if err := s.refuseRemoving(ctx, folder, p); err != nil {
 		return err
 	}
 	declaration, err := s.declaration(folder, p)
@@ -268,11 +268,19 @@ func (e *AfterStartError) Unwrap() error { return e.Err }
 // declaration reads a workspace's declaration. A definition that cannot be
 // read has none here, and the runtime's start reports it.
 func (s *Steps) declaration(folder string, p devcontainer.Progress) (*Declaration, error) {
-	def, err := s.opts.Runtime.Definition(folder)
-	if err != nil || def.Block == nil {
+	if err := p.Here(); err != nil {
+		return nil, err
+	}
+	def, unread := s.opts.Runtime.Definition(folder)
+	if err := p.Here(); err != nil {
+		return nil, err
+	}
+	if unread != nil || def.Block == nil {
 		return nil, nil
 	}
-	p.Phase("read-definition")
+	if err := p.Phase("read-definition"); err != nil {
+		return nil, err
+	}
 	declaration, err := Parse(def)
 	if err != nil {
 		return nil, &jobs.Failure{Kind: KindInvalid, Err: err}
@@ -392,7 +400,9 @@ func (s *Steps) provision(ctx context.Context, folder string, d *Declaration, p 
 		return err
 	}
 	if status.State != devcontainer.StateRunning || status.ContainerID != id {
-		p.Phase("wait-for-sockets")
+		if err := p.Phase("wait-for-sockets"); err != nil {
+			return err
+		}
 		if err := s.await(ctx, d, p, "its sockets", containerReady(d, id)); err != nil {
 			return err
 		}
@@ -400,7 +410,9 @@ func (s *Steps) provision(ctx context.Context, folder string, d *Declaration, p 
 	if err := bringUp.Up(ctx); err != nil {
 		return err
 	}
-	p.Phase("verify")
+	if err := p.Phase("verify"); err != nil {
+		return &AfterStartError{Step: "verifying its sockets", Err: err}
+	}
 	err = s.await(ctx, d, p, "its running container and sockets", func(b operator.Binding) (bool, string) {
 		ready, failure := containerReady(d, id)(b)
 		return ready && containerState(b, id) == "running", failure
@@ -514,7 +526,9 @@ func (s *Steps) issueKey(ctx context.Context, folder string, d *Declaration, p d
 	if d.Xolotl == nil {
 		return nil
 	}
-	p.Phase("issue-key")
+	if err := p.Phase("issue-key"); err != nil {
+		return err
+	}
 	if err := s.opts.Data.HoldKey(ctx, filepath.Base(folder), *d.Xolotl); err != nil {
 		return taken(err)
 	}
@@ -546,7 +560,9 @@ func (s *Steps) issueKey(ctx context.Context, folder string, d *Declaration, p d
 // Menagerie's data, converges the binding on its stored selection, and waits
 // until its consumer directory exists for the container's bind source.
 func (s *Steps) bind(ctx context.Context, folder string, d *Declaration, p devcontainer.Progress) error {
-	p.Phase("bind")
+	if err := p.Phase("bind"); err != nil {
+		return err
+	}
 	workspace := filepath.Base(folder)
 	if err := s.retireOtherAgent(ctx, workspace, d.ContainerName, p); err != nil {
 		return err
@@ -579,6 +595,9 @@ func (s *Steps) retireOtherAgent(ctx context.Context, workspace, name string, p 
 			continue
 		}
 		fmt.Fprintf(p.Log(""), "Menagerie's data records the binding of %s on Wyrwood agent %s, and provisioning.wyrwood.agent is %s; removing that binding before binding the name on %s\n", name, n.Agent, s.opts.Agent, s.opts.Agent)
+		if err := p.Here(); err != nil {
+			return err
+		}
 		if err := s.removeBinding(ctx, workspace, n, p); err != nil {
 			return err
 		}
@@ -749,14 +768,22 @@ func (s *Steps) retire(ctx context.Context, folder string, d *Declaration, p dev
 	if len(names) == 0 && len(keys) == 0 {
 		return nil
 	}
-	p.Phase("retire")
+	if err := p.Phase("retire"); err != nil {
+		return err
+	}
 	for _, name := range names {
+		if err := p.Here(); err != nil {
+			return err
+		}
 		if err := s.removeBinding(ctx, workspace, name, p); err != nil {
 			return err
 		}
 		fmt.Fprintf(p.Log(""), "unbound %s, which the definition no longer declares\n", name.Name)
 	}
 	for _, key := range keys {
+		if err := p.Here(); err != nil {
+			return err
+		}
 		if err := s.revokeKey(ctx, workspace, key, p); err != nil {
 			return err
 		}

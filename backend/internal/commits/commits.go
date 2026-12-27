@@ -137,12 +137,15 @@ func (c *Commits) runner(folder, name, message string, remoteOf func(context.Con
 		if ctx.Err() != nil {
 			return &jobs.Failure{Kind: KindCommitFailed, Err: errors.New("the job was cancelled before its commit phase; nothing was committed or backed up")}
 		}
-		run.Phase("commit")
+		if err := run.Phase("commit"); err != nil {
+			return fmt.Errorf("%w; nothing was committed or backed up", err)
+		}
+		own := run.Own(folder)
 		remote, err := remoteOf(ctx)
 		if err != nil {
 			return &jobs.Failure{Kind: KindCommitFailed, Err: fmt.Errorf("%w; nothing was committed or backed up", err)}
 		}
-		commit, err := backup.CommitAll(folder, name, message, run.Log("commit: "))
+		commit, err := backup.CommitAll(own, name, message, run.Log("commit: "))
 		if err != nil {
 			return &jobs.Failure{Kind: KindCommitFailed, Err: fmt.Errorf("committing the workspace's changes failed: %w; nothing was backed up", err)}
 		}
@@ -155,8 +158,10 @@ func (c *Commits) runner(folder, name, message string, remoteOf func(context.Con
 			fmt.Fprintf(run.Log(""), "nothing to commit; branch %s is at %s\n", name, commit.Hash)
 		}
 
-		run.Phase("backup")
-		pushed, err := remote.Push(ctx, folder, name, run.Log("backup: "))
+		if err := run.Phase("backup"); err != nil {
+			return fmt.Errorf("%w; branch %s is at %s, and is not backed up", err, name, commit.Hash)
+		}
+		pushed, err := remote.Push(ctx, own, name, run.Log("backup: "))
 		if err != nil {
 			return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("branch %s is at %s, but its backup failed: %w; the next commit job pushes it again", name, commit.Hash, err)}
 		}

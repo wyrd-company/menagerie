@@ -61,7 +61,10 @@ type moving struct {
 }
 
 func (m *moving) run(ctx context.Context, run *jobs.Run) error {
-	run.Phase("verify")
+	if err := run.Phase("verify"); err != nil {
+		return err
+	}
+	own := run.Own(m.folder)
 	from, to, had := m.from, m.to, m.from != nil
 	stays := "the workspace has no backup repository yet"
 	if had {
@@ -74,7 +77,7 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 		return &jobs.Failure{Kind: kind, Err: fmt.Errorf("%s; %s", fmt.Sprintf(format, args...), stays)}
 	}
 
-	pending, err := backup.CreatePending(m.folder, m.name)
+	pending, err := backup.CreatePending(own, m.name)
 	if err != nil {
 		return fail(KindBackupMoveFailed, "reading the workspace's repository failed: %v", err)
 	}
@@ -86,12 +89,14 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 		return fail(KindBackupMoveFailed, "Menagerie cannot write to %s: %v", to.Name, err)
 	}
 	fmt.Fprintf(run.Log(""), "Menagerie can write to %s\n", to.Name)
-	if failure := m.conflict(ctx, destination, to, fail); failure != nil {
+	if failure := m.conflict(ctx, own, destination, to, fail); failure != nil {
 		return failure
 	}
 
-	run.Phase("commit")
-	commit, err := backup.CommitAll(m.folder, m.name, fmt.Sprintf("Back up workspace %s before moving its backups to %s", m.name, to.Name), run.Log("commit: "))
+	if err := run.Phase("commit"); err != nil {
+		return fmt.Errorf("%w; %s", err, stays)
+	}
+	commit, err := backup.CommitAll(own, m.name, fmt.Sprintf("Back up workspace %s before moving its backups to %s", m.name, to.Name), run.Log("commit: "))
 	if err != nil {
 		return fail(KindBackupMoveFailed, "committing the workspace's changes failed: %v; nothing was pushed", err)
 	}
@@ -101,11 +106,13 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 		fmt.Fprintf(run.Log(""), "nothing to commit; branch %s is at %s\n", m.name, commit.Hash)
 	}
 
-	run.Phase("backup")
+	if err := run.Phase("backup"); err != nil {
+		return fmt.Errorf("%w; %s", err, stays)
+	}
 	// Without force: the destination takes the push only while its branch
 	// is still absent or in the workspace's history, so a branch another
 	// writer made after the conflict check is never overwritten.
-	if _, err := destination.Extend(ctx, m.folder, m.name, run.Log("backup: ")); err != nil {
+	if _, err := destination.Extend(ctx, own, m.name, run.Log("backup: ")); err != nil {
 		return fail(KindBackupMoveFailed, "pushing branch %s to %s failed: %v; if %s's branch %s changed since the check, nothing of it was overwritten", m.name, to.Name, err, to.Name, m.name)
 	}
 	landed, found, err := destination.BranchCommit(ctx, m.name)
@@ -119,7 +126,9 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 	}
 	fmt.Fprintf(run.Log(""), "branch %s in %s is at %s\n", m.name, to.Name, landed)
 
-	run.Phase("switch")
+	if err := run.Phase("switch"); err != nil {
+		return fmt.Errorf("%w; the backup landed in %s; %s", err, to.Name, stays)
+	}
 	// The controller's record is the job's final step: a time limit that passed before
 	// it times the job out and nothing is switched. From then on the record decides the
 	// outcome, so no limit counts, however long the connection is away. The job keeps
@@ -148,7 +157,7 @@ func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 // a commit that is not in the workspace's history, such as another
 // workspace's of that name. A branch at the workspace's own commit or an
 // ancestor of it, which an earlier move or a copy left, is taken over.
-func (m *moving) conflict(ctx context.Context, destination *backup.Remote, to agentprotocol.BackupRepository, fail func(string, string, ...any) error) error {
+func (m *moving) conflict(ctx context.Context, own string, destination *backup.Remote, to agentprotocol.BackupRepository, fail func(string, string, ...any) error) error {
 	there, found, err := destination.BranchCommit(ctx, m.name)
 	if err != nil {
 		return fail(KindBackupMoveFailed, "reading the branches of %s failed: %v", to.Name, err)
@@ -156,7 +165,7 @@ func (m *moving) conflict(ctx context.Context, destination *backup.Remote, to ag
 	if !found {
 		return nil
 	}
-	ours, err := backup.InHistory(m.folder, m.name, there)
+	ours, err := backup.InHistory(own, m.name, there)
 	if err != nil {
 		return fail(KindBackupMoveFailed, "reading the workspace's history failed: %v", err)
 	}

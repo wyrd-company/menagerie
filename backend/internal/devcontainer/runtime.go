@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
@@ -36,6 +37,7 @@ import (
 	"github.com/wyrd-company/devcontainer-builder/pkg/spec"
 
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 const (
@@ -73,8 +75,13 @@ type RegistryAuth = buildkit.RegistryAuth
 
 // Progress receives an operation's phases and output.
 type Progress interface {
-	// Phase records the step the operation is in.
-	Phase(name string)
+	// Phase records the step the operation is in. It fails as Here does, and the step must
+	// not begin then.
+	Phase(name string) error
+	// Here fails when the workspace folder is no longer the one that the operation began
+	// with. A step asks after each wait: before it writes to the folder or has Docker mount
+	// it, and before anything rests on what it read or made there.
+	Here() error
 	// Log returns a writer for output; prefix starts each line.
 	Log(prefix string) io.Writer
 }
@@ -226,9 +233,14 @@ func (r *Runtime) BeginRebuild(folder string, p Progress) (*BringUp, error) {
 }
 
 func (r *Runtime) begin(folder string, p Progress, replace bool) (*BringUp, error) {
-	p.Phase("read-definition")
+	if err := p.Phase("read-definition"); err != nil {
+		return nil, err
+	}
 	dc, err := spec.LoadFromWorkspace(folder)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.Here(); err != nil {
 		return nil, err
 	}
 	local := newLocalEnvironment(r.opts.Environ(), r.opts.LocalEnv)
@@ -285,6 +297,9 @@ func (b *BringUp) Build(ctx context.Context) error {
 		return err
 	}
 	r := b.r
+	if err := b.reaches(ctx); err != nil {
+		return err
+	}
 	if err := createBindSources(ctx, b.dc, b.folder, b.env, b.p); err != nil {
 		return err
 	}
@@ -335,32 +350,92 @@ func (b *BringUp) Build(ctx context.Context) error {
 // SELinux `z` or `Z` option or with `bind-create-src`, fails here and not in
 // Up.
 func (b *BringUp) Create(ctx context.Context) (string, error) {
+	if err := b.reaches(ctx); err != nil {
+		return "", err
+	}
 	if err := b.removeForRebuild(ctx); err != nil {
 		return "", err
 	}
-	b.p.Phase("create-container")
+	if err := b.p.Phase("create-container"); err != nil {
+		return "", err
+	}
 	id, err := b.host(ctx, true)
 	if err != nil {
 		return "", fmt.Errorf("create container: %w", err)
 	}
-	return id, nil
+	return id, b.p.Here()
 }
 
 // Up starts the workspace's container, creating it when none exists, runs
 // its lifecycle commands according to their markers and publishes the
 // feature lockfile.
 func (b *BringUp) Up(ctx context.Context) error {
+	if err := b.reaches(ctx); err != nil {
+		return err
+	}
 	if err := b.removeForRebuild(ctx); err != nil {
 		return err
 	}
-	b.p.Phase("up")
+	if err := b.p.Phase("up"); err != nil {
+		return err
+	}
 	if _, err := b.host(ctx, false); err != nil {
 		return fmt.Errorf("up: %w", err)
+	}
+	// The lockfile goes into the workspace folder, by its path. When that is another folder by
+	// now, so can be the one that the container has.
+	if err := b.p.Here(); err != nil {
+		return b.withdraw(ctx, err)
 	}
 	if err := b.lock.Publish(ctx); err != nil {
 		return fmt.Errorf("publish feature lockfile: %w", err)
 	}
 	return nil
+}
+
+// withdrawLimit bounds the stop of a container that was started on another folder.
+const withdrawLimit = time.Minute
+
+// withdraw stops the container that this start has just started, because the workspace folder
+// went away meanwhile, and Docker can have mounted another one, which it keeps for as long as
+// the container runs. The next start mounts the folder anew. It returns why.
+func (b *BringUp) withdraw(ctx context.Context, why error) error {
+	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), withdrawLimit)
+	defer cancel()
+	if err := b.r.stop(stopping, b.folder, b.p); err != nil {
+		return fmt.Errorf("%w; the container can run on another folder, and stopping it failed: %v; stop the workspace and start it again when the root is back", why, err)
+	}
+	return fmt.Errorf("%w; the container was stopped again, because it can have another folder mounted", why)
+}
+
+// reaches fails when the workspace folder is not the one that this start began with, for
+// Menagerie or for Docker. The two reach the workspace root through mounts of their own: when
+// a disk goes away on the host, Menagerie can still have the root, while its path leads
+// Docker to the empty folder below. Docker makes the source of a bind mount that is missing,
+// and would start the workspace on an empty folder. So Docker is asked for the definition
+// file that this start read.
+func (b *BringUp) reaches(ctx context.Context) error {
+	if err := b.p.Here(); err != nil {
+		return err
+	}
+	if b.r.opts.BindSources == nil || b.r.opts.RunnerImage == nil {
+		return nil
+	}
+	found, err := b.r.bindSourceExists(ctx, b.dc.Path, b.p)
+	var image *throwaway.ImageError
+	switch {
+	case errors.As(err, &image):
+		fmt.Fprintf(b.p.Log(""), "whether Docker has the workspace folder was not checked: %v\n", err)
+		return nil
+	case err != nil:
+		return err
+	case !found:
+		if err := b.p.Here(); err != nil {
+			return err
+		}
+		return &workspace.Unusable{Message: fmt.Sprintf("Docker does not have %s, which Menagerie read, so the path of the workspace root leads Docker to another folder; check on the host that its disk is mounted, and start Menagerie again when it is", b.dc.Path)}
+	}
+	return b.p.Here()
 }
 
 // removeForRebuild removes the old containers of a rebuild, once.
@@ -484,7 +559,9 @@ func (r *Runtime) initialize(ctx context.Context, dc *spec.DevContainer, folder 
 	if cmd.IsZero() {
 		return nil
 	}
-	p.Phase("initialize-command")
+	if err := p.Phase("initialize-command"); err != nil {
+		return err
+	}
 	cmd = SubstituteCommand(SubstitutionContext(dc, folder, env), cmd)
 	if r.opts.Containers == nil || r.opts.RunnerImage == nil {
 		return &InitializeError{Err: errors.New("no container runner is configured")}
@@ -492,6 +569,9 @@ func (r *Runtime) initialize(ctx context.Context, dc *spec.DevContainer, folder 
 	image, err := r.opts.RunnerImage(ctx)
 	if err != nil {
 		return &InitializeError{Err: err}
+	}
+	if err := p.Here(); err != nil {
+		return err
 	}
 	fmt.Fprintf(p.Log(""), "running initializeCommand in throwaway containers of %s\n", image)
 	runner := CommandRunner{
@@ -501,7 +581,7 @@ func (r *Runtime) initialize(ctx context.Context, dc *spec.DevContainer, folder 
 	if err := runner.Run(ctx, cmd); err != nil {
 		return &InitializeError{Err: err}
 	}
-	return nil
+	return p.Here()
 }
 
 // jobID is the id of the job p reports to, when it has one.
@@ -517,7 +597,9 @@ func (b *BringUp) buildSingle(ctx context.Context) error {
 	if !needsBuild(b.dc) {
 		return nil
 	}
-	b.p.Phase("build")
+	if err := b.p.Phase("build"); err != nil {
+		return err
+	}
 	b.image = ImageName(b.folder)
 	built, err := builder.New().Build(ctx, b.builderOptions([]string{b.image}))
 	if err != nil {
@@ -528,7 +610,9 @@ func (b *BringUp) buildSingle(ctx context.Context) error {
 }
 
 func (b *BringUp) buildCompose(ctx context.Context) error {
-	b.p.Phase("build")
+	if err := b.p.Phase("build"); err != nil {
+		return err
+	}
 	primary, err := dockercompose.BuildPrimaryImage(ctx, dockercompose.BuildPrimaryInputs{Spec: b.dc, Workspace: b.folder, LocalEnv: b.env, BuilderOptions: b.builderOptions(nil)})
 	if err != nil {
 		return fmt.Errorf("build: %w", err)
@@ -616,7 +700,13 @@ func (b *BringUp) noteCreated(created bool) {
 // definition cannot select the wrong stop. A Compose primary stops its
 // whole project. A workspace without a container is already stopped.
 func (r *Runtime) Stop(ctx context.Context, folder string, p Progress) error {
-	p.Phase("stop")
+	if err := p.Phase("stop"); err != nil {
+		return err
+	}
+	return r.stop(ctx, folder, p)
+}
+
+func (r *Runtime) stop(ctx context.Context, folder string, p Progress) error {
 	host := r.dockerHost(p, anonymous)
 	info, err := host.Inspect(ctx, folder)
 	if errors.Is(err, hostdocker.ErrContainerNotFound) {
@@ -648,7 +738,9 @@ func (r *Runtime) Stop(ctx context.Context, folder string, p Progress) error {
 // with the container, as devcontainer-builder's Remove does; named
 // volumes and networks are kept.
 func (r *Runtime) removeWorkspaceContainers(ctx context.Context, folder string, p Progress) error {
-	p.Phase("remove-container")
+	if err := p.Phase("remove-container"); err != nil {
+		return err
+	}
 	host := r.dockerHost(p, anonymous)
 	for {
 		info, err := host.Inspect(ctx, folder)
@@ -668,7 +760,9 @@ func (r *Runtime) removeWorkspaceContainers(ctx context.Context, folder string, 
 // RemoveContainers removes the workspace's containers, and for Compose every
 // container of its project. Named volumes and networks stay.
 func (r *Runtime) RemoveContainers(ctx context.Context, folder string, p Progress) error {
-	p.Phase("remove-container")
+	if err := p.Phase("remove-container"); err != nil {
+		return err
+	}
 	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
 	switch {
 	case errors.Is(err, dockercompose.ErrProjectNotFound):
@@ -708,7 +802,9 @@ find . -mindepth 1 -delete
 // content is left, also when the folder is already gone. The service's user owns
 // the workspace root, and then removes the empty folder.
 func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, emptied func() error) error {
-	p.Phase("remove-folder")
+	if err := p.Phase("remove-folder"); err != nil {
+		return err
+	}
 	if r.opts.RemoveWorkspaceSocket != nil {
 		if err := r.opts.RemoveWorkspaceSocket(folder); err != nil {
 			return err
@@ -724,6 +820,9 @@ func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, e
 	}
 	image, err := r.opts.RunnerImage(ctx)
 	if err != nil {
+		return err
+	}
+	if err := p.Here(); err != nil {
 		return err
 	}
 	out := p.Log("remove-folder: ")
@@ -745,7 +844,13 @@ func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, e
 	if code != 0 {
 		return fmt.Errorf("the container that removes the workspace folder exited with code %d", code)
 	}
+	if err := p.Here(); err != nil {
+		return err
+	}
 	if err := emptied(); err != nil {
+		return err
+	}
+	if err := p.Here(); err != nil {
 		return err
 	}
 	return os.Remove(folder)

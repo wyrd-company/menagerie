@@ -9,6 +9,7 @@ package agentstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -71,10 +72,21 @@ func (t *Tx) HasFolder(name string) error {
 	return err
 }
 
-// Found records that a workspace's folder is there, and that it is the workspace that the
-// stored assignments give the name, unless that one has ended.
-func (s *Store) Found(ctx context.Context, name string) error {
-	return s.Update(ctx, func(t *Tx) error {
+// hosts says that a folder is the workspace root of this host, which it is while Open has
+// taken no other one since. What was found or made in another one says nothing.
+func (t *Tx) hosts(root string) (bool, error) {
+	known, err := t.Known()
+	return err == nil && root != "" && known.Identity == root, err
+}
+
+// Found records that a workspace's folder is there, in the root with the identity in, and
+// that it is the workspace that the stored assignments give the name, unless that one has
+// ended. It is false, and records nothing, when that is not the host's root.
+func (s *Store) Found(ctx context.Context, name, in string) (recorded bool, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		if recorded, err = t.hosts(in); err != nil || !recorded {
+			return err
+		}
 		if err := t.HasFolder(name); err != nil {
 			return err
 		}
@@ -85,18 +97,22 @@ func (s *Store) Found(ctx context.Context, name string) error {
 		_, err = t.Take(name, id)
 		return err
 	})
+	return recorded && err == nil, err
 }
 
-// Gone records that a workspace's folder is not there, which was looked for after the data
-// said was of it. The workspace that it was ends, and so does the one that the stored
-// assignments give the name: a folder that comes there later is of another one, unless a
-// create makes it. What only a workspace has goes with it. The container names and keys that
-// the host still holds stay, until each is released.
+// Gone records that a workspace's folder is not in the root with the identity in, where it
+// was looked for after the data said was of it. The workspace that it was ends, and so does
+// the one that the stored assignments give the name: a folder that comes there later is of
+// another one, unless a create makes it. What only a workspace has goes with it. The
+// container names and keys that the host still holds stay, until each is released.
 //
-// It is false, and records nothing, when the data say something else of the folder by now: a
-// create has made it since.
-func (s *Store) Gone(ctx context.Context, name string, was Folder) (recorded bool, err error) {
+// It is false, and records nothing, when that is not the host's root, and when the data say
+// something else of the folder by now: a create has made it since.
+func (s *Store) Gone(ctx context.Context, name string, was Folder, in string) (recorded bool, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
+		if recorded, err = t.hosts(in); err != nil || !recorded {
+			return err
+		}
 		now, err := t.Folder(name)
 		if err != nil {
 			return err
@@ -131,10 +147,14 @@ func (t *Tx) gone(name string, folder Folder) error {
 	return err
 }
 
-// Made records that a create has made the folder of its workspace. The host can have
-// looked for the folder before, and found that it is not there.
-func (s *Store) Made(ctx context.Context, name, id string) error {
-	return s.Update(ctx, func(t *Tx) error {
+// made records that a create has made the folder of its workspace in the root with the
+// identity in, and is false when that is not the host's. The host can have looked for the
+// folder before, and found that it is not there.
+func (s *Store) made(ctx context.Context, name, id, in string) (recorded bool, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		if recorded, err = t.hosts(in); err != nil || !recorded {
+			return err
+		}
 		if _, err := t.exec(`DELETE FROM ended_workspaces WHERE id = ?`, id); err != nil {
 			return err
 		}
@@ -144,6 +164,7 @@ func (s *Store) Made(ctx context.Context, name, id string) error {
 		_, err := t.Take(name, id)
 		return err
 	})
+	return recorded && err == nil, err
 }
 
 // Known is the workspace root as it was last seen to be this host's.
@@ -166,40 +187,98 @@ func (t *Tx) Known() (known workspace.Known, err error) {
 	return known, err
 }
 
-// SeeFolder says whether a workspace's folder is in the workspace root, and refuses, with a
-// *workspace.Unusable, a root that See does.
+// Open opens the workspace root, and refuses, with a *workspace.Unusable, one that cannot be
+// read or that is not this host's. It remembers another folder that is.
+//
+// An operator can say that another folder is the root from now on, with a file in it. That
+// file is taken in three steps: the data say of which folder it is being taken, it is
+// removed, and the data have that folder as the root. A stop after any of them loses
+// nothing, because the next look goes on from what the data say, and the file counts for no
+// other folder and not twice.
+func (s *Store) Open(ctx context.Context, root *workspace.Root) (*workspace.Opened, error) {
+	opened, err := root.Open()
+	if err != nil {
+		return nil, &workspace.Unusable{Message: err.Error()}
+	}
+	if err := s.accept(ctx, root, opened); err != nil {
+		return nil, errors.Join(err, opened.Close())
+	}
+	return opened, nil
+}
+
+func (s *Store) accept(ctx context.Context, root *workspace.Root, opened *workspace.Opened) error {
+	is := opened.Identity()
+	taking := func(identity string) error {
+		return s.Update(ctx, func(t *Tx) error {
+			_, err := t.exec(`UPDATE host SET accepting_root = ?`, nullable(identity))
+			return err
+		})
+	}
+	var known workspace.Known
+	var accepting string
+	if err := s.Update(ctx, func(t *Tx) (err error) {
+		if known, err = t.Known(); err != nil {
+			return err
+		}
+		_, err = t.row(`SELECT coalesce(accepting_root, '') FROM host`, nil, &accepting)
+		return err
+	}); err != nil {
+		return err
+	}
+	said := opened.Accepted()
+	switch {
+	case known.Is(opened):
+		if said {
+			// It says nothing that is not so already, and must not count later.
+			_ = opened.Accept()
+		}
+		if known.Identity == is && accepting == "" {
+			return nil
+		}
+	case said:
+		if accepting != is {
+			if err := taking(is); err != nil {
+				return err
+			}
+		}
+		if err := opened.Accept(); err != nil {
+			return errors.Join(err, taking(""))
+		}
+	case accepting == is:
+		// Its file was removed, and this process stopped before it said what follows.
+	default:
+		return known.NotTheHosts(root.Path())
+	}
+	return s.Update(ctx, func(t *Tx) error {
+		_, err := t.exec(`UPDATE host SET root_identity = ?, accepting_root = NULL`, is)
+		return err
+	})
+}
+
+// See lists the workspace root; see Open.
+func (s *Store) See(ctx context.Context, root *workspace.Root) (seen workspace.Sight, err error) {
+	opened, err := s.Open(ctx, root)
+	if err != nil {
+		return seen, err
+	}
+	defer opened.Close()
+	names, err := opened.Names()
+	if err != nil {
+		return seen, &workspace.Unusable{Message: err.Error()}
+	}
+	return workspace.Sight{Identity: opened.Identity(), Names: names}, nil
+}
+
+// SeeFolder says whether a workspace's folder is in the workspace root; see Open.
 func (s *Store) SeeFolder(ctx context.Context, root *workspace.Root, name string) (there bool, err error) {
-	seen, err := s.See(ctx, root)
+	opened, err := s.Open(ctx, root)
 	if err != nil {
 		return false, err
 	}
-	there, in, err := root.SeeFolder(name)
+	defer opened.Close()
+	folder, err := opened.Folder(name)
 	if err != nil {
 		return false, &workspace.Unusable{Message: err.Error()}
 	}
-	if in != seen.Identity {
-		return false, &workspace.Unusable{Message: "the workspace root " + root.Path() + " was replaced as it was looked at"}
-	}
-	return there, nil
-}
-
-// See looks at the workspace root, and refuses, with a *workspace.Unusable, one that cannot
-// be listed or that is not this host's. It remembers another folder that is.
-func (s *Store) See(ctx context.Context, root *workspace.Root) (seen workspace.Sight, err error) {
-	if seen, err = root.See(); err != nil {
-		return seen, &workspace.Unusable{Message: err.Error()}
-	}
-	return seen, s.Update(ctx, func(t *Tx) error {
-		known, err := t.Known()
-		switch {
-		case err != nil:
-			return err
-		case !known.Is(seen):
-			return known.NotTheHosts(root.Path())
-		case known.Identity == seen.Identity:
-			return nil
-		}
-		_, err = t.exec(`UPDATE host SET root_identity = ?`, seen.Identity)
-		return err
-	})
+	return folder != "", nil
 }
