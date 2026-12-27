@@ -615,6 +615,7 @@ func TestAStoppedControllerAnswersWhoWaits(t *testing.T) {
 			return err
 		},
 		"cancel-job": func(r *rig, id string) error { return r.hosts.Cancel(r.Context(), id) },
+		"a host":     func(r *rig, _ string) error { return r.hosts.AwaitHost(r.Context(), "host-unknown") },
 	} {
 		t.Run(method, func(t *testing.T) {
 			inBubble(t, func(r *rig) {

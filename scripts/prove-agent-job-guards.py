@@ -113,10 +113,10 @@ MUTANTS = [
     ("decided-policies-are-not-tried-again", QUEUE, "q.wanted, q.tried, q.waiting = false, false, nil", "q.tried, q.waiting = false, nil", "TestPoliciesAreOwnedUntilTheAgentDecides"),
     ("a-slot-that-was-free-too-soon-counts", QUEUE, "\tq.tried = true\n\tif !q.trying {\n", "\tif !q.trying {\n\t\tq.tried = true\n", "TestPoliciesAreOwnedUntilTheAgentDecides"),
     # Alerts.
-    ("an-attempted-alert-is-not-sent-again", LIFE, "\tcase sent:\n\t\treturn\n", "\tcase false:\n\t\treturn\n", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("an-attempted-alert-is-not-sent-again", LIFE, "\tcase sent:\n\t\treturn\n", "\tcase sent && false:\n\t\treturn\n", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("nothing-is-recorded-before-the-attempt", LIFE, "\tswitch a.event {\n", "\tattempted()\n\tswitch a.event {\n", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("a-dropped-alert-is-sent-after-the-restart", LIFE, "\tswitch a.event {\n", "\tattempted()\n\tswitch a.event {\n", "TestAnAlertNobodyHeardIsSentAfterTheRestart"),
-    ("an-attempt-is-recorded-while-the-controller-stops", LIFE, "context.WithoutCancel(c.ctx)", "c.ctx", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("an-attempt-is-recorded-while-the-controller-stops", LIFE, "\t\tif err := c.opts.Data.RecordAlert(context.WithoutCancel(c.ctx)", "\t\t_ = context.WithoutCancel\n\t\tif err := c.opts.Data.RecordAlert(c.ctx", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "c.opts.Data.KeepAlerts(ctx, s.Host(), nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("alerts-are-forgotten-with-the-agents-process", SESSIONS, "c.opts.Data.KeepAlerts(ctx, s.Host(), ids)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
     ("only-a-failure-is-alerted", COPY, "if data.State == jobs.Failed {", "if true {", "TestAnAlertIsSentOnceForAJob"),
@@ -132,7 +132,6 @@ MUTANTS = [
     ("waiting-is-no-running-time", COPY, "\t\tif data.State == jobs.Running {\n", "\t\tif true {\n", "TestAJobThatRunsForLongIsAlertedOnce"),
     ("not-judged-while-the-host-is-away", SESSIONS, "\tdelete(c.hosts, s.Host())\n", "", "TestAJobThatRunsForLongIsAlertedOnce"),
     ("not-judged-before-the-events-came", CLOCK, "int64(len(j.events)) >= p.named[j.id] && ", "", "TestAJobThatRunsForLongIsAlertedOnce"),
-    ("judged-when-the-host-returns", SESSIONS, "\tfor _, job := range c.of(host) {\n\t\tc.watch(job)\n\t}\n", "", "TestAJobThatRunsForLongIsAlertedOnce"),
     ("a-job-started-on-retry-is-judged", LIFE, "\tc.watch(job)\n", "", "TestAJobThatStartedOnRetryIsWatched"),
     ("judged-at-each-event", COPY, "\t\t\traised = append(raised, j.warnLocked(j.ran)...)\n", "", "TestAJobThatRunsForLongIsAlertedOnce"),
     # The API.

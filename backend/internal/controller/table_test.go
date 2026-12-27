@@ -390,7 +390,9 @@ func (r *rig) happens(row row, bring func(*scene), owner bool) {
 	s := &scene{peer: r.peerOn(otherHost), id: agentprotocol.NewID()}
 	s.quiet = true
 	// The policies of the workspace are queued behind another job.
-	if job, err := r.hosts.ApplyPolicies(r.Context(), mine); job != nil || err != nil || s.tried.Load() != 1 {
+	soon, done := context.WithTimeout(r.Context(), time.Minute)
+	defer done()
+	if job, err := r.hosts.ApplyPolicies(soon, mine); job != nil || err != nil || s.tried.Load() != 1 {
 		r.Fatalf("the policies are not queued: %v, %v", job, err)
 	}
 	bring(s)
