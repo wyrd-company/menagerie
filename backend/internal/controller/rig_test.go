@@ -71,6 +71,8 @@ type rig struct {
 	// unrecorded keeps back that an alert was attempted, in attempts.
 	unrecorded bool
 	attempts   []func(context.Context)
+	// commit is that of the template of each create, nil for none.
+	commit *string
 	// prepares is called while a command is prepared, nil for nothing.
 	prepares func(job string)
 	// looks is called before the host of a workspace is told, nil for nothing.
@@ -357,7 +359,7 @@ func (r *rig) command(operation, workspace string) controller.Command {
 		}
 		switch operation {
 		case "create":
-			return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, tx.BeginCreateFrom(workspace, job, "", "")
+			return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0", Commit: r.commit}}, tx.BeginCreateFrom(workspace, job, "", "")
 		case "commit":
 			return agentprotocol.CommitParameters{Message: "docs: note"}, nil
 		}

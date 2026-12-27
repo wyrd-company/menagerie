@@ -29,8 +29,8 @@ var ErrNotWaiting = errors.New("the job is not waiting for answers")
 // errRestarted means that the agent's process that had a job is gone.
 var errRestarted = errors.New("the agent restarted")
 
-// errNotSent means that a job's command is not to be sent any more.
-var errNotSent = errors.New("the job has ended")
+// errOver means that a job has ended before its command was sent, or sent again.
+var errOver = errors.New("the job has ended")
 
 // Command is what a manager asks of a workspace.
 type Command struct {
@@ -96,13 +96,12 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 		c.happen(job, happened{h: cannotBeSent, refusal: err})
 		return job
 	}
-	// What on returns outlives the session.
 	s, open := c.sessions.Session(host)
 	if !open {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
 		return job
 	}
-	job.process, job.parameters = s.Hello().ProcessID, agentprotocol.NoParameters{}
+	job.process, job.session, job.parameters = s.Hello().ProcessID, s, agentprotocol.NoParameters{}
 	if command.Prepare != nil {
 		if err := c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
 			job.parameters, err = command.Prepare(tx, job.id)
@@ -114,50 +113,45 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 	}
 	// This also puts it in the list.
 	c.happen(job, happened{h: isAsked})
-	c.missed(job)
 	return job
 }
 
-// missed ends a job that was chosen as its session ended: before it was in the list,
-// or while it was still sent.
-func (c *Controller) missed(job *Job) {
-	if c.at(job) == nil {
-		c.happen(job, happened{h: isCut})
-	}
-}
-
-// sendStart sends the command of a job, with the workspace's assignment of that
-// moment, until the agent has said something of it. The job is sent from right before
-// the first write on, so that one whose agent goes earlier is known to have none.
-func (c *Controller) sendStart(job *Job) {
-	_, err := request(c, job, func(s *agentsession.Session) (start agentprotocol.StartJob, err error) {
-		start = agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
+// sendStart sends the command of a chosen job on the session it was chosen for, or on
+// none, and once it was sent in each later one of the same process, until the agent has
+// said something of it. Each time it has the workspace's assignment of that moment.
+func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
+	send := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {
+		s = on
+		start := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
 		if start.Assignment, err = c.present(job.workspace); err != nil {
-			return start, err
+			return none, err
 		}
-		// The session can have ended while the assignment was read.
-		if now, open := c.sessions.Session(job.host); !open || now != s {
-			return start, agentsession.ErrEnded
-		}
-		if !c.happen(job, happened{h: isSent}) {
-			return start, errNotSent
-		}
-		return start, nil
-	})
+		// The session calls this right before it writes, with no lock of its own. It
+		// takes the job's lock and then the controller's, which nobody holds while
+		// waiting for a session, and it waits for nothing else.
+		return agentsession.CallIf(c.ctx, s, start, func() error {
+			if !c.happen(job, happened{h: isSent}) {
+				return errOver
+			}
+			return nil
+		})
+	}
+	_, err := send(s)
+	if errors.Is(err, agentsession.ErrNotSent) {
+		c.happen(job, happened{h: isCut})
+		return
+	}
+	if errors.Is(err, agentsession.ErrEnded) {
+		_, err = request(c, job, send)
+	}
 	var refused *agentprotocol.Error
 	switch {
-	case err == nil, unheard(err):
+	case err == nil, unheard(err), c.ctx.Err() != nil:
 	case errors.As(err, &refused) && refused.Kind == agentprotocol.KindAssignmentOutdated:
-		c.outdated(job, err)
+		c.happen(job, happened{h: isOutdated, refusal: err, session: s})
 	default:
 		c.happen(job, happened{h: isRefused, refusal: err})
 	}
-}
-
-// outdated has a job whose assignment the agent refused chosen again.
-func (c *Controller) outdated(job *Job, refusal error) {
-	c.happen(job, happened{h: isOutdated, refusal: refusal})
-	c.missed(job)
 }
 
 // present is the workspace's assignment as it is now.
@@ -190,10 +184,9 @@ func (c *Controller) openable(ctx context.Context, job *Job, refusal error) erro
 }
 
 // request makes a request about a job in each session of the host until it has a
-// reply or the controller stops, which is ErrOffline. params are asked for each
-// time, and an error of theirs but agentsession.ErrEnded is that of the request. It is
-// not made to another process of the agent, which does not have the job: errRestarted.
-func request[P agentprotocol.ParamsFor[R], R agentprotocol.Result](c *Controller, job *Job, params func(*agentsession.Session) (P, error)) (R, error) {
+// reply or the controller stops, which is ErrOffline. It is not made to another process
+// of the agent, which does not have the job: errRestarted.
+func request[R agentprotocol.Result](c *Controller, job *Job, call func(*agentsession.Session) (R, error)) (R, error) {
 	var none R
 	for {
 		s, err := c.await(c.ctx, job.host)
@@ -203,15 +196,11 @@ func request[P agentprotocol.ParamsFor[R], R agentprotocol.Result](c *Controller
 		if s.Hello().ProcessID != job.process {
 			return none, errRestarted
 		}
-		var result R
-		p, err := params(s)
-		if err == nil {
-			result, err = agentsession.Call[R](c.ctx, s, p)
-		}
+		result, err := call(s)
 		if err != nil && c.ctx.Err() != nil {
 			return none, ErrOffline
 		}
-		if !errors.Is(err, agentsession.ErrEnded) {
+		if !errors.Is(err, agentsession.ErrEnded) && !errors.Is(err, agentsession.ErrNotSent) {
 			return result, err
 		}
 	}
@@ -220,7 +209,7 @@ func request[P agentprotocol.ParamsFor[R], R agentprotocol.Result](c *Controller
 // unheard says that a request had no reply and gets none. What happened to its job
 // says what whoever waits gets.
 func unheard(err error) bool {
-	return errors.Is(err, errRestarted) || errors.Is(err, errNotSent) || errors.Is(err, ErrOffline)
+	return errors.Is(err, errRestarted) || errors.Is(err, errOver) || errors.Is(err, ErrOffline)
 }
 
 // Answer gives an interview job one answer and returns the interview's next
@@ -240,7 +229,9 @@ func (c *Controller) Answer(ctx context.Context, id string, session, submission 
 	answer := agentprotocol.AnswerJob{JobID: id, AnswerID: agentprotocol.NewID(), Session: session, Submission: submission}
 	replied := make(chan answered, 1)
 	c.spawn(func() {
-		reply, err := request(c, job, func(*agentsession.Session) (agentprotocol.AnswerJob, error) { return answer, nil })
+		reply, err := request(c, job, func(s *agentsession.Session) (agentprotocol.AnswerJobResult, error) {
+			return agentsession.Call(c.ctx, s, answer)
+		})
 		if errors.Is(err, errRestarted) {
 			err = ErrNotWaiting
 		}
@@ -264,8 +255,8 @@ func (c *Controller) Cancel(ctx context.Context, id string) error {
 
 // sendCancel sends the request to cancel a job until the agent has decided it.
 func (c *Controller) sendCancel(job *Job) {
-	_, err := request(c, job, func(*agentsession.Session) (agentprotocol.CancelJob, error) {
-		return agentprotocol.CancelJob{JobID: job.id}, nil
+	_, err := request(c, job, func(s *agentsession.Session) (agentprotocol.CancelJobResult, error) {
+		return agentsession.Call(c.ctx, s, agentprotocol.CancelJob{JobID: job.id})
 	})
 	switch {
 	case err == nil:

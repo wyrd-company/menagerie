@@ -98,6 +98,24 @@
 //     running session of its host as it is.
 //   - Controller.Wait and Run return after the last call has.
 //
+// # A request that can be kept back
+//
+// ErrEnded leaves open whether a request arrived. CallIf is for a sender that has to
+// know when it did not. It takes a function that the session calls where it accepts the
+// line. These hold:
+//
+//   - The function is called at most once, by the session's writer, after that has found
+//     that the session has not ended.
+//   - Until it returned nil nothing of the request is written, and after an error
+//     nothing ever is. CallIf returns that error.
+//   - When the session or the context of the call ends before that point, the function
+//     is not called and never will be. The error is ErrNotSent.
+//   - After it returned nil the request may have arrived, even if the end comes before
+//     the first byte. A reply counts, and ErrEnded leaves the outcome unknown.
+//   - The session writes nothing between the function and the line. So the function
+//     must not wait. It is called with no lock of the session held, so it can take
+//     its caller's, as long as nobody holds those while waiting for the session.
+//
 // # Requests whose reply is lost
 //
 // The session sends nothing again by itself. ErrEnded says that the outcome of a

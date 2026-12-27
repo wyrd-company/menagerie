@@ -15,10 +15,11 @@
 // states:
 //
 //   - gone: the controller does not know it, not yet or not any more.
-//   - chosen: Start has made its command and nothing of it was sent, or the agent
-//     refused it because its assignment was out of date. No agent has the job.
-//   - sent: its command was written to a session, or was about to be, so the agent may
-//     have the job. No event of it has come.
+//   - chosen: Start has made its command for the session that was open then, and nothing
+//     of it was sent. Or the agent refused it because its assignment was out of date, and
+//     it is for the session that this came on. No agent has the job.
+//   - sent: that session has accepted its command, which it writes next, so the agent
+//     may have the job. No event of it has come.
 //   - told: an agent named it as running, and no event of it has come. A hello
 //     names the jobs of the agent's process, and a refusal the job that keeps the
 //     workspace busy.
@@ -33,8 +34,8 @@
 //   - ended: its result has come, or none can come any more.
 //
 // Only Start makes a job chosen, in the same step that puts it in the controller's
-// list: whatever finds it there finds it chosen. It is sent from right before the first
-// write of its command on. Only an agent makes one told. From shown on it makes no
+// list: whatever finds it there finds it chosen. The session itself has it sent, right
+// before the first write of its command (agentsession.CallIf). Only an agent makes one told. From shown on it makes no
 // difference where a job came from. The API shows a job from shown
 // on, and in unanswered and ended it shows one that has ended.
 //
@@ -49,8 +50,8 @@
 // is decided in Controller.take, and nothing of it anywhere else.
 //
 // What tells chosen from sent is what is known when the agent goes. Of a job that was
-// chosen it is known that no agent has it. So it ends with its session as if the host
-// had been away when it was asked for: nobody hears of it but who waits, its name is
+// chosen it is known that no agent has it. So it ends with its session, however soon the
+// same process or another one is back, as if the host had been away when it was asked for: nobody hears of it but who waits, its name is
 // free, and policies that it was to apply stay queued. An agent that was sent the
 // command may have begun, so only that job has failed as agent-restarted. An agent that
 // says that the assignment was out of date has not begun, now or when the command was
@@ -63,6 +64,7 @@
 //	is asked for                   gone        chosen      -               kept      -             -          -
 //	is asked for, host away        gone        gone        offline         kept      stay          -          -
 //	cannot be prepared             gone        gone        the error       kept      -             -          -
+//	cannot be carried              chosen      gone        the refusal     released  done          -          -
 //	is sent                        chosen      sent        -               kept      -             -          -
 //	refused                        sent        gone        the refusal     released  done          -          -
 //	refused as busy                sent        gone        -               released  stay          -          -
@@ -197,8 +199,8 @@
 //	starts, told of its end        gone        told-ended  -               kept      -             -          -
 //
 // What happens, in words: a manager asks for the job, while the host is there or
-// away, or the data refuses what the job needs. Its assignment was read, and its command
-// is sent. The agent refuses the command, for
+// away, or the data refuses what the job needs. No message can carry its command. Its
+// session accepts it, so it is sent. The agent refuses the command, for
 // good or because another job has the workspace, or its assignment is out of date,
 // or it says that the job started. The connection is cut. The agent's process
 // returns, and its hello names the job as running, or as ended, or does not name
@@ -211,9 +213,9 @@
 // names the job.
 //
 // While a job is sent, its command is sent again in each session of the process it was
-// first sent to, and after it was chosen again. Each time it has the workspace's
-// assignment of that moment. It is not sent when the job is gone or has ended by then,
-// or waits for its name to be released. While the copy lacks events that a
+// first sent to. A chosen one is sent on its own session or on none. Each time a command
+// has the workspace's assignment of that moment. A session does not write it when the job
+// is gone or has ended by then, or waits for its name to be released. While the copy lacks events that a
 // hello named, they are asked for. An agent sends the events after the one the
 // controller names, in order, so what was left out as another event comes again.
 //

@@ -83,6 +83,7 @@ var impossible = map[string]map[string]string{
 	"is asked for":            only("each command has a new ID", "gone"),
 	"is asked for, host away": only("each command has a new ID", "gone"),
 	"cannot be prepared":      only("each command has a new ID", "gone"),
+	"cannot be carried":       only("nobody made a command, or it was carried", "chosen"),
 	"is sent":                 only("nobody made a command, or it was sent", "chosen"),
 	"refused":                 only("nobody sent a command, or it was decided", "sent"),
 	"refused as busy":         only("nobody sent a command, or it was decided", "sent"),
@@ -171,9 +172,10 @@ type scene struct {
 	stopped bool
 	// started says that the controller of a row that starts one has been.
 	started bool
-	// thaws has what ends the use of the database that keeps a command from being
-	// sent, nil when none is kept so.
-	thaws chan func()
+	// thaws has what ends that a command is kept from being sent, nil when none is.
+	// occupies says that the database is in use so long.
+	thaws    chan func()
+	occupies bool
 }
 
 type answer struct {
@@ -222,7 +224,7 @@ func (s *scene) starts(operation string) {
 func (s *scene) startsUnsent() {
 	s.Helper()
 	thaws := make(chan func(), 1)
-	s.thaws, s.prepares = thaws, func(job string) {
+	s.thaws, s.occupies, s.prepares = thaws, true, func(job string) {
 		s.id = job
 		go func() { thaws <- s.occupied() }()
 		// It waits for its turn by then, and is the only one.
@@ -230,6 +232,15 @@ func (s *scene) startsUnsent() {
 	}
 	s.starts("create")
 	s.settles()
+}
+
+// startsBehind has a manager ask for a create whose command waits in the session behind
+// other lines.
+func (s *scene) startsBehind() {
+	s.Helper()
+	s.thaws, s.prepares = make(chan func(), 1), func(job string) { s.id = job }
+	s.thaws <- s.slowly()
+	s.starts("create")
 }
 
 // moment is long enough for a command to be prepared, and short beside each pause of
@@ -251,7 +262,7 @@ func (s *scene) thaw() {
 		over()
 	default:
 	}
-	s.thaws, s.prepares = nil, nil
+	s.thaws, s.occupies, s.prepares = nil, false, nil
 	s.look()
 }
 
@@ -335,6 +346,7 @@ var origins = map[string][]struct {
 			}
 		}},
 		{"by a command", func(s *scene) { s.startsUnsent() }},
+		{"behind other lines", func(s *scene) { s.startsBehind() }},
 	},
 	"sent": {{"by a command", func(s *scene) { s.starts("create") }}},
 	"told": {
@@ -375,6 +387,19 @@ var origins = map[string][]struct {
 // happened before.
 var happenings = map[string]func(s *scene) bool{
 	"is asked for": func(s *scene) bool { s.startsUnsent(); return true },
+	"cannot be carried": func(s *scene) bool {
+		// No message has what is not UTF-8.
+		*s.commit = "\xff"
+		// The sender looks at the data before it makes the message. This look, which is
+		// given up at once, has it see the change.
+		given, up := context.WithCancel(s.Context())
+		up()
+		_, _ = s.data.Exists(given, mine)
+		s.thaw()
+		time.Sleep(10 * time.Second)
+		s.look()
+		return true
+	},
 	"is sent": func(s *scene) bool {
 		s.thaw()
 		time.Sleep(10 * time.Second)
@@ -524,7 +549,10 @@ func (s *scene) outcome(of chan answer) string {
 	}
 	a := <-of
 	var refused *agentprotocol.Error
+	var invalid *agentprotocol.InvalidError
 	switch {
+	case errors.As(a.err, &invalid):
+		return "the refusal"
 	case errors.Is(a.err, controller.ErrOffline):
 		return "offline"
 	case errors.Is(a.err, controller.ErrNotWaiting):
@@ -758,14 +786,14 @@ func (s *scene) ends(want *expected) {
 func (r *rig) begin(first row, bring func(*scene), owner bool) *scene {
 	r.Helper()
 	s := &scene{peer: r.peerOn(otherHost), id: agentprotocol.NewID()}
-	s.quiet, s.process = true, s.hello.ProcessID
+	s.quiet, s.process, s.commit = true, s.hello.ProcessID, new(string)
 	// The policies of the workspace are queued behind another job.
 	soon, done := context.WithTimeout(r.Context(), time.Minute)
 	defer done()
 	if job, err := r.hosts.ApplyPolicies(soon, mine); job != nil || err != nil || s.tried.Load() != 1 {
 		r.Fatalf("the policies are not queued: %v, %v", job, err)
 	}
-	if bring(s); s.thaws != nil {
+	if bring(s); s.occupies {
 		// Its name is reserved, and nobody can change that now.
 		r.hears()
 		s.tried.Store(0)
@@ -807,6 +835,9 @@ func (r row) comes(origin string) bool {
 	switch r.happens {
 	case "started":
 		return strings.Contains(origin, "command")
+	case "cannot be carried":
+		// Behind others is what a message carries.
+		return origin != "behind other lines"
 	case "cancelled", "not cancelled":
 		return r.in != "ended" || strings.Contains(origin, "unanswered")
 	}
@@ -932,7 +963,7 @@ var neverInTurn = []struct {
 	shows bool
 }{
 	{second: commands, reason: "each command has a new ID"},
-	{first: slices.Concat(commands[1:], startSay[:2]), second: events, reason: "no agent has the job"},
+	{first: slices.Concat(commands[1:], startSay[:2], []string{"cannot be carried"}), second: events, reason: "no agent has the job"},
 	{first: []string{"restarts"}, in: "told-ended", second: events, reason: "the process that had the job is gone"},
 	{first: []string{"restarts"}, in: "chosen", second: events, reason: "no agent has the job"},
 	{first: []string{"restarts"}, second: slices.Concat(startSay, cancelSay), reason: "the process that was asked is gone", shows: true},
@@ -1083,7 +1114,7 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 		switch a := <-manager; {
 		case errors.Is(a.err, context.Canceled):
 			return "left"
-		case errors.As(a.err, &refused):
+		case errors.As(a.err, &refused), a.err != nil:
 			return "a refusal"
 		case a.job != nil && a.job.ID() == id:
 			return "the job"
@@ -1108,6 +1139,27 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 						}
 						p.returns()
 						if stays := len(p.asked) == 1; stays != (row.own == "stay") {
+							r.Errorf("the policies stay queued: %v, not %q", stays, row.own)
+						}
+						return
+					}
+					if row.happens == "cannot be carried" {
+						// No message has what is not UTF-8. They are done with: once they can be
+						// carried nobody is asked for them.
+						selects := func(policies ...string) error {
+							return r.data.Update(r.Context(), func(tx *store.Tx) error {
+								return tx.SetCreateSelection(mine, policies, policies)
+							})
+						}
+						err := errors.Join(r.data.BeginCreateFrom(r.Context(), mine, agentprotocol.NewID(), "", ""), selects("\xff"))
+						manager, _ := apply(r)
+						if got := got(manager, ""); got != "a refusal" {
+							r.Errorf("the manager got %s", got)
+						}
+						if err = errors.Join(err, selects()); err != nil {
+							r.Fatal(err)
+						}
+						if stays := again(p); stays != (row.own == "stay") {
 							r.Errorf("the policies stay queued: %v, not %q", stays, row.own)
 						}
 						return

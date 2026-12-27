@@ -10,6 +10,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 )
 
@@ -119,6 +120,16 @@ func (p *peer) restarts() {
 	p.cut()
 	p.hello.ProcessID = agentprotocol.NewID()
 	p.returns()
+}
+
+// slowly keeps the writer of the session, with two other lines, until over is called.
+func (p *peer) slowly() (over func()) {
+	over = p.network.Hold()
+	for range 2 {
+		go func() { _, _ = controller.Ask(p.Context(), p.hosts, p.network.Name, agentprotocol.Policies{}) }()
+		synctest.Wait()
+	}
+	return over
 }
 
 // any is the request that waits.

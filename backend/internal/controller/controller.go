@@ -254,8 +254,10 @@ func (c *Controller) received(_ context.Context, s *agentsession.Session, report
 	}
 }
 
-// ended says that the host is away, also to each of its jobs. One that is put in the
-// list after this looks for the host again.
+// ended says that the host is away, also to each of its jobs. It comes after the end and
+// before the host's next session, so a job whose command the session has accepted is
+// sent by now, and none is accepted for one that this finds chosen. A job that is put in
+// the list later is told by its sender, which finds the session over.
 func (c *Controller) ended(s *agentsession.Session, _ error) {
 	c.mu.Lock()
 	delete(c.hosts, s.Host())

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
@@ -22,6 +23,8 @@ type Job struct {
 	host          string
 	// process is that of the agent that runs the job.
 	process string
+	// session is the one that the command of a chosen job is sent on, or on none.
+	session *agentsession.Session
 	// parameters are those of the command, of a job that a manager asked for.
 	parameters agentprotocol.Parameters
 	// outdated is how often its command had an assignment that was out of date.

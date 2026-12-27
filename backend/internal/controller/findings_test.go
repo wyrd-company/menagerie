@@ -551,10 +551,11 @@ func TestQueuedPoliciesAreAppliedByTheLastOfThreeAgents(t *testing.T) {
 	}
 }
 
-// TestACommandThatWasNeverSentGoesWithItsSession has the database in use when the
-// assignment of a command is read, and the agent gone before that ends. No agent has the
-// job, so it is as if the host had been away: a manager is told so and nothing stays
-// reserved, and a policy change is applied once by who connects next.
+// TestACommandThatWasNeverSentGoesWithItsSession has a command wait for its assignment,
+// because the database is in use, or in its session for its turn to be written, and the
+// agent gone before that. No agent has the job, so it is as if the host had been away: a
+// manager is told so and nothing stays reserved, and a policy change is applied once by
+// who connects next.
 func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 	policies := func(r *rig) func() string {
 		out := make(chan string, 1)
@@ -586,7 +587,24 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 			returns()
 		},
 	}
+	create := func(s *scene) func() string {
+		return func() string {
+			if got := s.outcome(s.waits); got != "-" {
+				return got
+			}
+			return ""
+		}
+	}
 	for name, begins := range map[string]func(r *rig, p *peer) (got func() string, want string, over func()){
+		"a policy change behind other lines": func(r *rig, p *peer) (func() string, string, func()) {
+			over := p.slowly()
+			return policies(r), queued, over
+		},
+		"a create behind other lines": func(r *rig, p *peer) (func() string, string, func()) {
+			over, s := p.slowly(), &scene{peer: p}
+			s.starts("create")
+			return create(s), "offline", over
+		},
 		"a queued policy change": func(r *rig, p *peer) (func() string, string, func()) {
 			got := policies(r)
 			_, a := p.any()
@@ -607,12 +625,7 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 		"a create": func(r *rig, p *peer) (func() string, string, func()) {
 			s := &scene{peer: p}
 			s.startsUnsent()
-			return func() string {
-				if got := s.outcome(s.waits); got != "-" {
-					return got
-				}
-				return ""
-			}, "offline", s.thaw
+			return create(s), "offline", s.thaw
 		},
 	} {
 		for last, connects := range map[string]func(p *peer){"another process": (*peer).restarts, "the same process": func(p *peer) { p.returns() }} {
@@ -629,7 +642,7 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 						if at := got(); at != want {
 							r.Errorf("who asked gets %q, not %q", at, want)
 						}
-						if name == "a create" {
+						if strings.HasPrefix(name, "a create") {
 							p.idle()
 							if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists {
 								r.Errorf("its name is reserved: %v, %v", exists, err)
@@ -652,6 +665,81 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestACommandIsForTheSessionThatIsOpenThen has the session end while the host of the
+// workspace is looked for. Until that is known the command is for none.
+func TestACommandIsForTheSessionThatIsOpenThen(t *testing.T) {
+	for name, returns := range map[string]bool{"away": false, "back": true} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				var looks atomic.Int32
+				over := r.lingers(func(string) bool { return looks.Add(1) == 1 })
+				asked := r.ask("create", mine)
+				p.cut()
+				if returns {
+					p.restarts()
+				}
+				over()
+				if !returns {
+					if s := r.result(asked); !errors.Is(s.err, controller.ErrOffline) {
+						r.Errorf("who asked gets %+v", s)
+					}
+				} else {
+					start, a := next[agentprotocol.StartJob](p)
+					a.with(agentprotocol.StartJobResult{JobID: start.JobID}, nil)
+					p.tells(start.JobID, mine, "create", 1, "state", waiting)
+					if s := r.result(asked); s.err != nil || s.job.ID() != start.JobID {
+						r.Errorf("who asked gets %+v", s)
+					}
+				}
+				p.idle()
+				if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists != returns {
+					r.Errorf("its name is reserved: %v, %v", exists, err)
+				}
+			})
+		})
+	}
+}
+
+// TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody has the agent of this process, or
+// one that replaces it, connect again while the preparation of a create holds the
+// transaction. The session that the create was for is over, and no other gets it.
+func TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody(t *testing.T) {
+	for name, connects := range map[string]func(r *rig){
+		"the same process": func(r *rig) { r.network.Cut(); r.connect() },
+		"another process":  (*rig).restartAgent,
+		"none":             func(r *rig) { r.network.Cut(); synctest.Wait() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				preparing, prepared := make(chan struct{}), make(chan struct{})
+				r.prepares = func(string) { close(preparing); <-prepared }
+				asked := r.ask("create", "alpha")
+				<-preparing
+				connects(r)
+				close(prepared)
+				if s := r.result(asked); !errors.Is(s.err, controller.ErrOffline) {
+					r.Errorf("who asked gets %+v", s)
+				}
+				if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists {
+					r.Errorf("its name is reserved: %v, %v", exists, err)
+				}
+				if left := r.hosts.List(); len(left) > 0 || r.ran() > 0 {
+					r.Errorf("it leaves %s, and %d jobs ran", text(left), r.ran())
+				}
+				r.hears()
+				r.prepares = nil
+				r.connect()
+				r.start("create", "alpha")
+				r.end("alpha", nil)
+				if r.ran() != 1 {
+					r.Errorf("%d jobs ran", r.ran())
+				}
+			})
+		})
 	}
 }
 

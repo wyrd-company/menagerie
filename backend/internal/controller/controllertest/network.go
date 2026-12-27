@@ -66,7 +66,7 @@ func (n *Network) Dial(ctx context.Context) (io.ReadWriteCloser, error) {
 		return nil, err
 	}
 	n.dialed++
-	n.conn = &conn{network: n, pipe: pipe, lines: bufio.NewReaderSize(pipe, 64<<10)}
+	n.conn = &conn{network: n, pipe: pipe, lines: bufio.NewReaderSize(pipe, 64<<10), closed: make(chan struct{})}
 	return n.conn, nil
 }
 
@@ -107,6 +107,17 @@ func (n *Network) Restore() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.cut = false
+}
+
+// Hold has the agent read nothing more over the present connection until release is
+// called. The controller's next line leaves it still, and the one after that keeps its
+// writer, as a slow connection does.
+func (n *Network) Hold() (release func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	held := make(chan struct{})
+	n.conn.held = held
+	return sync.OnceFunc(func() { close(held) })
 }
 
 // Lose ends the connection in place of the next line that from sends with one of
@@ -152,6 +163,10 @@ type conn struct {
 	pipe    io.ReadWriteCloser
 	lines   *bufio.Reader
 	rest    []byte
+	// held keeps every line from the agent until it is closed, nil for none. closed is
+	// when the connection is, by this side.
+	held, closed chan struct{}
+	once         sync.Once
 }
 
 func (c *conn) Write(p []byte) (int, error) {
@@ -168,6 +183,16 @@ func (c *conn) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		c.network.mu.Lock()
+		held := c.held
+		c.network.mu.Unlock()
+		if held != nil {
+			select {
+			case <-held:
+			case <-c.closed:
+				return 0, errCut
+			}
+		}
 		if !c.network.passes(agentprotocol.Controller, text) {
 			_ = c.pipe.Close()
 			return 0, errCut
@@ -179,4 +204,7 @@ func (c *conn) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (c *conn) Close() error { return c.pipe.Close() }
+func (c *conn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.pipe.Close()
+}

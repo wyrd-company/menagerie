@@ -24,6 +24,10 @@ import (
 // never sent again: the manager's request fails as host-offline.
 var ErrEnded = errors.New("the session ended")
 
+// ErrNotSent means that nothing of a request made with CallIf was sent, because the
+// session or the context of the call ended first. The other side never hears of it.
+var ErrNotSent = errors.New("the request was not sent")
+
 // ErrNotStarted means that the session is not open yet, so it carries nothing.
 var ErrNotStarted = errors.New("the session has not started")
 
@@ -64,7 +68,7 @@ type Session struct {
 	hello agentprotocol.Hello
 
 	// lines go to the writer, one at a time, in the order they are taken.
-	lines chan []byte
+	lines chan outgoing
 	// pong asks the writer for a pong. The reader never waits for the writer:
 	// two sides that both write a long message would wait for each other.
 	pong chan struct{}
@@ -92,12 +96,20 @@ type pending struct {
 	reply  chan agentprotocol.Reply
 }
 
+// outgoing is a line for the writer. sends, when it is not nil, says at last whether
+// the line is written, and decided gets what came of that.
+type outgoing struct {
+	line    []byte
+	sends   func() error
+	decided chan error
+}
+
 // newSession returns the session of a connection. Its caller makes the steps
 // before Starting and then calls run, whatever came of them.
 func newSession(l *life, side agentprotocol.Side, host string, conn io.ReadWriteCloser, handler Handler, logf func(string, ...any)) *Session {
 	s := &Session{
 		life: l, side: side, host: host, link: newLink(conn), handler: handler, logf: logf,
-		lines: make(chan []byte), pong: make(chan struct{}, 1), arrived: make(chan struct{}, 1),
+		lines: make(chan outgoing), pong: make(chan struct{}, 1), arrived: make(chan struct{}, 1),
 		finished: make(chan struct{}), waiting: map[string]pending{},
 	}
 	context.AfterFunc(s.ctx, s.hangUp)
@@ -143,7 +155,7 @@ func (s *Session) Send(ctx context.Context, report agentprotocol.Report) error {
 	if err != nil {
 		return err
 	}
-	return s.put(ctx, line)
+	return s.put(ctx, outgoing{line: line})
 }
 
 // Call makes a request and waits for its reply. A refusal is an
@@ -153,8 +165,28 @@ func (s *Session) Send(ctx context.Context, report agentprotocol.Report) error {
 // ends first the error is ErrEnded, and when ctx does, its own. The outcome is
 // then unknown, and ErrEnded says which requests may be sent again.
 func Call[R agentprotocol.Result](ctx context.Context, s *Session, params agentprotocol.ParamsFor[R]) (R, error) {
-	var none R
 	reply, err := s.call(ctx, params)
+	return resultOf[R](reply, err)
+}
+
+// CallIf is Call for a request whose sender has to know when nothing of it was sent.
+// The session calls sends once, right before it writes the request, and only when it
+// has not ended by then. An error of sends keeps the request back and is CallIf's. When
+// the session or ctx ends before that, sends is not called and the error is ErrNotSent.
+// An error of the message itself also comes before that. After sends returned nil the
+// request may have arrived, and everything is as with Call: ErrEnded leaves the outcome
+// unknown.
+//
+// The session writes nothing else until sends returned, so sends must not wait: not for
+// this session, and for no one who does. It is called with no lock of the session held,
+// on another goroutine than CallIf's.
+func CallIf[R agentprotocol.Result](ctx context.Context, s *Session, params agentprotocol.ParamsFor[R], sends func() error) (R, error) {
+	reply, err := s.callIf(ctx, params, sends)
+	return resultOf[R](reply, err)
+}
+
+func resultOf[R agentprotocol.Result](reply agentprotocol.Reply, err error) (R, error) {
+	var none R
 	if err != nil {
 		return none, err
 	}
@@ -165,7 +197,14 @@ func Call[R agentprotocol.Result](ctx context.Context, s *Session, params agentp
 }
 
 func (s *Session) call(ctx context.Context, params agentprotocol.Params) (agentprotocol.Reply, error) {
+	return s.callIf(ctx, params, nil)
+}
+
+func (s *Session) callIf(ctx context.Context, params agentprotocol.Params, sends func() error) (agentprotocol.Reply, error) {
 	if err := s.carries(); err != nil {
+		if sends != nil && errors.Is(err, ErrEnded) {
+			err = notSent(s.cause())
+		}
 		return agentprotocol.Reply{}, err
 	}
 	request := agentprotocol.Request{ID: agentprotocol.NewID(), Params: params}
@@ -177,7 +216,7 @@ func (s *Session) call(ctx context.Context, params agentprotocol.Params) (agentp
 	s.mu.Lock()
 	s.waiting[request.ID] = pending{params.Method(), reply}
 	s.mu.Unlock()
-	if err := s.put(ctx, line); err != nil {
+	if err := s.put(ctx, outgoing{line, sends, make(chan error, 1)}); err != nil {
 		s.mu.Lock()
 		delete(s.waiting, request.ID)
 		s.mu.Unlock()
@@ -211,16 +250,41 @@ func (s *Session) carries() error {
 	}
 }
 
-// put gives the writer a line.
-func (s *Session) put(ctx context.Context, line []byte) error {
+// put gives the writer a line. When the line can be kept back it waits until the writer
+// has decided that, which it does at once.
+func (s *Session) put(ctx context.Context, out outgoing) error {
 	select {
-	case s.lines <- line:
-		return nil
+	case s.lines <- out:
+		if out.sends == nil {
+			return nil
+		}
+		return <-out.decided
 	case <-ctx.Done():
-		return ctx.Err()
+		if out.sends == nil {
+			return ctx.Err()
+		}
+		return notSent(ctx.Err())
 	case <-s.ctx.Done():
-		return s.over()
+		if out.sends == nil {
+			return s.over()
+		}
+		return notSent(s.cause())
 	}
+}
+
+func notSent(cause error) error { return fmt.Errorf("%w: %w", ErrNotSent, cause) }
+
+// accepts decides whether a line that can be kept back is written. Only the writer
+// writes, and it does so next, so nothing comes between this and the line.
+func (s *Session) accepts(out outgoing) bool {
+	var err error
+	if s.ctx.Err() != nil {
+		err = notSent(s.cause())
+	} else {
+		err = out.sends()
+	}
+	out.decided <- err
+	return err == nil
 }
 
 func (s *Session) over() error { return fmt.Errorf("%w: %w", ErrEnded, s.cause()) }
@@ -399,7 +463,7 @@ func (s *Session) answer(request agentprotocol.Request) {
 				reply.Result, reply.Error = nil, refusal(fmt.Errorf("the answer cannot be sent: %w", err))
 				line, _ = agentprotocol.Encode(s.side, reply)
 			}
-			_ = s.put(s.ctx, line)
+			_ = s.put(s.ctx, outgoing{line: line})
 			return nil
 		})
 	})
@@ -435,7 +499,11 @@ func (s *Session) write() {
 	for {
 		var line []byte
 		select {
-		case line = <-s.lines:
+		case out := <-s.lines:
+			if out.sends != nil && !s.accepts(out) {
+				continue
+			}
+			line = out.line
 		case <-s.pong:
 			line = pong
 		case <-pings.C:

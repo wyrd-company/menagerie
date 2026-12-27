@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
 )
@@ -54,7 +55,7 @@ const (
 	isAsked       happening = "is asked for"
 	cannotBeSent  happening = "is asked for, host away; cannot be prepared"
 	isSent        happening = "is sent"
-	isRefused     happening = "refused"
+	isRefused     happening = "refused; cannot be carried"
 	isOutdated    happening = "outdated"
 	isCut         happening = "cut"
 	isNamed       happening = "named as running"
@@ -82,6 +83,8 @@ type happened struct {
 	asker chan<- error
 	// operation is the job's, where who tells of it says so.
 	operation string
+	// session is the one that the refusal of isOutdated came on.
+	session *agentsession.Session
 }
 
 // after is the table of the package documentation: the state a job is in after
@@ -168,7 +171,7 @@ func (s state) refuses(h happening, away bool) error {
 // releases says whether the name a create reserved is given back before this
 // happens.
 func (s state) releases(h happening) bool {
-	return h == isRefused && s == sent || s.unsent(h) || h == getsEnd || h == getsResult || h == restarts && s == cancelled
+	return h == isRefused && !s.known() || s.unsent(h) || h == getsEnd || h == getsResult || h == restarts && s == cancelled
 }
 
 // stays says that the policies that the job was to apply stay queued, because no
@@ -289,7 +292,8 @@ func (c *Controller) take(job *Job, x happened) bool {
 	case isAsked:
 		c.list(job)
 		job.created = time.Now()
-		c.spawn(func() { c.sendStart(job) })
+		s := job.session
+		c.spawn(func() { c.sendStart(job, s) })
 	case isOutdated:
 		if to == chosen {
 			// The next one has the present assignment. Only another job that ends
@@ -297,10 +301,11 @@ func (c *Controller) take(job *Job, x happened) bool {
 			c.opts.Logf("menagerie: the command of job %s is sent again: %v", job.id, x.refusal)
 			pause := min(job.outdated*100*time.Millisecond, 5*time.Second)
 			job.outdated++
+			job.session = x.session
 			c.spawn(func() {
 				select {
 				case <-time.After(pause):
-					c.sendStart(job)
+					c.sendStart(job, x.session)
 				case <-c.ctx.Done():
 				}
 			})

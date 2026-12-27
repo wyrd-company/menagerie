@@ -189,19 +189,29 @@ func TestARestartBeforeTheCommandWasSentLeavesNoJob(t *testing.T) {
 }
 
 // TestAnOutdatedReplyComesAsTheSessionEnds has the end of the session find the job before
-// the reply has made it chosen again.
+// the reply has made it chosen again. The same process is back by then.
 func TestAnOutdatedReplyComesAsTheSessionEnds(t *testing.T) {
 	c := inside(t, "")
-	job := c.newJob(agentprotocol.NewID(), "alpha", "host-a", "process")
-	job.state = sent
-	c.list(job)
-	c.happen(job, happened{h: isCut})
-	if job.state != sent {
-		t.Errorf("a job that was sent is %s after a cut", job.state)
-	}
-	c.outdated(job, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
 	limit, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
+	process, end := connect(c)
+	if err := c.AwaitHost(limit, "host-a"); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := c.sessions.Session("host-a")
+	job := c.newJob(agentprotocol.NewID(), "alpha", "host-a", process)
+	job.state = sent
+	c.list(job)
+	end()
+	defer connectAs(c, process)()
+	// The next session opens after the end of this one was told to its jobs.
+	for now, open := c.sessions.Session("host-a"); !open || now == s; now, open = c.sessions.Session("host-a") {
+		if limit.Err() != nil {
+			t.Fatal("the process does not return")
+		}
+		time.Sleep(100 * time.Microsecond)
+	}
+	c.happen(job, happened{h: isOutdated, session: s, refusal: &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"}})
 	if err := c.settled(limit, job); err != nil || job.refusal != ErrOffline {
 		t.Errorf("who waits gets %v and %v", err, job.refusal)
 	}
@@ -237,6 +247,10 @@ func TestATimerThatComesAsTheHostGoesDecidesNothing(t *testing.T) {
 // nothing. It returns that process and what ends it.
 func connect(c *Controller) (process string, end func()) {
 	process = agentprotocol.NewID()
+	return process, connectAs(c, process)
+}
+
+func connectAs(c *Controller, process string) (end func()) {
 	ctx, stop := context.WithCancel(context.Background())
 	ended := make(chan struct{})
 	dialed := false
@@ -257,7 +271,7 @@ func connect(c *Controller) (process string, end func()) {
 			return nil, ctx.Err()
 		}}})
 	}()
-	return process, func() { stop(); <-ended }
+	return func() { stop(); <-ended }
 }
 
 // TestAnAgentIsReplacedWhileACreateIsAdmitted has the agent's process end while a
