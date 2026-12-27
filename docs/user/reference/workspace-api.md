@@ -619,7 +619,7 @@ Type: object.
 | `policies[].name` | string |  |  | Yes |  |
 | `policies[].valueNames` | array of string |  |  | Yes |  |
 | `policies[].inGrant` | boolean |  |  | Yes | At least one connected host's grant includes the policy. |
-| `policies[].notGrantedOn` | array of string |  |  | No | Connected hosts whose grant does not include the policy. |
+| `policies[].notGrantedOn` | array of string |  |  | Yes | Connected hosts whose grant does not include the policy. |
 | `settings` | [`PolicySettings`](#policysettings-schema) |  |  | Yes |  |
 | `settings.required` | [`PolicyNames`](#policynames-schema) | Unique items |  | Yes |  |
 | `settings.groups` | array of object |  |  | Yes |  |

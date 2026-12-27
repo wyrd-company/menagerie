@@ -574,7 +574,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [name, server]
+                      required: [name, server, hosts]
                       additionalProperties: false
                       properties:
                         name:
@@ -590,7 +590,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [name, fingerprint, publicKey]
+                      required: [name, fingerprint, publicKey, hosts]
                       additionalProperties: false
                       properties:
                         name:
@@ -868,7 +868,7 @@ components:
           type: array
           items:
             type: object
-            required: [name, valueNames, inGrant]
+            required: [name, valueNames, inGrant, notGrantedOn]
             additionalProperties: false
             properties:
               name:

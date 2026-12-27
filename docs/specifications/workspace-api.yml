@@ -223,9 +223,7 @@ description: >-
   service's refusal kind, or `template-service-unavailable` when the
   service cannot be reached, answers a fault, answers a listing whose
   versions are not each a version, a tag and a full commit id, or does not
-  answer within two minutes. The route answers 200 with the template, whose `lastCheck`
-  records the outcome, whatever it is, so it has no 503; an id no template
-  has is 404 `unknown-template`. A registration records the versions it
+  answer within two minutes. The route answers 200 with the template and its `lastCheck` record. If no connected host can run the check, the route answers 503 `host-unavailable` and keeps the previous record. A scheduled check in the same situation waits for its next tick. An id no template has is 404 `unknown-template`. A registration records the versions it
   listed as its first check. An imported template's current commit, which
   is unknown, and its current tag are the ones its first check lists for
   its current version: the listed tag of that version, which may be the
