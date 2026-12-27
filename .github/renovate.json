@@ -50,18 +50,6 @@
       "allowedVersions": "1.100.1"
     },
     {
-      "description": "The release-chain template owns the Node.js version in these generated workflows.",
-      "matchManagers": ["github-actions"],
-      "matchDepTypes": ["uses-with"],
-      "matchPackageNames": ["actions/node-versions"],
-      "matchFileNames": [
-        ".github/workflows/build.yml",
-        ".github/workflows/publish-npm.yml",
-        ".github/workflows/smoke.yml"
-      ],
-      "enabled": false
-    },
-    {
       "description": "Keep TypeScript on the 6.0 series until typescript-eslint supports a newer compiler",
       "matchManagers": ["npm"],
       "matchPackageNames": ["typescript"],
