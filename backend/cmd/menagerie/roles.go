@@ -28,8 +28,7 @@ const localHost = "local"
 // controllerOptions compose the controller, whose alerts go to webhook, nil for
 // none.
 func controllerOptions(cfg *config.Config, data *store.Store, webhook *alerts.Webhook) controller.Options {
-	opts := controller.Options{Version: version(), HostOf: func(string) string { return localHost },
-		WorkspaceHost: func(context.Context, string) (string, error) { return localHost, nil }, Data: data, Logf: log.Printf}
+	opts := controller.Options{Version: version(), WorkspaceHost: func(context.Context, string) (string, error) { return localHost, nil }, Data: data, Logf: log.Printf}
 	if webhook != nil {
 		opts.Alerts, opts.LongRunning = webhook, cfg.Alerts.LongRunning.Value()
 	}

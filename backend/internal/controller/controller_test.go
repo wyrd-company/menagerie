@@ -20,7 +20,7 @@ func TestAskReachesTheAgentAndSaysWhenThereIsNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer data.Close()
-	c, err := New(ctx, Options{Version: "1.0.0", HostOf: func(string) string { return "host-a" }, Data: data})
+	c, err := New(ctx, Options{Version: "1.0.0", WorkspaceHost: onHostA, Data: data})
 	if err != nil {
 		t.Fatal(err)
 	}

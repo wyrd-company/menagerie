@@ -20,6 +20,8 @@ import (
 // These tests are inside the package, because they are about what happens between two
 // steps, or what is not read, which nobody outside can arrange.
 
+func onHostA(context.Context, string) (string, error) { return "host-a", nil }
+
 // inside is a controller that host-a is present at, with a process and no session. A
 // process of no name is not there.
 func inside(t *testing.T, process string) *Controller {
@@ -29,7 +31,7 @@ func inside(t *testing.T, process string) *Controller {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	c, err := New(ctx, Options{Version: "1.0.0", HostOf: func(string) string { return "host-a" }, Data: data})
+	c, err := New(ctx, Options{Version: "1.0.0", WorkspaceHost: onHostA, Data: data})
 	if err != nil {
 		t.Fatal(err)
 	}

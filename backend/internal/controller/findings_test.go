@@ -468,7 +468,7 @@ func TestAControllerThatCannotReadItsDataDoesNotStart(t *testing.T) {
 		defer over()
 		ctx, stop := context.WithCancel(r.Context())
 		defer stop()
-		if _, err := controller.New(ctx, controller.Options{Version: "1.0.0", HostOf: hostOf, Data: r.data}); err == nil {
+		if _, err := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: r.hostOf, Data: r.data}); err == nil {
 			r.Error("it starts")
 		}
 	})

@@ -34,8 +34,7 @@ func Connect(t testing.TB, ctx context.Context, data *store.Store, opts agent.Op
 func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *store.Store, opts agent.Options) *controller.Controller {
 	t.Helper()
 	connected, end := context.WithCancel(context.Background())
-	c, err := controller.New(connected, controller.Options{Version: "1.0.0", HostOf: func(string) string { return Host },
-		WorkspaceHost: func(context.Context, string) (string, error) { return Host, nil }, Data: data, Logf: t.Logf})
+	c, err := controller.New(connected, controller.Options{Version: "1.0.0", WorkspaceHost: func(context.Context, string) (string, error) { return Host, nil }, Data: data, Logf: t.Logf})
 	if err != nil {
 		end()
 		t.Fatal(err)

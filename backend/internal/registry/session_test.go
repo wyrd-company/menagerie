@@ -26,7 +26,6 @@ func newTestHosts(t *testing.T, service TemplateService) *testHosts {
 	t.Cleanup(func() { _ = data.Close() })
 	c, err := controller.New(ctx, controller.Options{
 		Version: "1.0.0", Data: data,
-		HostOf:        func(string) string { return "local" },
 		WorkspaceHost: func(context.Context, string) (string, error) { return "local", nil },
 	})
 	if err != nil {

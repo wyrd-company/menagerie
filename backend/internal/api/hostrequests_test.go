@@ -49,8 +49,7 @@ func hostController(t *testing.T, f *fixture, locate func(context.Context, strin
 		}
 		t.Cleanup(func() { _ = data.Close() })
 	}
-	c, err := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: locate, Data: data, Logf: logf,
-		HostOf: func(name string) string { host, _ := locate(ctx, name); return host }})
+	c, err := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: locate, Data: data, Logf: logf})
 	if err != nil {
 		t.Fatal(err)
 	}

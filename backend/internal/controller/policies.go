@@ -82,10 +82,11 @@ func (p *policies) try(workspace string) {
 // tryOn tries what is queued for the workspaces of a host.
 func (p *policies) tryOn(host string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, workspace := range slices.Collect(maps.Keys(p.queued)) {
-		if p.c.opts.HostOf(workspace) == host {
-			p.tryLocked(workspace, p.queued[workspace])
+	waiting := slices.Collect(maps.Keys(p.queued))
+	p.mu.Unlock()
+	for _, workspace := range waiting {
+		if p.c.holds(host, workspace) {
+			p.try(workspace)
 		}
 	}
 }

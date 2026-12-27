@@ -15,7 +15,9 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/retry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // ErrOffline means that a host's agent is not connected, that its session ended
@@ -39,12 +41,11 @@ type Alerts interface {
 
 // Options compose a Controller.
 type Options struct {
-	// WorkspaceHost locates a workspace for requests that need its own host.
-	WorkspaceHost func(context.Context, string) (string, error)
 	// Version is Menagerie's version, which the agents are told.
 	Version string
-	// HostOf names the host a workspace is on.
-	HostOf func(workspace string) string
+	// WorkspaceHost names the host a workspace is on, also of one that is to be
+	// created there. workspace.ErrNotFound is of one that no host has.
+	WorkspaceHost func(ctx context.Context, name string) (string, error)
 	// Data is what managers decided, which a command's assignment comes from.
 	Data *store.Store
 	// Alerts, when not nil, hears of failed jobs, and of those whose running
@@ -269,20 +270,43 @@ func (c *Controller) tell(host, process, id, workspace string, x happened) *Job 
 // find is the job of a process of host's agent with this ID, which is a new one
 // that nothing is known of when the controller has none.
 func (c *Controller) find(host, process, id, workspace string) *Job {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	job := c.jobs[id]
-	if job == nil {
-		if p := c.hosts[host]; c.opts.HostOf(workspace) != host || p != nil && p.process != process {
-			return nil
-		}
-		job = c.newJob(id, workspace, host, process)
-		c.jobs[id] = job
+	job, listed := c.job(id)
+	if !listed && c.holds(host, workspace) {
+		job = c.enter(host, process, id, workspace)
 	}
-	if job.host != host || job.process != process {
+	if job == nil || job.host != host || job.process != process {
 		return nil
 	}
 	return job
+}
+
+// enter is the job in the list with this ID, or a new one of a workspace of host,
+// unless another process of its agent has connected.
+func (c *Controller) enter(host, process, id, workspace string) *Job {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if job := c.jobs[id]; job != nil {
+		return job
+	}
+	if p := c.hosts[host]; p != nil && p.process != process {
+		return nil
+	}
+	job := c.newJob(id, workspace, host, process)
+	c.jobs[id] = job
+	return job
+}
+
+// holds says whether a workspace is on a host, which it asks until it is told. No
+// lock may be held, because the answer can take as long as the data is busy.
+func (c *Controller) holds(host, name string) bool {
+	var on string
+	err := retry.Until(c.ctx, c.logged("finding the host of workspace "+name), func(ctx context.Context) (err error) {
+		if on, err = c.opts.WorkspaceHost(ctx, name); errors.Is(err, workspace.ErrNotFound) {
+			on, err = "", nil
+		}
+		return err
+	})
+	return err == nil && on == host
 }
 
 // list puts a job in the list. Its lock is held, so that whoever finds it there

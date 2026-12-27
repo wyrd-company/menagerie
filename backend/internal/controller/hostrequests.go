@@ -64,15 +64,8 @@ func (c *Controller) CheckBackupRepository(ctx context.Context, repo store.Backu
 	}
 	ctx, cancel := context.WithTimeout(ctx, agentsession.BackupCheckWait)
 	defer cancel()
-	_, err = checkCall(ctx, s, agentprotocol.CheckBackupRepository{URL: repo.URL, Credential: wireCredential(repo.Credential)})
+	_, err = checkCall(ctx, s, agentprotocol.CheckBackupRepository{URL: repo.URL, Credential: credential(repo.Credential)})
 	return err
-}
-
-func wireCredential(c store.Credential) *agentprotocol.Credential {
-	if c.IsZero() {
-		return nil
-	}
-	return &agentprotocol.Credential{GitHubApp: c.App, SSHKey: c.Key}
 }
 
 func unavailableHost(credential store.Credential) error {

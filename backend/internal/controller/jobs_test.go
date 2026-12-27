@@ -14,6 +14,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // lose has the next request of a method, or the reply to it, lost with the
@@ -1067,6 +1068,77 @@ func TestTheEventsOfAnotherHostsJobAreLeftOut(t *testing.T) {
 		r.hears("failed commit other k")
 		r.end("alpha", nil)
 		r.whole(job.ID())
+	})
+}
+
+// TestAWorkspacesHostIsLookedUpUntilItIsFound has the lookup fail as an agent speaks of
+// a job that the controller does not have, as a command is made and as a host
+// connects.
+func TestAWorkspacesHostIsLookedUpUntilItIsFound(t *testing.T) {
+	event := func(id string, workspace string, n int64) agentprotocol.JobEvent {
+		return agentprotocol.JobEvent{JobID: strings.Repeat(id, 32), Workspace: workspace, Operation: "commit", Event: agentprotocol.Event{ID: n, At: time.Now(), Type: "log", Data: []byte(`{"text":"t"}`)}}
+	}
+	busy := errors.New("the database is busy")
+	t.Run("of an event", func(t *testing.T) {
+		inBubble(t, func(r *rig) {
+			send := r.speak(otherHost, agentprotocol.Hello{})
+			r.locate(busy)
+			send(event("0", "other", 1))
+			send(event("0", "other", 2))
+			if len(r.hosts.List()) != 0 {
+				r.Errorf("a job on a host that is not known: %s", text(r.hosts.List()))
+			}
+			r.locate(nil)
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			if list := r.hosts.List(); len(list) != 1 || list[0].LastEventID != 2 {
+				r.Errorf("both events are kept: %s", text(list))
+			}
+		})
+	})
+	t.Run("of a workspace that no host has", func(t *testing.T) {
+		inBubble(t, func(r *rig) {
+			send := r.speak(otherHost, agentprotocol.Hello{})
+			r.locate(fmt.Errorf("%w: other", workspace.ErrNotFound))
+			send(event("0", "other", 1))
+			r.locate(nil)
+			send(event("1", "other", 1))
+			if list := r.hosts.List(); len(list) != 1 || list[0].JobID != strings.Repeat("1", 32) {
+				r.Errorf("only the job on a workspace of the host: %s", text(list))
+			}
+		})
+	})
+	t.Run("of a command", func(t *testing.T) {
+		inBubble(t, func(r *rig) {
+			r.locate(busy)
+			if _, err := r.hosts.Start(r.Context(), controller.Command{Operation: "rebuild", Workspace: "alpha"}); !errors.Is(err, busy) {
+				r.Errorf("the command: %v", err)
+			}
+			r.locate(nil)
+			r.start("rebuild", "alpha")
+			r.end("alpha", nil)
+		})
+	})
+	t.Run("of queued policies", func(t *testing.T) {
+		inBubble(t, func(r *rig) {
+			r.network.Cut()
+			synctest.Wait()
+			if job, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); job != nil || err != nil {
+				r.Fatalf("they are queued: %v %v", job, err)
+			}
+			r.locate(busy)
+			r.connect()
+			if len(r.hosts.List()) != 0 {
+				r.Errorf("applied to a workspace that was not found: %s", text(r.hosts.List()))
+			}
+			r.locate(nil)
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			if list := r.hosts.List(); len(list) != 1 || list[0].Operation != "apply-policies" {
+				r.Errorf("they are applied once the host is found: %s", text(list))
+			}
+			r.end("alpha", nil)
+		})
 	})
 }
 

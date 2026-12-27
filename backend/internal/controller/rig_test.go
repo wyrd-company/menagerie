@@ -71,6 +71,8 @@ type rig struct {
 	// unrecorded keeps back that an alert was attempted, in attempts.
 	unrecorded bool
 	attempts   []func(context.Context)
+	// unlocated is why the host of a workspace cannot be told, nil when it can.
+	unlocated error
 	// stopPeers disconnect the peers of the test.
 	stopPeers []func()
 }
@@ -78,11 +80,23 @@ type rig struct {
 // otherHost is where the workspaces whose names begin with "other" are.
 const otherHost = "host-b"
 
-func hostOf(workspace string) string {
-	if strings.HasPrefix(workspace, "other") {
-		return otherHost
+func (r *rig) hostOf(_ context.Context, workspace string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unlocated != nil {
+		return "", r.unlocated
 	}
-	return controllertest.Host
+	if strings.HasPrefix(workspace, "other") {
+		return otherHost, nil
+	}
+	return controllertest.Host, nil
+}
+
+// locate has the host of every workspace unknown for a reason, or known again.
+func (r *rig) locate(unlocated error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unlocated = unlocated
 }
 
 // empty is a database with nothing in it. To make one takes longer than most tests.
@@ -148,7 +162,7 @@ func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 func (r *rig) startController() {
 	ctx, cancel := context.WithCancel(context.Background())
 	hosts, err := controller.New(ctx, controller.Options{
-		Version: "1.0.0", HostOf: hostOf, Data: r.data,
+		Version: "1.0.0", WorkspaceHost: r.hostOf, Data: r.data,
 		Alerts: hearing{r}, LongRunning: r.watch, Logf: r.logs,
 	})
 	if err != nil {

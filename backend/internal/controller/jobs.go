@@ -85,9 +85,13 @@ func wait[T any](ctx context.Context, c *Controller, done <-chan T) (T, error) {
 
 // ask makes a job of a command, which is the controller's from then on.
 func (c *Controller) ask(ctx context.Context, command Command) *Job {
-	host := c.opts.HostOf(command.Workspace)
+	host, err := c.opts.WorkspaceHost(ctx, command.Workspace)
 	job := c.newJob(agentprotocol.NewID(), command.Workspace, host, "")
 	job.operation = command.Operation
+	if err != nil {
+		c.happen(job, happened{h: cannotBeSent, refusal: err})
+		return job
+	}
 	p := c.on(host)
 	if p == nil {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
