@@ -65,7 +65,7 @@ func TestAWorkspaceKeepsItsBackupRepositoryRegistered(t *testing.T) {
 	ctx := context.Background()
 	used := backupRepository(t, s, "Used", "ssh://git@git.example.invalid/example-org/used.git")
 	idle := backupRepository(t, s, "Idle", "ssh://git@git.example.invalid/example-org/idle.git")
-	if err := s.BeginCreateFrom(ctx, "alpha", "", used.ID); err != nil {
+	if err := s.BeginCreateFrom(ctx, "alpha", "", "", used.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := s.WorkspaceBackupRepository(ctx, "alpha")
@@ -166,7 +166,7 @@ func TestACreateRefusesARemovedBackupRepository(t *testing.T) {
 	if err := s.RemoveBackupRepository(ctx, r.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginCreateFrom(ctx, "alpha", "", r.ID); !errors.Is(err, ErrNoBackupRepository) {
+	if err := s.BeginCreateFrom(ctx, "alpha", "", "", r.ID); !errors.Is(err, ErrNoBackupRepository) {
 		t.Fatalf("%v", err)
 	}
 	if exists, _ := s.Exists(ctx, "alpha"); exists {

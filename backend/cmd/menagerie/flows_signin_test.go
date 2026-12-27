@@ -18,13 +18,11 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
-// TestSignedInManagersAnswerInterviewsOfAnySize serves newHandler, the
-// composition run serves, with a template service that keeps
-// asking. A manager's answer far above the job-request bound reaches the
+// TestSignedInManagersAnswerInterviewsOfAnySize serves the workspace API
+// as run composes it, with a template service that keeps asking. A manager's answer far above the job-request bound reaches the
 // template service whole; an anonymous or cross-site answer never does.
 func TestSignedInManagersAnswerInterviewsOfAnySize(t *testing.T) {
 	sockDir, err := os.MkdirTemp("", "ts")
@@ -73,7 +71,7 @@ func TestSignedInManagersAnswerInterviewsOfAnySize(t *testing.T) {
 		OIDC:            config.OIDC{Issuer: issuer.URL(), ClientID: clientID, RedirectURL: srv.URL + auth.CallbackPath},
 	}
 	// The composition run serves.
-	h, err = newTestHandler(t, cfg, root, sampleData(t), gitCredentials(cfg, nil), devcontainer.New(nil, devcontainer.Options{}), provisioning.Clients{}, manager, nil, nil)
+	h, err = signedIn(composeServer(t, composition{cfg: cfg, root: root, data: sampleData(t), runtime: devcontainer.New(nil, devcontainer.Options{}), jobs: manager}), cfg.OIDC)
 	if err != nil {
 		t.Fatal(err)
 	}

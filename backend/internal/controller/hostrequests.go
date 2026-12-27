@@ -17,7 +17,7 @@ import (
 
 // PairingToken asks the workspace's host to mint a token once.
 func (c *Controller) PairingToken(ctx context.Context, name string) (agentprotocol.PairingTokenResult, error) {
-	host, err := c.workspaceHost(ctx, name)
+	host, err := c.opts.WorkspaceHost(ctx, name)
 	if err != nil {
 		return agentprotocol.PairingTokenResult{}, err
 	}
@@ -29,7 +29,7 @@ func (c *Controller) Hosts() []string { return c.sessions.Hosts() }
 
 // WorkspaceHost gives the host that holds a workspace.
 func (c *Controller) WorkspaceHost(ctx context.Context, name string) (string, error) {
-	return c.workspaceHost(ctx, name)
+	return c.opts.WorkspaceHost(ctx, name)
 }
 
 // ReadAddress asks the first connected host to parse an address without contacting Git.
@@ -64,15 +64,8 @@ func (c *Controller) CheckBackupRepository(ctx context.Context, repo store.Backu
 	}
 	ctx, cancel := context.WithTimeout(ctx, agentsession.BackupCheckWait)
 	defer cancel()
-	_, err = checkCall(ctx, s, agentprotocol.CheckBackupRepository{URL: repo.URL, Credential: wireCredential(repo.Credential)})
+	_, err = checkCall(ctx, s, agentprotocol.CheckBackupRepository{URL: repo.URL, Credential: credential(repo.Credential)})
 	return err
-}
-
-func wireCredential(c store.Credential) *agentprotocol.Credential {
-	if c.IsZero() {
-		return nil
-	}
-	return &agentprotocol.Credential{GitHubApp: c.App, SSHKey: c.Key}
 }
 
 func unavailableHost(credential store.Credential) error {
@@ -220,7 +213,7 @@ func (c *Controller) checkingHost(ctx context.Context, credential store.Credenti
 	preferred := map[string]bool{}
 	if credential.IsZero() {
 		for _, workspace := range workspaces {
-			host, err := c.workspaceHost(ctx, workspace)
+			host, err := c.opts.WorkspaceHost(ctx, workspace)
 			if err != nil {
 				return nil, err
 			}

@@ -65,7 +65,7 @@ func TestAStartPreparesMenageriesData(t *testing.T) {
 	}
 	// The mark of the create that made its folder is gone: an abandon, which
 	// removes only a workspace being created, keeps it.
-	if err := data.AbandonCreate(ctx, "built"); err != nil {
+	if err := data.AbandonCreate(ctx, "built", ""); err != nil {
 		t.Fatal(err)
 	}
 	if exists, _ := data.Exists(ctx, "built"); !exists {

@@ -9,10 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
 
-func (w *world) deleteWorkspace(t *testing.T, name string) (*jobs.Job, jobs.Snapshot) {
+func (w *world) deleteWorkspace(t *testing.T, name string) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	job := w.startJob(t, "delete", name, "")
 	return job, waitEnded(t, job)

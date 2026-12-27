@@ -19,6 +19,12 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
+// PolicySource reads the current grant of Menagerie's operator key at Wyrwood and the
+// policies it covers.
+type PolicySource interface {
+	Policies(context.Context) (operator.Grant, []operator.Policy, error)
+}
+
 // HostRequests supplies dependencies for requests that do not start jobs.
 type HostRequests struct {
 	Root   *workspace.Root
@@ -28,9 +34,7 @@ type HostRequests struct {
 	PairingTokens interface {
 		Mint(context.Context, string) (t3code.PairingToken, error)
 	}
-	Policies interface {
-		Policies(context.Context) (operator.Grant, []operator.Policy, error)
-	}
+	Policies    PolicySource
 	Credentials gitcreds.ChoiceSource
 	Templates   registry.AgentChecks
 	Backups     *backuprepos.Registry

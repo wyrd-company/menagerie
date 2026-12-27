@@ -28,9 +28,11 @@ import (
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/docker/go-connections/nat"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -310,7 +312,9 @@ func TestSignInThroughPocketID(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := jobs.NewManager(ctx, jobs.Options{})
 	t.Cleanup(func() { close(rt.release); manager.Wait(); cancel() })
-	server := api.New(api.Options{Root: root, Data: testData(t), Status: rt, Jobs: manager, Operations: api.ContainerOperations(root, rt),
+	data := testData(t)
+	hosts := controllertest.Connect(t, ctx, data, agent.Options{Jobs: manager, Operations: agent.ContainerOperations(root, rt)})
+	server := api.New(api.Options{Root: root, Data: data, Status: rt, Hosts: hosts,
 		UI: fstest.MapFS{"index.html": {Data: []byte("ui-index")}}})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

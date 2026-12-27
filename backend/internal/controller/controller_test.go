@@ -3,20 +3,31 @@ package controller
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 func TestAskReachesTheAgentAndSaysWhenThereIsNone(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
-	c := New(ctx, Options{Version: "1.0.0"})
+	data, err := store.Open(filepath.Join(t.TempDir(), "menagerie.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer data.Close()
+	c, err := New(ctx, Options{Version: "1.0.0", WorkspaceHost: onHostA, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Ask(ctx, c, "host-a", agentprotocol.Policies{}); !errors.Is(err, ErrOffline) {
 		t.Fatalf("without an agent: %v", err)
 	}
-	a := agent.New(agent.Options{Host: func() agentprotocol.Host {
+	a := agent.New(ctx, agent.Options{Jobs: jobs.NewManager(ctx, jobs.Options{}), Host: func() agentprotocol.Host {
 		return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
 	}})
 	ended := make(chan struct{})

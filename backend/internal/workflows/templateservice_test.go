@@ -38,12 +38,11 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
-	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
-	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
@@ -145,6 +144,7 @@ type accept struct {
 	data                 *store.Store
 	host                 *backuptest.Host
 	manager              *jobs.Manager
+	hosts                *controller.Controller
 	http                 *httptest.Server
 	runtime              Runtime
 	flows                *Workflows
@@ -444,10 +444,12 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 		},
 	})
 	a.flows = flows
-	hosts := connectTemplateTestHost(t, root, service, &gitcreds.Source{Socket: a.host.AgentPath})
-	a.registry = &registry.Registry{Data: data, Hosts: hosts, Root: root}
-	a.http = httptest.NewServer(api.New(api.Options{Root: root, Data: data, Status: runtime, Jobs: a.manager, Operations: flows.Operations(), Interviews: flows,
-		Hosts: hosts, Registry: a.registry, AppliedRecord: registry.Join}))
+	credentials := &gitcreds.Source{Socket: a.host.AgentPath}
+	a.hosts = controllertest.Connect(t, ctx, data, agent.Options{Jobs: a.manager, Operations: flows.Operations(), Interviews: flows, HostRequests: agent.HostRequests{
+		Root: root, Credentials: credentials, Templates: registry.AgentChecks{Templates: service, Credentials: credentials},
+	}})
+	a.registry = &registry.Registry{Data: data, Hosts: a.hosts, Root: root}
+	a.http = httptest.NewServer(api.New(api.Options{Root: root, Data: data, Status: runtime, Hosts: a.hosts, Registry: a.registry, AppliedRecord: registry.Join}))
 	t.Cleanup(a.http.Close)
 	t.Cleanup(a.manager.Wait)
 	t.Cleanup(cancel)
@@ -458,40 +460,16 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 // same agent request handlers used by Menagerie's in-process session.
 func connectTemplateTestHost(t *testing.T, root *workspace.Root, service *templates.Client, credentials *gitcreds.Source) *controller.Controller {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	ready := make(chan struct{}, 1)
-	hosts := controller.New(ctx, controller.Options{
-		Version:       "1.0.0",
-		WorkspaceHost: func(context.Context, string) (string, error) { return "local", nil },
-		Started:       func(context.Context, *agentsession.Session) { ready <- struct{}{} },
-	})
-	a := agent.New(agent.Options{
-		Host: func() agentprotocol.Host {
-			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "amd64", WorkspaceRoot: root.Path()}
-		},
-		HostRequests: agent.HostRequests{
-			Root: root, Credentials: credentials,
-			Templates: registry.AgentChecks{Templates: service, Credentials: credentials},
-		},
-	})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.Run(ctx, hosts.Pipe("local"))
-	}()
-	t.Cleanup(func() { cancel(); <-done; hosts.Wait() })
-	select {
-	case <-ready:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the template test host did not connect")
-	}
-	return hosts
+	return controllertest.Connect(t, t.Context(), testData(t), agent.Options{Jobs: jobs.NewManager(t.Context(), jobs.Options{}), HostRequests: agent.HostRequests{
+		Root: root, Credentials: credentials,
+		Templates: registry.AgentChecks{Templates: service, Credentials: credentials},
+	}})
 }
 
 // noCapturedValue checks a failed generation: its error names kind, and
 // neither the error nor any event, the job's log included, carries
 // capturedSecret.
-func noCapturedValue(t *testing.T, job *jobs.Job, kind string) {
+func noCapturedValue(t *testing.T, job *controller.Job, kind string) {
 	t.Helper()
 	all, _, _ := job.EventsAfter(0)
 	for _, e := range all {
@@ -557,7 +535,7 @@ func (a *accept) post(t *testing.T, path, body string) (int, string) {
 
 // drive runs an operation, answering each batch from answers, and returns
 // the ended job and the question ids each batch asked.
-func (a *accept) drive(t *testing.T, operation, name, template string, answers map[string]any) (*jobs.Job, [][]string) {
+func (a *accept) drive(t *testing.T, operation, name, template string, answers map[string]any) (*controller.Job, [][]string) {
 	t.Helper()
 	status, body := a.post(t, "/api/jobs", a.request(t, operation, name, template))
 	if status != http.StatusAccepted {
@@ -565,7 +543,7 @@ func (a *accept) drive(t *testing.T, operation, name, template string, answers m
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, _ := a.manager.Get(snap.JobID)
+	job, _ := a.hosts.Get(snap.JobID)
 	var asked [][]string
 	var cursor int64
 	for {
@@ -611,7 +589,7 @@ func (a *accept) drive(t *testing.T, operation, name, template string, answers m
 
 // nextInterview waits for the job's next interview event after cursor; ok
 // is false when the job ended without one.
-func nextInterview(job *jobs.Job, cursor int64) (jobs.Event, bool) {
+func nextInterview(job *controller.Job, cursor int64) (jobs.Event, bool) {
 	for {
 		events, ended, changed := job.EventsAfter(cursor)
 		for _, e := range events {
@@ -651,7 +629,7 @@ func (a *accept) history(t *testing.T, name string) []*object.Commit {
 	}
 }
 
-func evidence(t *testing.T, job *jobs.Job) {
+func evidence(t *testing.T, job *controller.Job) {
 	t.Helper()
 	all, _, _ := job.EventsAfter(0)
 	for _, e := range all {
@@ -901,7 +879,7 @@ func TestTemplateServiceFailuresAreVisibleJobs(t *testing.T) {
 		}
 		var snap jobs.Snapshot
 		_ = json.Unmarshal([]byte(body), &snap)
-		job, _ := a.manager.Get(snap.JobID)
+		job, _ := a.hosts.Get(snap.JobID)
 		waitWaiting(t, job, 0)
 		// The waiting create holds the slot, and its data in Menagerie's data
 		// refuses a second create of the name before any job.

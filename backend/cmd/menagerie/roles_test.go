@@ -3,34 +3,19 @@ package main
 import (
 	"context"
 	"net"
-	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
-	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
-
-func newTestServer(t *testing.T, cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images) *api.Server {
-	t.Helper()
-	hosts, disconnect := connectHostRequests(t.Context(), cfg, root, runtime, clients, credentials)
-	t.Cleanup(disconnect)
-	return newServer(cfg, root, data, credentials, runtime, clients, manager, hooks, images, &registry.Registry{Data: data, Hosts: hosts, Root: root}, hosts)
-}
-
-func newTestHandler(t *testing.T, cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images) (http.Handler, error) {
-	t.Helper()
-	return signedIn(newTestServer(t, cfg, root, data, credentials, runtime, clients, manager, hooks, images), cfg.OIDC)
-}
 
 func TestTheLocalSessionOpensWithoutListingSSHKeys(t *testing.T) {
 	dir := t.TempDir()
@@ -57,9 +42,17 @@ func TestTheLocalSessionOpensWithoutListingSSHKeys(t *testing.T) {
 	defer cancel()
 	ready := make(chan bool, 1)
 	done := make(chan struct{})
+	cfg, data := &config.Config{}, testData(t)
 	go func() {
 		defer close(done)
-		hosts, disconnect := connectHostRequests(ctx, &config.Config{}, root, devcontainer.New(nil, devcontainer.Options{}), provisioning.Clients{}, &gitcreds.Source{Socket: socket})
+		hosts, disconnect, err := connectAgent(ctx, controllerOptions(cfg, data, nil), agent.Options{
+			Host: func() agentprotocol.Host { return host(cfg, root) }, Jobs: jobs.NewManager(ctx, jobs.Options{}),
+			HostRequests: hostRequests(cfg, root, devcontainer.New(nil, devcontainer.Options{}), provisioning.Clients{}, &gitcreds.Source{Socket: socket}),
+		})
+		if err != nil {
+			t.Error(err)
+			return
+		}
 		defer disconnect()
 		ready <- len(hosts.Hosts()) == 1
 		<-ctx.Done()

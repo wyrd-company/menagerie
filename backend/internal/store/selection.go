@@ -117,26 +117,29 @@ func (s *Store) SaveSelection(ctx context.Context, name string, policies []strin
 // SetCreateSelection runs after BeginCreate and before any template work. The
 // checks run again against the current settings, including their requirements.
 func (s *Store) SetCreateSelection(ctx context.Context, name string, policies, allowed []string) error {
-	return s.Update(ctx, func(t *Tx) error {
-		settings, err := t.PolicySettings()
-		if err != nil {
-			return err
-		}
-		next := slices.Concat(policies, settings.Required)
-		slices.Sort(next)
-		next = slices.Compact(next)
-		if err = settings.ValidateChoices(next, nil, true); err != nil {
-			return err
-		}
-		if err = CheckAllowed(next, allowed); err != nil {
-			return err
-		}
-		if err = t.replacePolicies(name, next); err != nil {
-			return err
-		}
-		_, err = t.exec(`UPDATE workspaces SET selection_revision = max(selection_revision, 1), selection_imported = 1 WHERE name = ?`, name)
+	return s.Update(ctx, func(t *Tx) error { return t.SetCreateSelection(name, policies, allowed) })
+}
+
+// SetCreateSelection sets a create's selection; see Store.SetCreateSelection.
+func (t *Tx) SetCreateSelection(name string, policies, allowed []string) error {
+	settings, err := t.PolicySettings()
+	if err != nil {
 		return err
-	})
+	}
+	next := slices.Concat(policies, settings.Required)
+	slices.Sort(next)
+	next = slices.Compact(next)
+	if err = settings.ValidateChoices(next, nil, true); err != nil {
+		return err
+	}
+	if err = CheckAllowed(next, allowed); err != nil {
+		return err
+	}
+	if err = t.replacePolicies(name, next); err != nil {
+		return err
+	}
+	_, err = t.exec(`UPDATE workspaces SET selection_revision = max(selection_revision, 1), selection_imported = 1 WHERE name = ?`, name)
+	return err
 }
 
 // ImportSelection takes over the binding (or legacy declaration) once. The

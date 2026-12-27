@@ -12,6 +12,9 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 )
 
 // Run is a runner's handle to its job.
@@ -75,35 +78,55 @@ func (r *Run) SetState(state State) error {
 
 // Emit appends an event of any type with an opaque JSON payload, for
 // example an interview batch. The payload is compacted to one line, as an
-// event stream data field requires; invalid JSON is refused.
+// event stream data field requires. Invalid JSON is refused, and so is a
+// payload that no message to the controller can carry, as
+// agentprotocol.ErrTooLarge.
 func (r *Run) Emit(eventType string, data json.RawMessage) error {
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, data); err != nil {
+	compact, err := payload(data)
+	if err != nil {
 		return fmt.Errorf("event %s: %w", eventType, err)
 	}
+	now := r.job.manager.now()
 	r.job.mu.Lock()
 	defer r.job.mu.Unlock()
-	r.job.appendLocked(eventType, compact.Bytes())
+	r.job.appendLocked(now, eventType, compact)
 	return nil
 }
 
-// SetApply records the template apply outcome reported as the result
-// event's apply member. The payload is opaque JSON, compacted to one line;
-// invalid JSON is refused. A later call replaces an earlier one.
-func (r *Run) SetApply(data json.RawMessage) error {
+// payload is opaque JSON on one line, for an event.
+func payload(data json.RawMessage) (json.RawMessage, error) {
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, data); err != nil {
+		return nil, err
+	}
+	if compact.Len() > agentprotocol.MaxValue {
+		return nil, agentprotocol.ErrTooLarge
+	}
+	return compact.Bytes(), nil
+}
+
+// SetApply records the template apply outcome reported as the result
+// event's apply member. The payload is opaque JSON, which is refused as Emit
+// refuses it. A later call replaces an earlier one.
+func (r *Run) SetApply(data json.RawMessage) error {
+	compact, err := payload(data)
+	if err != nil {
 		return fmt.Errorf("apply result: %w", err)
 	}
 	r.job.mu.Lock()
 	defer r.job.mu.Unlock()
-	r.job.apply = compact.Bytes()
+	r.job.apply = compact
 	return nil
 }
 
+// maxLogText is the most bytes of a line that one log event has. A longer line
+// comes as several.
+const maxLogText = 1 << 20
+
 // Log returns a writer that appends each line written to it as a log
 // event. A line ends at a newline, a carriage return, or both together,
-// so each progress update a carriage return ends is an event of its own.
+// so each progress update a carriage return ends is an event of its own. A
+// line longer than 1 MiB comes in parts, each an event.
 // Every caller gets its own line buffer, so concurrent writers do not
 // interleave within a line. prefix is added to each line.
 func (r *Run) Log(prefix string) io.Writer {
@@ -149,6 +172,16 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 			w.buf = bytes.TrimPrefix(w.buf, []byte("\n"))
 		}
 		i := bytes.IndexAny(w.buf, "\r\n")
+		if i > maxLogText || i < 0 && len(w.buf) > maxLogText {
+			cut := maxLogText
+			for cut > maxLogText-utf8.UTFMax && !utf8.RuneStart(w.buf[cut]) {
+				cut--
+			}
+			w.cr = false
+			w.job.appendEvent(EventLog, logData{Text: w.prefix + string(w.buf[:cut])})
+			w.buf = w.buf[cut:]
+			continue
+		}
 		if i < 0 {
 			return len(p), nil
 		}

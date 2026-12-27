@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +27,10 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/t3code"
@@ -40,22 +43,44 @@ func hostController(t *testing.T, f *fixture, locate func(context.Context, strin
 	if locate == nil {
 		locate = func(context.Context, string) (string, error) { return "local", nil }
 	}
-	c := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: locate, Logf: logf})
+	data := f.data
+	if data == nil {
+		var err error
+		if data, err = store.Open(filepath.Join(t.TempDir(), "menagerie.db")); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = data.Close() })
+	}
+	c, err := controller.New(ctx, controller.Options{Version: "1.0.0", WorkspaceHost: locate, Data: data, Logf: logf})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { cancel(); c.Wait() })
 	f.server.opts.Hosts = c
 	return c
 }
 
+// connectHost connects an agent that runs no job.
 func connectHost(t *testing.T, c *controller.Controller, name string, opts agent.HostRequests, advertised []agentprotocol.Credential, dial agentsession.Dial, logf func(string, ...any)) func() {
+	t.Helper()
+	return connectAgent(t, c, name, agent.Options{HostRequests: opts, Jobs: jobs.NewManager(context.Background(), jobs.Options{}), Logf: logf, Host: func() agentprotocol.Host {
+		return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces", Credentials: advertised}
+	}}, dial, logf)
+}
+
+func connectAgent(t *testing.T, c *controller.Controller, name string, opts agent.Options, dial agentsession.Dial, logf func(string, ...any)) func() {
 	t.Helper()
 	if dial == nil {
 		dial = c.Pipe(name)
 	}
+	if opts.Host == nil {
+		opts.Host = func() agentprotocol.Host {
+			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan struct{})
-	a := agent.New(agent.Options{HostRequests: opts, Logf: logf, Host: func() agentprotocol.Host {
-		return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces", Credentials: advertised}
-	}})
+	a := agent.New(context.Background(), opts)
 	go func() { defer close(ended); a.Run(ctx, dial) }()
 	stop := func() { cancel(); <-ended }
 	t.Cleanup(stop)
@@ -115,6 +140,8 @@ func pairingAudit(t *testing.T, f *fixture, logs *pairingLogs) func(...[]byte) {
 	if resp, body := f.do(t, http.MethodPost, "/api/jobs", `{"operation":"stop","workspace":"alpha"}`); resp.StatusCode != 202 {
 		t.Fatalf("start the existing job: %d %s", resp.StatusCode, body)
 	}
+	// Its events are read with the host away, so the controller must have its end.
+	f.settle(t)
 	return func(otherResponses ...[]byte) {
 		t.Helper()
 		jobs := f.manager.List()
@@ -155,8 +182,8 @@ func pairingAudit(t *testing.T, f *fixture, logs *pairingLogs) func(...[]byte) {
 func TestPairingThroughSessionKeepsTheTokenOnlyInTheResponse(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	c := hostController(t, f, nil, logs.printf)
-	stop := connectHost(t, c, "local", f.hostOptions, nil, nil, logs.printf)
+	hostController(t, f, nil, logs.printf)
+	stop := f.connect(t, "local", nil, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	resp, body := f.do(t, http.MethodPost, pairingURL("alpha"), "")
 	issued := decode[t3code.PairingToken](t, body)
@@ -187,7 +214,7 @@ func TestPairingWithALostReplyReturnsHostOfflineWithoutMintingAgain(t *testing.T
 		}
 		return t3code.PairingToken{Token: sampleToken, ExpiresAt: "2030-01-02T03:04:05Z"}, nil
 	})
-	stop := connectHost(t, c, "local", f.hostOptions, nil, dial, logs.printf)
+	stop := f.connect(t, "local", dial, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	resp, data := f.do(t, http.MethodPost, pairingURL("alpha"), "")
 	if err := decode[checkBody](t, data); resp.StatusCode != 503 || err.Error.Kind != "host-offline" {
@@ -208,11 +235,11 @@ func TestPairingWithALostReplyReturnsHostOfflineWithoutMintingAgain(t *testing.T
 func TestPairingFailureDoesNotExposeTheToken(t *testing.T) {
 	f := newFixture(t, nil)
 	logs := capturePairingLogs(t)
-	c := hostController(t, f, nil, logs.printf)
+	hostController(t, f, nil, logs.printf)
 	f.hostOptions.PairingTokens = mintToken(func(context.Context, string) (t3code.PairingToken, error) {
 		return t3code.PairingToken{Token: sampleToken}, fmt.Errorf("%w: its command exited with code 7 (%s)", t3code.ErrFailed, sampleToken)
 	})
-	stop := connectHost(t, c, "local", f.hostOptions, nil, nil, logs.printf)
+	stop := f.connect(t, "local", nil, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	resp, data := f.do(t, http.MethodPost, pairingURL("alpha"), "")
 	got := decode[checkBody](t, data).Error
@@ -256,7 +283,7 @@ func TestPairingDiscardsAReplyAfterTheHTTPClientLeaves(t *testing.T) {
 		conn, err := c.Pipe("local")(ctx)
 		return pairingReplyObserver{conn, wrote}, err
 	}
-	stop := connectHost(t, c, "local", f.hostOptions, nil, dial, logs.printf)
+	stop := f.connect(t, "local", dial, logs.printf)
 	audit := pairingAudit(t, f, logs)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -737,9 +764,14 @@ func TestPolicyRoutesDistinguishAnOfflineHostFromNoGrant(t *testing.T) {
 
 func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	f := newFixture(t, nil)
-	c := hostController(t, f, func(context.Context, string) (string, error) { return "z-host", nil }, nil)
-	connectHost(t, c, "a-host", agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-a"}}}}, nil, nil, nil)
-	connectHost(t, c, "z-host", agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}}, nil, nil, nil)
+	c := hostController(t, f, func(_ context.Context, name string) (string, error) {
+		return map[string]string{"alpha": "z-host", "new": "a-host"}[name], nil
+	}, nil)
+	others := jobs.NewManager(context.Background(), jobs.Options{})
+	connectAgent(t, c, "a-host", agent.Options{HostRequests: agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-a"}}}},
+		Jobs: others, Operations: f.operations, Assigned: controllertest.Assigned(f.data)}, nil, nil)
+	f.hostOptions.Policies = &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}
+	f.connect(t, "z-host", nil, nil)
 	app := &selectionApplication{data: f.data, applied: make(chan string, 1)}
 	f.server.opts.PolicyApplication = app
 	resp, body := f.do(t, http.MethodPut, "/api/workspaces/alpha/policies", `{"policies":["only-a"],"revision":0}`)
@@ -756,6 +788,174 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 		}
 	default:
 		t.Fatal("the policy edit did not start an apply job")
+	}
+
+	f.register(t)
+	looked := make(chan struct{})
+	f.operations[agentprotocol.OperationCreate] = func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+		return func(context.Context, *jobs.Run) error { <-looked; return nil }, nil
+	}
+	create := `{"operation":"create","workspace":"new","templateId":"sample","policies":["%s"]}`
+	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-z"))
+	assertRefusal(t, resp.StatusCode, body, 422, "policy-outside-grant", "", "Policies outside the operator key's grant or missing in Wyrwood: only-z")
+	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-a"))
+	if resp.StatusCode != 202 {
+		t.Fatalf("a create with a policy of its host: %d %s", resp.StatusCode, body)
+	}
+	selection, err := f.data.Selection(t.Context(), "new")
+	close(looked)
+	controllertest.Settle(t, c, others)
+	if err != nil || !slices.Equal(selection.Policies, []string{"only-a"}) {
+		t.Fatalf("the create's selection: %+v %v", selection, err)
+	}
+}
+
+// TestAPolicySelectionIsRefusedBeforeAnyJob has the host of a workspace refuse what is
+// chosen for it, in a create and in a saved selection, as the release before the agents
+// did, and has the host away and lost while it is asked.
+func TestAPolicySelectionIsRefusedBeforeAnyJob(t *testing.T) {
+	granted := &policyFixture{policies: []operator.Policy{{Name: "one"}}}
+	const outside = "Policies outside the operator key's grant or missing in Wyrwood: outside, unknown"
+	for _, request := range []struct{ name, method, path, body, unconfigured string }{
+		{"create", http.MethodPost, "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample","policies":["unknown","one","outside"]}`,
+			"Configure provisioning.wyrwood before choosing workspace policies."},
+		{"saved selection", http.MethodPut, "/api/workspaces/alpha/policies", `{"policies":["unknown","one","outside"],"revision":0}`,
+			"Configure provisioning.wyrwood before changing workspace policies."},
+	} {
+		for _, tc := range []struct {
+			name    string
+			source  agent.PolicySource
+			arrange func(f *fixture)
+			status  int
+			kind    string
+			message string
+		}{
+			{"outside the grant", granted, func(*fixture) {}, 422, "policy-outside-grant", outside},
+			{"Wyrwood fails", &policyFixture{fail: errors.New("Wyrwood did not answer")}, func(*fixture) {}, 503, "wyrwood-unavailable", "Wyrwood did not answer"},
+			{"no Wyrwood", nil, func(*fixture) {}, 409, "provisioning-unavailable", request.unconfigured},
+			{"no host", granted, func(f *fixture) { f.stopLocal() }, 503, "host-offline", "the host is not connected"},
+			{"host lost before it is asked", granted, func(f *fixture) { f.network.Lose(agentprotocol.Controller, `"method":"policies"`) }, 503, "host-offline", "the host is not connected"},
+			{"host lost before it is heard", granted, func(f *fixture) { f.network.Lose(agentprotocol.Agent, `"method":"policies"`) }, 503, "host-offline", "the host is not connected"},
+		} {
+			t.Run(request.name+", "+tc.name, func(t *testing.T) {
+				f := newFixture(t, nil)
+				f.register(t)
+				f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
+				f.usePolicies(t, tc.source)
+				tc.arrange(f)
+				resp, body := f.do(t, request.method, request.path, request.body)
+				assertRefusal(t, resp.StatusCode, body, tc.status, tc.kind, "", tc.message)
+				if exists, err := f.data.Exists(t.Context(), "new"); err != nil || exists {
+					t.Errorf("the create took the name: %v", err)
+				}
+				if selection, err := f.data.Selection(t.Context(), "alpha"); err == nil && len(selection.Policies) > 0 {
+					t.Errorf("the selection was saved: %+v", selection)
+				}
+				if ran, listed := f.manager.List(), f.server.opts.Hosts.List(); len(ran)+len(listed) > 0 {
+					t.Errorf("a job was made: %+v %+v", ran, listed)
+				}
+			})
+		}
+	}
+}
+
+// TestAJobAndAHostRequestShareASession has the agent answer a request that is no job
+// while its jobs run: a job that ran before goes on and another starts while the answer
+// is outstanding, and the answer comes while both run. All of it passes one connection.
+func TestAJobAndAHostRequestShareASession(t *testing.T) {
+	f := newFixture(t, nil)
+	f.stopLocal()
+	lines, ends := map[string]chan string{"alpha": make(chan string), "beta": make(chan string)}, make(chan struct{})
+	f.operations[agentprotocol.OperationRebuild] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+		return func(_ context.Context, run *jobs.Run) error {
+			for {
+				select {
+				case line := <-lines[command.Assignment.Workspace]:
+					fmt.Fprintln(run.Log(""), line)
+				case <-ends:
+					return nil
+				}
+			}
+		}, nil
+	}
+	asked, answer := make(chan struct{}), make(chan struct{})
+	f.hostOptions.Policies = policiesFunc(func(ctx context.Context) (operator.Grant, []operator.Policy, error) {
+		close(asked)
+		select {
+		case <-answer:
+		case <-ctx.Done():
+		}
+		return operator.Grant{}, []operator.Policy{{Name: "one"}}, nil
+	})
+	var connections atomic.Int32
+	f.connect(t, "local", func(ctx context.Context) (io.ReadWriteCloser, error) {
+		connections.Add(1)
+		return f.server.opts.Hosts.Pipe("local")(ctx)
+	}, nil)
+
+	rebuild := func(name string) string {
+		t.Helper()
+		resp, body := f.do(t, http.MethodPost, "/api/jobs", `{"operation":"rebuild","workspace":"`+name+`"}`)
+		if resp.StatusCode != 202 {
+			t.Fatalf("rebuild %s: %d %s", name, resp.StatusCode, body)
+		}
+		return decode[jobs.Snapshot](t, body).JobID
+	}
+	// says has the running job of a workspace write a line, and waits until the
+	// controller shows it.
+	says := func(name, id, line string) {
+		t.Helper()
+		job, ok := f.server.opts.Hosts.Get(id)
+		if !ok {
+			t.Fatalf("the job on %s is not shown", name)
+		}
+		before := job.Snapshot().LastEventID
+		lines[name] <- line
+		if !await(func() bool {
+			events, _, _ := job.EventsAfter(before)
+			return slices.ContainsFunc(events, func(e jobs.Event) bool { return strings.Contains(string(e.Data), line) })
+		}) {
+			t.Fatalf("the controller did not get %q of the job on %s", line, name)
+		}
+	}
+
+	first := rebuild("alpha")
+	says("alpha", first, "before the request")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- policyCall(f.server, http.MethodGet, "/api/policies", "") }()
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent was not asked while its job ran")
+	}
+	says("alpha", first, "during the request")
+	second := rebuild("beta")
+	says("beta", second, "started during the request")
+	select {
+	case r := <-answered:
+		t.Fatalf("answered before the agent did: %d %s", r.Code, r.Body.String())
+	default:
+	}
+	close(answer)
+	select {
+	case r := <-answered:
+		if r.Code != 200 || !strings.Contains(r.Body.String(), `"name":"one"`) {
+			t.Fatalf("the answer: %d %s", r.Code, r.Body.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no answer while the jobs run")
+	}
+	says("alpha", first, "after the request")
+	says("beta", second, "after the request")
+	close(ends)
+	f.settle(t)
+	for _, id := range []string{first, second} {
+		if job, _ := f.server.opts.Hosts.Get(id); job.Snapshot().State != jobs.Succeeded {
+			t.Errorf("a job ended %s", job.Snapshot().State)
+		}
+	}
+	if n := connections.Load(); n != 1 {
+		t.Errorf("%d connections", n)
 	}
 }
 

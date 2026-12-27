@@ -10,19 +10,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
-// Request and job error kinds of the move-backup operation.
+// Job error kinds of the move-backup operation.
 const (
-	// KindBackupRepositoryUnchanged refuses a move to the repository the
-	// workspace already backs up to.
-	KindBackupRepositoryUnchanged = "backup-repository-unchanged"
 	// KindBackupMoveFailed fails a move that could not check, write or
 	// verify the destination, or record it; the workspace keeps its
 	// repository.
@@ -32,28 +30,18 @@ const (
 	KindBackupBranchConflict = "backup-branch-conflict"
 )
 
-// moveBackup names an existing workspace folder and a registered backup
-// repository other than the one it backs up to.
-func (w *Workflows) moveBackup(req api.JobRequest) (jobsRunner, error) {
-	folder, err := api.ExistingFolder(w.opts.Root, req.Workspace)
+// moveBackup moves the backups of an existing workspace folder to the
+// repository the command names.
+func (w *Workflows) moveBackup(_ context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	folder, err := agent.ExistingFolder(w.opts.Root, command.Assignment.Workspace)
 	if err != nil {
 		return nil, err
 	}
-	if req.BackupRepositoryID == "" {
-		return nil, &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-request", Message: "backupRepositoryId is required: name the registered backup repository to move the workspace's backups to"}
-	}
-	ctx := context.Background()
-	if _, err := w.createBackups(req.BackupRepositoryID); err != nil {
-		return nil, err
-	}
-	current, ok, err := w.opts.Data.WorkspaceBackupRepository(ctx, req.Workspace)
+	parameters, err := parametersOf[agentprotocol.MoveBackupParameters](command)
 	if err != nil {
 		return nil, err
 	}
-	if ok && current.ID == req.BackupRepositoryID {
-		return nil, &api.RequestError{Status: http.StatusConflict, Kind: KindBackupRepositoryUnchanged, Message: fmt.Sprintf("workspace %s already backs up to %s", req.Workspace, current.Name)}
-	}
-	return (&moving{w: w, name: req.Workspace, folder: folder, destination: req.BackupRepositoryID}).run, nil
+	return (&moving{w: w, name: command.Assignment.Workspace, folder: folder, from: command.Assignment.BackupRepository, to: backuprepos.Repository(parameters.Destination)}).run, nil
 }
 
 // moving is one move-backup job: it proves the destination writable and
@@ -62,25 +50,17 @@ func (w *Workflows) moveBackup(req api.JobRequest) (jobsRunner, error) {
 // repository. Until that last step every backup still goes to the
 // repository the workspace had, and the branch there is never changed.
 type moving struct {
-	w           *Workflows
-	name        string
-	folder      string
-	destination string
+	w      *Workflows
+	name   string
+	folder string
+	// from is the repository the workspace had, nil for none.
+	from *agentprotocol.BackupRepository
+	to   store.BackupRepository
 }
 
 func (m *moving) run(ctx context.Context, run *jobs.Run) error {
 	run.Phase("verify")
-	to, err := m.w.opts.Data.BackupRepository(ctx, m.destination)
-	if errors.Is(err, store.ErrNoBackupRepository) {
-		return &jobs.Failure{Kind: KindBackupMoveFailed, Err: fmt.Errorf("backup repository %s is no longer registered; nothing was changed", m.destination)}
-	}
-	if err != nil {
-		return err
-	}
-	from, had, err := m.w.opts.Data.WorkspaceBackupRepository(ctx, m.name)
-	if err != nil {
-		return err
-	}
+	from, to, had := m.from, m.to, m.from != nil
 	stays := "the workspace has no backup repository yet"
 	if had {
 		stays = fmt.Sprintf("the workspace still backs up to %s", from.Name)

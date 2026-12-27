@@ -176,8 +176,8 @@ PROMISES = [
      '\t\tif s.isOpen() {\n',
      '\t\tif s.open {\n', CONTROLLER_CASES),
     ('call-fails-after-the-end', RUNNING,
-     '\tif err := s.carries(); err != nil {\n\t\treturn agentprotocol.Reply{}, err\n',
-     '\tif err := s.carries(); err != nil {\n\t\treturn agentprotocol.Reply{}, nil\n', CONTROLLER_CASES),
+     '\tif err := s.carries(); err != nil {\n\t\tif sends != nil && errors.Is(err, ErrEnded) {\n\t\t\terr = notSent(s.cause())\n\t\t}\n\t\treturn agentprotocol.Reply{}, err\n',
+     '\tif err := s.carries(); err != nil {\n\t\tif sends != nil && errors.Is(err, ErrEnded) {\n\t\t\terr = notSent(s.cause())\n\t\t}\n\t\treturn agentprotocol.Reply{}, nil\n', CONTROLLER_CASES),
     ('send-fails-after-the-end', RUNNING,
      '\tif err := s.carries(); err != nil {\n\t\treturn err\n',
      '\tif err := s.carries(); err != nil {\n\t\treturn nil\n', AGENT_CASES),
@@ -201,8 +201,8 @@ PROMISES = [
      '\t\tif s.isOpen() {\n',
      '\t\tif !s.open || s.isOpen() {\n', CONTROLLER_CASES),
     ('call-waits-for-the-start', RUNNING,
-     '\tif err := s.carries(); err != nil {\n\t\treturn agentprotocol.Reply{}, err\n',
-     '\tif err := s.carries(); err != nil && !errors.Is(err, ErrNotStarted) {\n\t\treturn agentprotocol.Reply{}, err\n', AGENT_CASES),
+     '\tif err := s.carries(); err != nil {\n\t\tif sends != nil && errors.Is(err, ErrEnded) {\n\t\t\terr = notSent(s.cause())\n\t\t}\n',
+     '\tif err := s.carries(); err != nil && !errors.Is(err, ErrNotStarted) {\n\t\tif sends != nil && errors.Is(err, ErrEnded) {\n\t\t\terr = notSent(s.cause())\n\t\t}\n', AGENT_CASES),
     ('send-waits-for-the-start', RUNNING,
      '\tif err := s.carries(); err != nil {\n\t\treturn err\n',
      '\tif err := s.carries(); err != nil && !errors.Is(err, ErrNotStarted) {\n\t\treturn err\n', AGENT_CASES),
@@ -215,7 +215,7 @@ PROMISES = [
      '\tloops.Go(s.read)\n\tloops.Go(s.write)\n\ts.goesOn(stepStarted, func() error {\n\t\tif s.handler.Started != nil {\n\t\t\ts.handler.Started(s.ctx, s)\n\t\t}\n\t\treturn nil\n\t})\n',
      '\ts.goesOn(stepStarted, func() error {\n\t\tif s.handler.Started != nil {\n\t\t\ts.handler.Started(s.ctx, s)\n\t\t}\n\t\treturn nil\n\t})\n\tloops.Go(s.read)\n\tloops.Go(s.write)\n', AGENT_CASES),
     ('started-can-report', RUNNING,
-     '\treturn s.put(ctx, line)\n}\n\n// Call makes',
+     '\treturn s.put(ctx, outgoing{line: line})\n}\n\n// Call makes',
      '\t_ = line\n\treturn nil\n}\n\n// Call makes', AGENT_CASES),
     # Answer is called at most once for each request, also while Started runs.
     ('answered-once', RUNNING,
@@ -276,11 +276,39 @@ PROMISES = [
      '\t\tif welcomed {\n\t\t\t<-ctx.Done()\n\t\t\treturn\n\t\t}\n\t\tif false {\n', AGENT_CASES),
     # The session sends nothing again by itself.
     ('asks-once', RUNNING,
-     '\tif err := s.put(ctx, line); err != nil {\n',
-     '\t_ = s.put(ctx, line)\n\tif err := s.put(ctx, line); err != nil {\n', AGENT_CASES),
+     '\tif err := s.put(ctx, outgoing{line, ctx, sends, make(chan error, 1)}); err != nil {\n',
+     '\t_ = s.put(ctx, outgoing{line, ctx, sends, make(chan error, 1)})\n\tif err := s.put(ctx, outgoing{line, ctx, sends, make(chan error, 1)}); err != nil {\n', AGENT_CASES),
     ('reports-once', RUNNING,
-     '\treturn s.put(ctx, line)\n}\n\n// Call makes',
-     '\t_ = s.put(ctx, line)\n\treturn s.put(ctx, line)\n}\n\n// Call makes', AGENT_CASES),
+     '\treturn s.put(ctx, outgoing{line: line})\n}\n\n// Call makes',
+     '\t_ = s.put(ctx, outgoing{line: line})\n\treturn s.put(ctx, outgoing{line: line})\n}\n\n// Call makes', AGENT_CASES),
+    # A request that can be kept back: its sender decides, and knows when nothing was sent.
+    ('kept-back-by-its-sender', RUNNING,
+     '\tout.decided <- err\n\treturn err == nil\n',
+     '\tout.decided <- err\n\treturn true\n', "TestARequestIsWrittenOnceItsSenderSaysSo"),
+    ('decided-before-it-is-written', RUNNING,
+     '\t\t\tif out.sends != nil && !s.accepts(out) {\n\t\t\t\tcontinue\n\t\t\t}\n',
+     '\t\t\tif out.sends != nil {\n\t\t\t\tif err := s.link.write(out.line); err != nil {\n\t\t\t\t\ts.end(err)\n\t\t\t\t}\n\t\t\t\ts.accepts(out)\n\t\t\t\tcontinue\n\t\t\t}\n', "TestARequestIsWrittenOnceItsSenderSaysSo"),
+    ('not-decided-after-the-end', RUNNING,
+     '\tcase s.ctx.Err() != nil:\n\t\terr = notSent(s.cause())\n',
+     '', "TestARequestIsNotSentAfterTheEnd"),
+    ('not-decided-for-who-has-given-up', RUNNING,
+     '\tcase out.ctx.Err() != nil:\n\t\t// The writer can take a line of a caller who has given up.\n\t\terr = notSent(out.ctx.Err())\n',
+     '', "TestARequestIsNotSentForACallerWhoHasGivenUp"),
+    ('not-sent-is-a-kind-of-its-own', RUNNING,
+     'fmt.Errorf("%w: %w", ErrNotSent, cause)',
+     'fmt.Errorf("%w: %w", ErrEnded, cause)', "TestARequestIsNotSentAfterTheEnd"),
+    ('not-sent-when-the-end-comes-first', RUNNING,
+     '\t\treturn notSent(s.cause())\n',
+     '\t\treturn s.over()\n', "TestARequestIsNotSentAfterTheEnd"),
+    ('not-sent-when-it-is-given-up-first', RUNNING,
+     '\t\treturn notSent(ctx.Err())\n',
+     '\t\treturn ctx.Err()\n', "TestARequestIsNotSentAfterTheEnd"),
+    ('not-sent-in-a-session-that-has-ended', RUNNING,
+     '\t\tif sends != nil && errors.Is(err, ErrEnded) {\n\t\t\terr = notSent(s.cause())\n\t\t}\n',
+     '', "TestARequestIsNotSentAfterTheEnd"),
+    ('unknown-once-it-was-decided', RUNNING,
+     '\tdefault:\n\t\treturn agentprotocol.Reply{}, s.over()\n',
+     '\tdefault:\n\t\treturn agentprotocol.Reply{}, notSent(s.cause())\n', "TestARequestThatMayHaveArrivedIsUnknown"),
 ]
 
 MUTANTS = PROMISES + [
@@ -388,8 +416,12 @@ def test(package, name, overlay=None):
     return result.returncode, events, output
 
 
+def package_of(mutant):
+    return mutant[5] if len(mutant) > 5 else str(Path(mutant[1]).parent)
+
+
 def mutate(scratch, mutant):
-    name, file, before, after, guard = mutant
+    name, file, before, after, guard = mutant[:5]
     source = (ROOT / file).read_text()
     if source.count(before) != 1:
         raise SystemExit(f"The text mutant {name} replaces occurs {source.count(before)} times in {file}")
@@ -397,7 +429,7 @@ def mutate(scratch, mutant):
     changed.write_text(source.replace(before, after))
     overlay = Path(scratch) / (name + ".json")
     overlay.write_text(json.dumps({"Replace": {str(ROOT / file): str(changed)}}))
-    code, events, output = test(str(Path(file).parent), guard, overlay)
+    code, events, output = test(package_of(mutant), guard, overlay)
     assertion = READER.go_assertion(guard, events)
     if code == 0:
         verdict = "survived"
@@ -411,29 +443,28 @@ def mutate(scratch, mutant):
             "exitCode": code, "output": output[-4000:]}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(every=MUTANTS, name="AGENT_SESSION", about=__doc__):
+    """Runs the mutants, whose tests are those of the package of the file they change unless a sixth member names another."""
+    parser = argparse.ArgumentParser(description=about)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--only", help="run only the mutants whose name holds this text; the report then stays failed")
     args = parser.parse_args()
-    mutants = [m for m in MUTANTS if not args.only or args.only in m[0]]
+    mutants = [m for m in every if not args.only or args.only in m[0]]
     report = {"outcome": "failed", "baseline": [], "mutants": []}
 
     def save():
         args.report.write_text(json.dumps(report, indent=2) + "\n")
 
     save()
-    for package in (PROTOCOL, SESSION):
-        guards = sorted({m[4] for m in mutants if str(Path(m[1]).parent) == package})
-        if not guards:
-            continue
+    for package in sorted({package_of(m) for m in mutants}):
+        guards = sorted({m[4] for m in mutants if package_of(m) == package})
         code, events, output = test(package, "(" + "|".join(guards) + ")")
         report["baseline"].append({"package": package, "tests": guards, "exitCode": code, "output": output[-4000:]})
         save()
         passed = {e.get("Test") for e in events if e.get("Action") == "pass"}
         if code != 0 or not passed.issuperset(guards):
             raise SystemExit("The baseline failed: " + output)
-    with tempfile.TemporaryDirectory(prefix="menagerie-agent-session-guards-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="menagerie-agent-guards-") as scratch:
         with ThreadPoolExecutor(max_workers=4) as pool:
             for result in pool.map(lambda m: mutate(scratch, m), mutants):
                 report["mutants"].append(result)
@@ -443,12 +474,12 @@ def main():
         print(f"{m['name']}, {m['test']}: {m['verdict']}\n{m['output']}")
     if unproved:
         raise SystemExit(f"{len(unproved)} of {len(mutants)} guards are unproved")
-    if len(mutants) != len(MUTANTS):
-        print(f"{len(mutants)} of {len(MUTANTS)} mutants ran and were rejected")
+    if len(mutants) != len(every):
+        print(f"{len(mutants)} of {len(every)} mutants ran and were rejected")
         return
     report["outcome"] = "passed"
     save()
-    print(f"AGENT_SESSION_GUARDS_PASSED: {len(MUTANTS)} compiling mutants rejected")
+    print(f"{name}_GUARDS_PASSED: {len(every)} compiling mutants rejected")
 
 
 if __name__ == "__main__":

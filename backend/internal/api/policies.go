@@ -21,11 +21,6 @@ import (
 	"github.com/wyrd-company/wyrwood/operator"
 )
 
-// PolicySource reads Wyrwood's current grant and policy list for each request.
-type PolicySource interface {
-	Policies(context.Context) (operator.Grant, []operator.Policy, error)
-}
-
 type policyRow struct {
 	Name         string   `json:"name"`
 	ValueNames   []string `json:"valueNames"`
@@ -137,10 +132,7 @@ func (s *Server) savePolicySettings(w http.ResponseWriter, r *http.Request) {
 	}
 	for name, selection := range selections {
 		if selection.Revision != before[name].Revision {
-			if _, err := ExistingFolder(s.opts.Root, name); err != nil {
-				continue
-			}
-			if _, err = s.queuePolicies(name); err != nil {
+			if _, err = s.applyPolicies(r.Context(), name); err != nil {
 				s.writeRequestError(w, err)
 				return
 			}

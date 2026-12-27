@@ -118,7 +118,7 @@ APPLIED = "backend/internal/registry/applied.go"
 IMPORT = "backend/internal/registry/appliedimport.go"
 TEMPLATES = "backend/internal/store/templates.go"
 API = "backend/internal/api/templates.go"
-FLOWS = "backend/internal/workflows/workflows.go"
+REQUESTS = "backend/internal/api/requests.go"
 UPGRADE = "backend/internal/workflows/upgrade.go"
 APPLY = "backend/internal/workflows/applybranch.go"
 PLAN = "backend/internal/backup/apply.go"
@@ -186,12 +186,12 @@ MUTANTS = [
      ["moved-registry", "moved-store", "moved-jobs"]),
     ("check-keeps-recorded-commit", "moved", TEMPLATES,
      "\tif current.CurrentCommit == \"\" {\n", "\tif true {\n", ["moved-imported"]),
-    ("create-refused-while-moved", "moved", FLOWS,
-     "\tif tpl.CurrentMoved() {\n\t\treturn nil, moved(tpl)\n\t}\n\tbackups, err := w.createBackups(req.BackupRepositoryID)",
-     "\tif false && tpl.CurrentMoved() {\n\t\treturn nil, moved(tpl)\n\t}\n\tbackups, err := w.createBackups(req.BackupRepositoryID)", ["moved-jobs"]),
-    ("upgrade-refused-while-moved", "moved", FLOWS,
-     "\tif tpl.CurrentMoved() {\n\t\treturn nil, moved(tpl)\n\t}\n\treturn (&upgrading{",
-     "\tif false && tpl.CurrentMoved() {\n\t\treturn nil, moved(tpl)\n\t}\n\treturn (&upgrading{", ["moved-jobs"]),
+    ("create-refused-while-moved", "moved", REQUESTS,
+     "\tif template.CurrentMoved() {\n\t\treturn nil, moved(template)\n\t}\n\tbackups, err := createBackups(",
+     "\tif false && template.CurrentMoved() {\n\t\treturn nil, moved(template)\n\t}\n\tbackups, err := createBackups(", ["moved-jobs"]),
+    ("upgrade-refused-while-moved", "moved", REQUESTS,
+     "\tif template.CurrentMoved() {\n\t\treturn nil, moved(template)\n\t}\n\treturn agentprotocol.UpgradeParameters{",
+     "\tif false && template.CurrentMoved() {\n\t\treturn nil, moved(template)\n\t}\n\treturn agentprotocol.UpgradeParameters{", ["moved-jobs"]),
     ("store-takes-current-only-while-moved", "moved", TEMPLATES,
      "\tagain := version == current.CurrentVersion && current.CurrentMoved()\n",
      "\tagain := version == current.CurrentVersion\n", ["moved-store"]),
@@ -216,9 +216,9 @@ MUTANTS = [
      "\tchecked, err := u.w.opts.Templates.CheckSince(ctx, tpl.Address, tpl.CurrentTag, applied.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))\n",
      "\tchecked, err := &templates.Checked{Commit: tpl.CurrentCommit, Descends: new(bool)}, error(nil)\n\t*checked.Descends = true\n",
      ["descent"]),
-    ("upgrade-compares-stored-version", "descent", FLOWS,
-     "\tif applied.Version != \"\" && !registry.Newer(tpl.CurrentVersion, applied.Version) {\n",
-     "\tif false && applied.Version != \"\" && !registry.Newer(tpl.CurrentVersion, applied.Version) {\n",
+    ("upgrade-compares-stored-version", "descent", REQUESTS,
+     "\tif applied.Version != \"\" && !registry.Newer(template.CurrentVersion, applied.Version) {\n",
+     "\tif false && applied.Version != \"\" && !registry.Newer(template.CurrentVersion, applied.Version) {\n",
      ["stored-version"]),
     ("job-refuses-a-version-not-older", "descent", UPGRADE,
      "\t\tif !registry.Newer(tpl.CurrentVersion, applied.Version) {\n",
@@ -283,7 +283,8 @@ MUTANTS = [
     ("apply-bounds-the-record", "apply", PLAN,
      "\tif blob.Size > limit {\n", "\tif false {\n", ["apply-forward"]),
     ("apply-needs-a-template", "apply", APPLY,
-     "\tif id == \"\" {\n\t\treturn nil, refuse(", "\tif false {\n\t\treturn nil, refuse(", ["apply-forward"]),
+     "\tif a.template == nil {\n\t\treturn nil, refuse(",
+     "\tif a.template == nil {\n\t\ta.template = &store.Template{}\n\t}\n\tif false {\n\t\treturn nil, refuse(", ["apply-forward"]),
     ("apply-refuses-a-removed-record", "apply", APPLY,
      "\tcase !change.After.Present:\n", "\tcase false && !change.After.Present:\n", ["apply-forward"]),
     ("apply-refuses-a-linked-record", "apply", APPLY,
@@ -297,8 +298,8 @@ MUTANTS = [
      "\tfound, err := registry.RecordVersion(record, tpl)\n\tif err != nil {\n",
      "\tfound, err := registry.RecordVersion(record, tpl)\n\tif false && err != nil {\n", ["apply-forward"]),
     ("apply-refuses-the-moved-current-version", "apply", APPLY,
-     "\tif found.Version == tpl.CurrentVersion && tpl.CurrentMoved() {\n",
-     "\tif false && found.Version == tpl.CurrentVersion && tpl.CurrentMoved() {\n", ["apply-forward"]),
+     "\tif found.Version == tpl.CurrentVersion && a.moved {\n",
+     "\tif false && found.Version == tpl.CurrentVersion && a.moved {\n", ["apply-forward"]),
     ("apply-refuses-an-older-version", "apply", APPLY,
      "\t\tif registry.Newer(applied.Version, found.Version) {\n",
      "\t\tif false && registry.Newer(applied.Version, found.Version) {\n", ["apply-forward"]),

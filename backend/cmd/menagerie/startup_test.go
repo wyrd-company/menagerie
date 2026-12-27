@@ -12,6 +12,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -116,10 +117,13 @@ func TestAStartChecksTheTemplatesWithNoRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cfg := &config.Config{}
-	hosts, disconnect := connectAgent(ctx, agent.Options{
-		Host:         func() agentprotocol.Host { return host(cfg, root) },
+	hosts, disconnect, err := connectAgent(ctx, controllerOptions(cfg, data, nil), agent.Options{
+		Host: func() agentprotocol.Host { return host(cfg, root) }, Jobs: jobs.NewManager(ctx, jobs.Options{}),
 		HostRequests: agent.HostRequests{Templates: registry.AgentChecks{Templates: &listed{}}},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer disconnect()
 	versions := &registry.Registry{Data: data, Hosts: hosts, Root: root}
 	stop := checkVersions(ctx, &config.Config{}, versions)

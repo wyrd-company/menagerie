@@ -215,7 +215,7 @@ func TestACreateIsKeptUntilItsFolderOrItsEnd(t *testing.T) {
 	if exists, _ := s.Exists(ctx, "alpha"); !exists {
 		t.Fatal("the list removed a create's data")
 	}
-	if err := s.AbandonCreate(ctx, "alpha"); err != nil {
+	if err := s.AbandonCreate(ctx, "alpha", ""); err != nil {
 		t.Fatal(err)
 	}
 	if exists, _ := s.Exists(ctx, "alpha"); exists {
@@ -225,10 +225,10 @@ func TestACreateIsKeptUntilItsFolderOrItsEnd(t *testing.T) {
 	if err := s.BeginCreate(ctx, "beta"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Created(ctx, "beta"); err != nil {
+	if err := s.Created(ctx, "beta", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AbandonCreate(ctx, "beta"); err != nil {
+	if err := s.AbandonCreate(ctx, "beta", ""); err != nil {
 		t.Fatal(err)
 	}
 	if exists, _ := s.Exists(ctx, "beta"); !exists {
@@ -391,5 +391,87 @@ func TestAnImportRunsOnceAndWholeOrNotAtAll(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("the import ran %d times", calls)
+	}
+}
+
+// TestACreateEndsOnlyItsOwnData begins a create of a name again after the first
+// was abandoned: what the first job does afterwards leaves the second's data.
+func TestACreateEndsOnlyItsOwnData(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := s.BeginCreateFrom(ctx, "alpha", "job-1", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginCreateFrom(ctx, "alpha", "job-2", "", ""); !errors.Is(err, ErrExists) {
+		t.Fatalf("a second create: %v", err)
+	}
+	if err := s.AbandonCreate(ctx, "alpha", "job-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginCreateFrom(ctx, "alpha", "job-2", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, of := range []string{"job-1", ""} {
+		if err := errors.Join(s.Created(ctx, "alpha", of), s.AbandonCreate(ctx, "alpha", of)); err != nil {
+			t.Fatal(err)
+		}
+		if claimed, err := s.Claimed(ctx, "alpha"); err != nil || !claimed {
+			t.Errorf("job %q ended another's create: %v", of, err)
+		}
+	}
+	if err := errors.Join(s.Created(ctx, "alpha", "job-2"), s.AbandonCreate(ctx, "alpha", "job-2")); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := s.Exists(ctx, "alpha"); err != nil || !exists {
+		t.Errorf("a create with its folder lost its data: %v", err)
+	}
+}
+
+// TestSchemaEightUpgradesKeepingWorkspacesAndUnfinishedCreates opens the data of a
+// release that did not know whose a create's data were.
+func TestSchemaEightUpgradesKeepingWorkspacesAndUnfinishedCreates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "menagerie.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range append(slices.Clone(migrations[:8]), `PRAGMA user_version = 8`,
+		`INSERT INTO workspaces (name, creating) VALUES ('finished', 0), ('folder', 1), ('nothing', 1)`) {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	// No job of this release made them.
+	if err := s.AbandonCreate(ctx, "nothing", "job"); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := s.EndCreates(ctx, func(name string) bool { return name == "folder" }); err != nil || !slices.Equal(removed, []string{"nothing"}) {
+		t.Errorf("removed %v, %v", removed, err)
+	}
+	for name, want := range map[string]bool{"finished": true, "folder": true, "nothing": false} {
+		if exists, err := s.Exists(ctx, name); err != nil || exists != want {
+			t.Errorf("%s exists: %v, %v", name, exists, err)
+		}
+	}
+	if err := s.BeginCreateFrom(ctx, "nothing", "job", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.AbandonCreate(ctx, "nothing", "another"), s.RecordAlert(ctx, Alert{"host", "job", "job-failed"})); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := s.Exists(ctx, "nothing"); err != nil || !exists {
+		t.Errorf("another job's end takes the name: %v", err)
+	}
+	if recorded, err := s.Alerts(ctx); err != nil || !slices.Equal(recorded, []Alert{{"host", "job", "job-failed"}}) {
+		t.Errorf("the alerts are %v, %v", recorded, err)
 	}
 }

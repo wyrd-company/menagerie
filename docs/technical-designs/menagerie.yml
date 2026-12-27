@@ -427,13 +427,13 @@ proposed-design:
     lower-case letters, digits, `_` and `-`, starting with a letter or digit,
     at most 63 characters. A create is refused while Menagerie's data holds
     a workspace of that name, one listed as `no-folder` or being created
-    included, and while the template's current version has moved. The job
-    pins the template's current version and its commit for its whole run
+    included, and while the template's current version has moved. The request
+    pins the template's current version and its commit for the job's whole run
     and writes the workspace's data, with its template and selection and
-    marked as being created, when it starts, so discovery keeps it while
+    marked as being created, before the job starts, so discovery keeps it while
     the interview waits and the template it uses cannot be removed. The mark
-    ends when the job creates the folder. A create that ends before it
-    created the folder removes the workspace's data, and since a restart
+    ends when the job creates the folder. The data of a
+    create that is refused, or ends before it created the folder, is removed, and since a restart
     ends every job, a start removes each workspace marked as being created
     whose folder does not exist. After the interview completes, the workspace
     service creates a new folder
@@ -459,7 +459,7 @@ proposed-design:
     whose generation failed.
   upgrade-flow: >-
     An upgrade applies the current version of the workspace's template, which
-    the job pins with its commit when it starts. It is refused before any
+    the request pins with its commit for the job. It is refused before any
     job when the workspace has no registered template, when its applied
     version is that version or a newer one, and when the current version's
     tag has moved (see template-versions). A workspace whose applied version

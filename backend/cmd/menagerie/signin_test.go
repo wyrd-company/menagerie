@@ -20,11 +20,11 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
-	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/auth/authtest"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -100,15 +100,12 @@ func newMenagerie(t *testing.T) *menagerie {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	m.jobs = jobs.NewManager(ctx, jobs.Options{})
-	hosts, disconnect := connectAgent(ctx, agent.Options{Host: func() agentprotocol.Host { return host(&config.Config{}, root) }})
-	t.Cleanup(disconnect)
+	data := testData(t)
 	m.server = api.New(api.Options{
-		Hosts:      hosts,
-		Root:       root,
-		Data:       testData(t),
-		Status:     m.runtime,
-		Jobs:       m.jobs,
-		Operations: api.ContainerOperations(root, m.runtime),
+		Root:   root,
+		Data:   data,
+		Status: m.runtime,
+		Hosts:  controllertest.Connect(t, ctx, data, agent.Options{Jobs: m.jobs, Operations: agent.ContainerOperations(root, m.runtime)}),
 		UI: fstest.MapFS{
 			"index.html":    {Data: []byte("<!doctype html><title>ui-index</title>")},
 			"assets/app.js": {Data: []byte("ui-asset")},

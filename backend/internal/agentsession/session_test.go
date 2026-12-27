@@ -666,6 +666,206 @@ func TestARequestCanBeGivenUp(t *testing.T) {
 	})
 }
 
+// kept is a request that can be kept back, and what became of it.
+type kept struct {
+	asked atomic.Int32
+	err   error
+}
+
+// kept makes a request of the agent, whose arrival its answer counts, and has says decide
+// whether it is sent.
+func (s *Session) kept(ctx context.Context, says func() error) (k *kept, done chan struct{}) {
+	k, done = &kept{}, make(chan struct{})
+	go func() {
+		defer close(done)
+		_, k.err = CallIf(ctx, s, agentprotocol.CancelJob{JobID: jobA}, func() error { k.asked.Add(1); return says() })
+	}()
+	return k, done
+}
+
+// notSent checks that a request was kept back by an end, and that nobody was asked.
+func (k *kept) notSent(t *testing.T, because error) {
+	t.Helper()
+	if !errors.Is(k.err, ErrNotSent) || errors.Is(k.err, ErrEnded) || !strings.HasSuffix(k.err.Error(), because.Error()) {
+		t.Errorf("the request ended with %v, not because of %v", k.err, because)
+	}
+	if n := k.asked.Load(); n != 0 {
+		t.Errorf("it was decided %d times", n)
+	}
+}
+
+func counts(arrived *atomic.Int32) func(*agentRig) {
+	return func(a *agentRig) {
+		a.answer = func(context.Context, *Session, agentprotocol.Params) (agentprotocol.Result, error) {
+			arrived.Add(1)
+			return agentprotocol.CancelJobResult{}, nil
+		}
+	}
+}
+
+// TestARequestIsWrittenOnceItsSenderSaysSo has the sender look at what the other side
+// got, and say yes, or no. The session goes on after both.
+func TestARequestIsWrittenOnceItsSenderSaysSo(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		var arrived atomic.Int32
+		newAgent(t, over.dial(t, c.Controller, testHost), counts(&arrived))
+		s := c.session(t)
+		for want, says := range []error{errors.New("no"), nil} {
+			k, done := s.kept(t.Context(), func() error {
+				// Whatever was written has arrived by then.
+				time.Sleep(time.Second)
+				if n := arrived.Load(); n != 0 {
+					t.Error("the request is there before its sender has decided")
+				}
+				return says
+			})
+			<-done
+			synctest.Wait()
+			if k.err != says || k.asked.Load() != 1 || int(arrived.Load()) != want {
+				t.Errorf("the sender says %v: the request ended with %v, was decided %d times and arrived %d times", says, k.err, k.asked.Load(), arrived.Load())
+			}
+		}
+		if _, err := Call(t.Context(), s, agentprotocol.CancelJob{JobID: jobA}); err != nil {
+			t.Errorf("the next request: %v", err)
+		}
+		c.expect(t, "started")
+	})
+}
+
+// TestARequestIsNotSentAfterTheEnd ends a session before a request that can be kept back
+// is made, and while it waits for a line before it.
+func TestARequestIsNotSentAfterTheEnd(t *testing.T) {
+	t.Parallel()
+	removed := &GoodbyeError{agentprotocol.HostRemoved}
+	yes := func() error { return nil }
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		p := dialPeer(t, over.dial(t, c.Controller, testHost))
+		p.send(helloText)
+		p.read()
+		s := c.session(t)
+		// The other side reads nothing, so the writer waits with this.
+		go func() {
+			_, _ = Call(t.Context(), s, agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: longText(8 << 20), Submission: json.RawMessage(`{}`)})
+		}()
+		synctest.Wait()
+		ctx, stop := context.WithCancel(t.Context())
+		givenUp, up := s.kept(ctx, yes)
+		interrupted, ended := s.kept(t.Context(), yes)
+		synctest.Wait()
+		stop()
+		<-up
+		givenUp.notSent(t, context.Canceled)
+		c.End(testHost, agentprotocol.HostRemoved)
+		<-ended
+		interrupted.notSent(t, removed)
+		late, done := s.kept(t.Context(), yes)
+		<-done
+		late.notSent(t, removed)
+		// The writer can have the line by the end.
+		out := outgoing{ctx: t.Context(), sends: func() error { late.asked.Add(1); return nil }, decided: make(chan error, 1)}
+		if s.accepts(out) {
+			t.Error("a session that has ended accepts a line")
+		}
+		late.err = <-out.decided
+		late.notSent(t, removed)
+	})
+}
+
+// TestARequestIsNotSentForACallerWhoHasGivenUp makes requests in an open session whose
+// writer waits for a line, with a context that has ended before.
+func TestARequestIsNotSentForACallerWhoHasGivenUp(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		var arrived atomic.Int32
+		newAgent(t, over.dial(t, c.Controller, testHost), counts(&arrived))
+		s := c.session(t)
+		ctx, stop := context.WithCancel(t.Context())
+		stop()
+		for range 64 {
+			synctest.Wait()
+			k, done := s.kept(ctx, func() error { return nil })
+			<-done
+			k.notSent(t, context.Canceled)
+		}
+		synctest.Wait()
+		if n := arrived.Load(); n != 0 {
+			t.Errorf("%d requests arrived", n)
+		}
+		if _, err := Call(t.Context(), s, agentprotocol.CancelJob{JobID: jobA}); err != nil {
+			t.Errorf("the next request: %v", err)
+		}
+		c.expect(t, "started")
+	})
+}
+
+// TestARequestThatMayHaveArrivedIsUnknown ends the call's context, and then the session,
+// after the sender has said yes and before the first byte. The request can arrive all the same, beside the goodbye, but
+// no reply comes.
+func TestARequestThatMayHaveArrivedIsUnknown(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		newAgent(t, over.dial(t, c.Controller, testHost), func(a *agentRig) {
+			a.answer = func(ctx context.Context, _ *Session, _ agentprotocol.Params) (agentprotocol.Result, error) {
+				<-ctx.Done()
+				time.Sleep(time.Minute)
+				return nil, ctx.Err()
+			}
+		})
+		s := c.session(t)
+		ctx, stop := context.WithCancel(t.Context())
+		givenUp, up := s.kept(ctx, func() error { stop(); return nil })
+		<-up
+		if givenUp.err != context.Canceled || givenUp.asked.Load() != 1 {
+			t.Errorf("the request that was given up ended with %v, decided %d times", givenUp.err, givenUp.asked.Load())
+		}
+		k, done := s.kept(t.Context(), func() error { c.End(testHost, agentprotocol.HostRemoved); return nil })
+		<-done
+		if !errors.Is(k.err, ErrEnded) || errors.Is(k.err, ErrNotSent) || k.asked.Load() != 1 {
+			t.Errorf("the request ended with %v, decided %d times", k.err, k.asked.Load())
+		}
+	})
+}
+
+// TestTheEndAndADecisionAtOnce ends sessions as a request that can be kept back is made.
+// What arrived was decided, and what was not sent never arrives.
+func TestTheEndAndADecisionAtOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		c := newRig(t)
+		var arrived atomic.Int32
+		newAgent(t, c.Pipe(testHost), counts(&arrived))
+		kinds := map[string]int{}
+		for range 300 {
+			for len(c.Hosts()) == 0 {
+				time.Sleep(time.Second)
+			}
+			s, before := c.session(t), arrived.Load()
+			ends := make(chan struct{})
+			go func() { defer close(ends); c.End(testHost, agentprotocol.HostRemoved) }()
+			k, done := s.kept(t.Context(), func() error { return nil })
+			<-done
+			<-ends
+			synctest.Wait()
+			switch came := arrived.Load() - before; {
+			case k.err == nil && k.asked.Load() == 1 && came == 1:
+				kinds["answered"]++
+			case errors.Is(k.err, ErrNotSent) && k.asked.Load() == 0 && came == 0:
+				kinds["not sent"]++
+			case errors.Is(k.err, ErrEnded) && !errors.Is(k.err, ErrNotSent) && k.asked.Load() == 1 && came <= 1:
+				kinds["unknown"]++
+			default:
+				t.Fatalf("the request ended with %v, was decided %d times and arrived %d times", k.err, k.asked.Load(), came)
+			}
+		}
+		t.Log(kinds)
+	})
+}
+
 // TestAMessageThatDoesNotFitIsNotSent makes each kind of message one that is
 // larger than a line can be. Its sender learns it and the session goes on.
 func TestAMessageThatDoesNotFitIsNotSent(t *testing.T) {
@@ -682,6 +882,9 @@ func TestAMessageThatDoesNotFitIsNotSent(t *testing.T) {
 		answer := agentprotocol.AnswerJob{JobID: jobA, AnswerID: idB, Session: long}
 		if _, err := Call(t.Context(), s, answer); !errors.Is(err, agentprotocol.ErrTooLarge) {
 			t.Errorf("a request: %v", err)
+		}
+		if _, err := CallIf(t.Context(), s, answer, func() error { t.Error("it is decided"); return nil }); !errors.Is(err, agentprotocol.ErrTooLarge) {
+			t.Errorf("a request that can be kept back: %v", err)
 		}
 		report := event(1)
 		report.Event.Data = long

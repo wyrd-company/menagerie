@@ -6,7 +6,7 @@ package main
 // browser run (web/test/integrated). It is test-only: everything it starts
 // is disposable and every key is generated here; no credential is read.
 //
-//   - the workspace service composed by newHandler from a configuration file
+//   - the workspace service composed as run does from a configuration file
 //     loaded by config.Load, serving the built UI from web.FS
 //   - the real template service binary (MENAGERIE_TEMPLATE_SERVICE) on its
 //     Unix socket, and the generic sample template, tagged 1.0.0, on an
@@ -57,7 +57,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 	"github.com/wyrd-company/menagerie/web"
 )
@@ -185,13 +184,13 @@ runner-image: busybox:1.37
 	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
 		t.Fatal(err)
 	}
-	parts := throwawayContainers(ctx, cfg, root, docker, data, &opts)
+	parts := throwawayContainers(ctx, cfg, root, docker, &opts)
 	_, stopHooks, err := serveHooks(ctx, cfg.TemplateService.HookRunnerSocket, parts.hooks, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(stopHooks)
-	handler, err := newTestHandler(t, cfg, root, data, gitCredentials(cfg, nil), devcontainer.New(docker, opts), provisioning.Clients{}, manager, parts.hooks, parts.images)
+	handler, err := signedIn(composeServer(t, composition{cfg: cfg, root: root, data: data, runtime: devcontainer.New(docker, opts), jobs: manager, hooks: parts.hooks, images: parts.images}), cfg.OIDC)
 	if err != nil {
 		t.Fatal(err)
 	}

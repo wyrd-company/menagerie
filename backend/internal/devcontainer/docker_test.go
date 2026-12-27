@@ -35,7 +35,9 @@ import (
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/wyrd-company/devcontainer-builder/pkg/host/dockercompose"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
@@ -657,8 +659,9 @@ func TestWorkspaceListShowsOnlyRootFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := jobs.NewManager(h.ctx, jobs.Options{})
-	srv := httptest.NewServer(api.New(api.Options{Root: root, Data: testData(t), Status: h.rt, Jobs: manager, Operations: api.ContainerOperations(root, h.rt)}))
+	data := testData(t)
+	hosts := controllertest.Connect(t, h.ctx, data, agent.Options{Jobs: jobs.NewManager(h.ctx, jobs.Options{}), Operations: agent.ContainerOperations(root, h.rt)})
+	srv := httptest.NewServer(api.New(api.Options{Root: root, Data: data, Status: h.rt, Hosts: hosts}))
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/api/workspaces")
 	if err != nil {

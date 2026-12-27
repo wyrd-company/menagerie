@@ -1,0 +1,367 @@
+// ---
+// relationships:
+//   implements: controller-and-agents
+//   references: workspace-api
+// ---
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/retry"
+)
+
+// state is where a job is at the controller, by its name in the table of the
+// package documentation. The tests make their cases from that table.
+type state string
+
+const (
+	gone       state = "gone"
+	chosen     state = "chosen"
+	sent       state = "sent"
+	told       state = "told"
+	toldEnded  state = "told-ended"
+	shown      state = "shown"
+	cancelling state = "cancelling"
+	cancelled  state = "cancelled"
+	unanswered state = "unanswered"
+	ended      state = "ended"
+)
+
+// known says that the API shows the job.
+func (s state) known() bool {
+	return s == shown || s == cancelling || s == cancelled || s.over()
+}
+
+// over says that the job has ended, and that its name is given back.
+func (s state) over() bool { return s == unanswered || s == ended }
+
+// unsent says that this takes the agent away from a job whose command was never sent:
+// no agent has the job, and none gets it.
+func (s state) unsent(h happening) bool { return s == chosen && (h == isCut || h == restarts) }
+
+// happening is what can happen to a job, by its name in the table. What says
+// nothing of the job by itself, such as the return of its agent, is not one.
+type happening string
+
+const (
+	isAsked       happening = "is asked for"
+	cannotBeSent  happening = "is asked for, host away; cannot be prepared"
+	isSent        happening = "is sent"
+	isRefused     happening = "refused; cannot be carried"
+	isOutdated    happening = "outdated"
+	isCut         happening = "cut"
+	isNamed       happening = "named as running"
+	isNamedEnded  happening = "named as ended"
+	restarts      happening = "restarts"
+	getsEvent     happening = "its next event"
+	getsEnd       happening = "its end"
+	getsResult    happening = "its success; its failure"
+	isToAnswer    happening = "is to be answered"
+	isToCancel    happening = "is to be cancelled"
+	saysCancelled happening = "cancelled"
+	refusesCancel happening = "not cancelled"
+	runsLong      happening = "runs too long"
+)
+
+// happened is one happening with what belongs to it.
+type happened struct {
+	h happening
+	// event is that of getsEvent, getsEnd and getsResult, which happen only when
+	// it is the job's next one.
+	event jobs.Event
+	// refusal is why, of cannotBeSent, isRefused, isOutdated and refusesCancel.
+	refusal error
+	// asker gets what isToAnswer and isToCancel come to.
+	asker chan<- error
+	// operation is the job's, where who tells of it says so.
+	operation string
+	// session is the one that the refusal of isOutdated came on.
+	session *agentsession.Session
+}
+
+// after is the table of the package documentation: the state a job is in after
+// something happened to it.
+func (s state) after(h happening) state {
+	if s.unsent(h) {
+		return gone
+	}
+	switch h {
+	case isAsked:
+		return chosen
+	case isSent:
+		if s == chosen {
+			return sent
+		}
+	case cannotBeSent, isRefused:
+		if !s.known() {
+			return gone
+		}
+	case isOutdated:
+		// The agent has decided nothing, and it would have answered otherwise if it
+		// had started the job before.
+		if s == sent {
+			return chosen
+		}
+	case isNamed:
+		if s == gone {
+			return told
+		}
+	case isNamedEnded:
+		if s == gone || s == told {
+			return toldEnded
+		}
+	case restarts:
+		if s == gone || s == toldEnded {
+			return gone
+		}
+		return ended
+	case getsEvent:
+		if !s.known() {
+			return shown
+		}
+	case getsEnd:
+		if s == cancelling {
+			return unanswered
+		}
+		return ended
+	case getsResult:
+		return ended
+	case isToCancel:
+		return cancelling
+	case saysCancelled:
+		if s == cancelling {
+			return cancelled
+		} else if s == unanswered {
+			return ended
+		}
+	case refusesCancel:
+		if s == cancelling {
+			return shown
+		} else if s == unanswered {
+			return ended
+		}
+	}
+	return s
+}
+
+// refuses is why a manager cannot have h of a job in s, nil when they can, or when
+// h is nothing that a manager asks. away says that the job's host is.
+func (s state) refuses(h happening, away bool) error {
+	switch {
+	case h != isToAnswer && h != isToCancel:
+		return nil
+	case !s.known():
+		return ErrNoJob
+	case s != shown && (s != cancelling || h == isToCancel):
+		return ErrNotWaiting
+	case away:
+		return ErrOffline
+	}
+	return nil
+}
+
+// releases says whether the name a create reserved is given back before this
+// happens.
+func (s state) releases(h happening) bool {
+	return h == isRefused && !s.known() || s.unsent(h) || h == getsEnd || h == getsResult || h == restarts && s == cancelled
+}
+
+// stays says that the policies that the job was to apply stay queued, because no
+// agent decided it.
+func (x happened) stays(from state) bool {
+	var refused *agentprotocol.Error
+	return x.h == cannotBeSent || from.unsent(x.h) || errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy
+}
+
+// KindAgentRestarted is the error kind of a job whose agent's process ended.
+const KindAgentRestarted = "agent-restarted"
+
+const kindWorkspaceBusy = "workspace-busy"
+
+// lost is the result of a job whose agent restarted. The agent had said how a
+// cancelled one ended.
+func (s state) lost() jobs.ResultData {
+	if s == cancelled {
+		return jobs.ResultData{State: jobs.Ended}
+	}
+	return jobs.ResultData{State: jobs.Failed, Error: &jobs.Error{
+		Kind:    KindAgentRestarted,
+		Message: "the agent of the workspace's host restarted, so what the job had done by then is not known; look at the workspace before you run it again",
+	}}
+}
+
+// happen moves a job on. It never waits for the database: what has to be stored
+// first holds the job, and what happens to it meanwhile follows in its order. It is
+// false for a job that is forgotten by now, and for a command that is not to be sent
+// any more.
+func (c *Controller) happen(job *Job, x happened) bool {
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	if job.held != nil && x.h == isSent {
+		// What holds the job ends it.
+		return false
+	}
+	if job.held != nil {
+		job.held = append(job.held, x)
+		return true
+	}
+	return c.take(job, x)
+}
+
+// take is the one place where a job's state changes, where it is decided whether a
+// manager can have something of it, and where what follows from a change begins.
+// The job's lock is held.
+func (c *Controller) take(job *Job, x happened) bool {
+	if job.forgotten {
+		if x.asker != nil {
+			x.asker <- ErrNoJob
+		}
+		return false
+	}
+	from := job.state
+	if x.h == isSent && from.over() {
+		return false
+	}
+	if x.event.ID != 0 && (from.over() || x.event.ID != job.next()) {
+		// It comes again, or what is before it does.
+		if from == gone {
+			c.forget(job)
+		}
+		return true
+	}
+	if job.operation == "" {
+		job.operation = x.operation
+	}
+	if err := from.refuses(x.h, c.at(job) == nil); err != nil {
+		x.asker <- err
+		return true
+	}
+	if from.releases(x.h) && job.operation == agentprotocol.OperationCreate && !job.released {
+		c.release(job, x)
+		return true
+	}
+
+	to := from.after(x.h)
+	if x.h == restarts && to.over() && !from.over() {
+		// The agent's clock says nothing of the end, so what ran until then is
+		// not known.
+		job.since, job.open = time.Time{}, time.Time{}
+		raw, _ := json.Marshal(from.lost())
+		x.event = jobs.Event{ID: job.next(), At: time.Now(), Type: jobs.EventResult, Data: raw}
+	}
+	job.state = to
+	var raised []due
+	if x.event.ID != 0 {
+		raised = job.append(x.event, c.opened(job, x.event))
+	}
+	if x.h == runsLong && job.judged(c.at(job)) {
+		raised = job.warn(job.ran + time.Since(job.open))
+	}
+	for _, a := range raised {
+		c.alert(job.host, a)
+	}
+
+	// Who waits.
+	if !from.known() && to == gone {
+		job.refusal, job.stays = x.refusal, x.stays(from)
+		if from.unsent(x.h) {
+			job.refusal = ErrOffline
+		}
+	}
+	if !from.known() && (to.known() || to == gone) {
+		close(job.decided)
+	}
+	if to.over() && !from.over() {
+		close(job.done)
+	}
+	if job.canceller != nil && (to == shown || to == ended) {
+		job.canceller <- job.howCancelled(from, x)
+		job.canceller = nil
+	}
+
+	// What the controller does now.
+	switch x.h {
+	case isAsked:
+		c.list(job)
+		job.created = time.Now()
+		s := job.session
+		c.spawn(func() { c.sendStart(job, s) })
+	case isOutdated:
+		if to == chosen {
+			// The next one has the present assignment. Only another job that ends
+			// while it is on its way makes that one old too.
+			c.opts.Logf("menagerie: the command of job %s is sent again: %v", job.id, x.refusal)
+			pause := min(job.outdated*100*time.Millisecond, 5*time.Second)
+			job.outdated++
+			job.session = x.session
+			c.spawn(func() {
+				select {
+				case <-time.After(pause):
+					c.sendStart(job, x.session)
+				case <-c.ctx.Done():
+				}
+			})
+		}
+	case isToAnswer:
+		x.asker <- nil
+	case isToCancel:
+		job.canceller = x.asker
+		c.spawn(func() { c.sendCancel(job) })
+	}
+	if to == gone {
+		c.forget(job)
+	}
+	c.watch(job)
+	if to.over() && !from.over() || from == toldEnded && to == gone {
+		c.policies.try(job.workspace)
+	}
+	return true
+}
+
+// howCancelled is what a request to cancel the job came to, once it is known: it
+// was cancelled when the agent says so and it ended so.
+func (j *Job) howCancelled(from state, x happened) error {
+	switch {
+	case x.h == refusesCancel:
+		return x.refusal
+	case j.view.State == jobs.Ended && (from == cancelled || x.h == saysCancelled):
+		return nil
+	}
+	return ErrNotWaiting
+}
+
+// release gives back the name that the job reserved for its create, unless it made
+// the folder, and then has x happen, and what came meanwhile. The controller's
+// context is that of the change, and not a session's or a request's: a job
+// outlives them.
+func (c *Controller) release(job *Job, x happened) {
+	job.held = []happened{x}
+	c.spawn(func() {
+		if err := retry.Until(c.ctx, c.logged("releasing the name of workspace "+job.workspace), func(ctx context.Context) error {
+			return c.opts.Data.AbandonCreate(ctx, job.workspace, job.id)
+		}); err != nil {
+			// The controller stops. The next one gets the end again.
+			return
+		}
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		held := job.held
+		job.held, job.released = nil, true
+		for _, x := range held {
+			c.take(job, x)
+		}
+	})
+}
+
+// logged returns a Retry's log of what is tried.
+func (c *Controller) logged(what string) func(error) {
+	return func(err error) { c.opts.Logf("menagerie: %s, which is tried again: %v", what, err) }
+}

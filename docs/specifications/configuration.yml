@@ -126,9 +126,14 @@ description: >-
   raised, so a job's `job-long-running` alert is posted before its
   `job-failed` alert. Delivery never delays or fails a job: an alert
   raised while the queue is full is dropped with a log line. Each alert
-  gets one attempt with a 10 second time limit; a redirect ends the
-  attempt and is not followed. At shutdown the service waits at most
-  10 seconds for the queue, and logs each alert it drops. A failed attempt
+  gets one attempt with a 10 second time limit, and a second one only when the
+  service stopped before it recorded the first; a redirect ends the
+  attempt and is not followed. An alert that was sent before the service started again
+  takes no place in the queue. At shutdown the service waits at most
+  10 seconds for the queue and for the record of each attempt, and logs each alert it
+  drops. An alert dropped
+  without an attempt is raised again when the service starts again and the job's
+  agent still knows the job. A failed attempt
   writes one line to the service log that names only the failure:
   `timeout`, `transport error`, `redirect refused`, `status {code}` or
   `shutting down`. The URL can carry a credential, so it never appears in
@@ -276,7 +281,7 @@ validation-criteria: >-
   `scripts/prove-template-registry-guards.py` breaks the guards of template registration and upgrade checks in turn and requires their tests to fail.
   The `templateservice` tagged `TestAHiddenPasswordReachesNoChannel` checks that registration refuses an address containing a password and that the password appears in no reply, data, log or Git request.
   `go test ./backend/cmd/menagerie/` checks that startup refuses the removed `templates` key and tells the operator to remove it because templates are registered in the web interface. It checks that `local-env` reaches the
-  devcontainer runtime, that `job-limits` and `alerts` reach the jobs
-  manager, that `github-app` gives backups on its server a write token
+  devcontainer runtime, that `job-limits` reach the agent's jobs and
+  `alerts` the controller, that `github-app` gives backups on its server a write token
   and the hook runner socket's credential route read tokens, and that
   every App of `github-apps` is composed in order.

@@ -26,7 +26,9 @@ type Report interface {
 
 // Hello is an agent's first message. Encode adds the protocol version.
 type Hello struct {
-	Host Host `json:"host"`
+	// At is the agent's time as it sends this, by the clock of its jobs' events.
+	At   time.Time `json:"at"`
+	Host Host      `json:"host"`
 	// Jobs are the jobs the agent's process knows, ended ones included.
 	Jobs []Job `json:"jobs"`
 	// AssignmentRevision is the revision of the assignments the agent stored,
@@ -114,6 +116,11 @@ func (Reply) messageType() string           { return "reply" }
 func (Inventory) report()       {}
 func (WorkspaceReport) report() {}
 func (JobEvent) report()        {}
+
+// KindAssignmentOutdated refuses a start-job whose assignment is older than what a
+// job has changed since. It decides nothing, and the controller sends the command
+// again with the workspace's present assignment, so it reaches no manager.
+const KindAssignmentOutdated = "assignment-outdated"
 
 // Error is a refusal, with the kind and message the workspace API answers
 // with.
@@ -256,6 +263,20 @@ type ParamsFor[R Result] interface {
 
 // Result is what a request's answer holds.
 type Result interface{ result() }
+
+// The operations of the workspace API, as a StartJob names them.
+const (
+	OperationCreate        = "create"
+	OperationStart         = "start"
+	OperationStop          = "stop"
+	OperationRebuild       = "rebuild"
+	OperationUpgrade       = "upgrade"
+	OperationCommit        = "commit"
+	OperationApplyBranch   = "apply-branch"
+	OperationApplyPolicies = "apply-policies"
+	OperationMoveBackup    = "move-backup"
+	OperationDelete        = "delete"
+)
 
 // StartJob starts a job. An agent that knows JobID answers as it did the
 // first time. The error workspace-busy has ActiveJobID.

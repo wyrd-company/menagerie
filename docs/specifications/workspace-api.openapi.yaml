@@ -622,7 +622,7 @@ paths:
   /api/jobs:
     get:
       operationId: listJobs
-      summary: Every job of this process, newest first.
+      summary: Every job of this process and of the connected hosts, newest first.
       responses:
         "200":
           description: Jobs.
@@ -691,7 +691,7 @@ paths:
       summary: Answer the current batch of an interview job.
       description: >-
         Accepted only while the job is waiting-for-answers, one answer at a
-        time. The body carries the whole session and has no size bound. The reply is also appended to the job as an interview event.
+        time. The body carries the whole session. Its only bound is the 64 MiB of a message to the workspace's host, past which it is refused as `answer-too-large` and the job keeps waiting. The reply is also appended to the job as an interview event.
         A template service refusal keeps its status and kind and the job
         keeps waiting.
       requestBody:
@@ -712,6 +712,8 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
         "409":
+          $ref: "#/components/responses/Error"
+        "413":
           $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/Error"
@@ -738,6 +740,9 @@ paths:
           description: The job is not a create waiting for answers (job-not-waiting).
           $ref: "#/components/responses/Error"
         "500":
+          $ref: "#/components/responses/Error"
+        "503":
+          description: The workspace's host is not connected (host-offline).
           $ref: "#/components/responses/Error"
   /api/jobs/{id}/events:
     parameters:
@@ -1328,6 +1333,7 @@ components:
           type: string
           examples:
             - timed-out
+            - agent-restarted
             - operation-failed
             - initialize-command-failed
             - registry-credentials-unavailable
@@ -1523,7 +1529,7 @@ components:
               type: string
             activeJobId:
               type: string
-              description: Present with workspace-busy.
+              description: Present with workspace-busy, when that job can be opened.
             check:
               type: string
               description: >-

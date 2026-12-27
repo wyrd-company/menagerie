@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
@@ -38,16 +39,13 @@ type StatusSource interface {
 
 // Options compose a Server.
 type Options struct {
-	Hosts *controller.Controller
-	Root  *workspace.Root
+	Root *workspace.Root
 	// Data is Menagerie's data, which the workspace list joins to the folders.
-	Data       *store.Store
-	Status     StatusSource
-	Jobs       *jobs.Manager
-	Operations Operations
-	// Interviews takes answers for interview jobs. Nil takes none.
-	Interviews        Interviews
-	Policies          PolicySource
+	Data   *store.Store
+	Status StatusSource
+	// Hosts runs every job, on the host of its workspace, has the jobs of every
+	// host, and answers what else needs a host.
+	Hosts             *controller.Controller
 	PolicyApplication PolicyApplication
 	Provisioned       bool
 	// Registry registers and changes templates.
@@ -211,39 +209,43 @@ type workspaceRow struct {
 	ActiveJob    *activeJob `json:"activeJob"`
 }
 
+// discover joins the workspace folders to Menagerie's data and returns them, and
+// the workspaces whose folder is gone that still hold a name or a key. A folder
+// found for the first time joins the registered template its applied record's
+// source names.
+func (s *Server) discover(ctx context.Context) (folders, noFolder []string, err error) {
+	folders, err = s.opts.Root.Names()
+	if err != nil {
+		return nil, nil, &RequestError{Status: http.StatusInternalServerError, Kind: "workspace-root-unreadable", Message: err.Error()}
+	}
+	unknown, err := s.opts.Data.Unknown(ctx, folders)
+	if err != nil {
+		return nil, nil, err
+	}
+	if noFolder, err = s.opts.Data.Discover(ctx, folders); err != nil {
+		return nil, nil, err
+	}
+	if s.opts.AppliedRecord == nil || len(unknown) == 0 {
+		return folders, noFolder, nil
+	}
+	_, err = s.opts.Data.JoinTemplates(ctx, unknown, func(name string) (string, func(store.Template) store.AppliedVersion) {
+		folder, err := s.opts.Root.Folder(name)
+		if err != nil {
+			return "", nil
+		}
+		return s.opts.AppliedRecord(folder)
+	})
+	return folders, noFolder, err
+}
+
 // listWorkspaces lists the workspace folders, each joined to its container and
 // to its workspace in Menagerie's data, and the workspaces whose folder is gone
 // that still hold a name or a key, as no-folder.
 func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
-	names, err := s.opts.Root.Names()
+	names, noFolder, err := s.discover(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "workspace-root-unreadable", Message: err.Error()})
+		s.writeRequestError(w, err)
 		return
-	}
-	unknown, err := s.opts.Data.Unknown(r.Context(), names)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	noFolder, err := s.opts.Data.Discover(r.Context(), names)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	// A folder listed for the first time joins the registered template
-	// its applied record's source names.
-	if s.opts.AppliedRecord != nil && len(unknown) > 0 {
-		_, err := s.opts.Data.JoinTemplates(r.Context(), unknown, func(name string) (string, func(store.Template) store.AppliedVersion) {
-			folder, err := s.opts.Root.Folder(name)
-			if err != nil {
-				return "", nil
-			}
-			return s.opts.AppliedRecord(folder)
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-			return
-		}
 	}
 	rows := make([]workspaceRow, 0, len(names)+len(noFolder))
 	for _, name := range names {
@@ -327,21 +329,20 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 
 // withJob names the workspace's unfinished job on its row.
 func (s *Server) withJob(row workspaceRow) workspaceRow {
-	if job, ok := s.opts.Jobs.Active(row.Name); ok {
-		snap := job.Snapshot()
+	if snap, ok := s.opts.Hosts.Active(row.Name); ok {
 		row.ActiveJob = &activeJob{JobID: snap.JobID, Operation: snap.Operation, State: snap.State}
 	}
 	return row
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string][]jobs.Snapshot{"jobs": s.opts.Jobs.List()})
+	writeJSON(w, http.StatusOK, map[string][]jobs.Snapshot{"jobs": s.opts.Hosts.List()})
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
-	job, ok := s.opts.Jobs.Get(r.PathValue("id"))
+	job, ok := s.opts.Hosts.Get(r.PathValue("id"))
 	if !ok {
-		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: "no job with this id in this process"})
+		s.writeRequestError(w, controller.ErrNoJob)
 		return
 	}
 	writeJSON(w, http.StatusOK, job.Snapshot())
@@ -365,43 +366,30 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, apiError{Kind: "invalid-request", Message: "request body must hold exactly one JSON document"})
 		return
 	}
-	if req.Operation != OperationCreate && req.Policies != nil {
+	if req.Operation != agentprotocol.OperationCreate && req.Policies != nil {
 		s.writeRequestError(w, &RequestError{400, "invalid-request", "policies is only accepted for create."})
 		return
 	}
-	if req.BackupRepositoryID != "" && req.Operation != OperationCreate && req.Operation != OperationMoveBackup {
+	if req.BackupRepositoryID != "" && req.Operation != agentprotocol.OperationCreate && req.Operation != agentprotocol.OperationMoveBackup {
 		s.writeRequestError(w, &RequestError{400, "invalid-request", "backupRepositoryId is only accepted for create and move-backup."})
 		return
 	}
-	if req.Operation == OperationCreate {
-		if err := s.createPolicies(r.Context(), req); err != nil {
+	asked := jobRequest{JobRequest: req}
+	if req.Operation == agentprotocol.OperationCreate {
+		allowed, err := s.createPolicies(r.Context(), req)
+		if err != nil {
 			s.writeRequestError(w, err)
 			return
 		}
+		asked.allowed = allowed
 	}
-	op, ok := s.opts.Operations[req.Operation]
-	if !ok {
+	if _, ok := operations[req.Operation]; !ok {
 		writeError(w, http.StatusBadRequest, apiError{Kind: "unknown-operation", Message: "operation " + quote(req.Operation) + " is not available"})
 		return
 	}
-	runner, err := op(req)
+	job, err := s.start(r.Context(), asked)
 	if err != nil {
-		var re *RequestError
-		if errors.As(err, &re) {
-			writeError(w, re.Status, apiError{Kind: re.Kind, Message: re.Message})
-			return
-		}
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	job, err := s.opts.Jobs.Start(req.Workspace, req.Operation, runner)
-	var busy *jobs.BusyError
-	if errors.As(err, &busy) {
-		writeError(w, http.StatusConflict, apiError{Kind: "workspace-busy", Message: busy.Error(), ActiveJobID: busy.ActiveJobID})
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
+		s.writeRequestError(w, err)
 		return
 	}
 	w.Header().Set("Location", "/api/jobs/"+job.ID())

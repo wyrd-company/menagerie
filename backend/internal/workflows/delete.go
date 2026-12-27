@@ -13,25 +13,27 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 )
 
-// delete validates a delete request. It changes nothing. A workspace whose
-// folder is gone and that still holds a name or a key in Menagerie's data,
-// listed as no-folder, is deleted too.
-func (w *Workflows) delete(req api.JobRequest) (jobsRunner, error) {
-	folder, err := api.ExistingFolder(w.opts.Root, req.Workspace)
-	var missing *api.RequestError
-	if errors.As(err, &missing) && missing.Kind == api.KindWorkspaceNotFound {
-		held, heldErr := w.opts.Data.Held(context.Background(), req.Workspace)
+// delete checks a delete. It changes nothing. A workspace whose folder is gone
+// and that still holds a name or a key in Menagerie's data, listed as no-folder,
+// is deleted too.
+func (w *Workflows) delete(ctx context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	name := command.Assignment.Workspace
+	folder, err := agent.ExistingFolder(w.opts.Root, name)
+	var missing *agentprotocol.Error
+	if errors.As(err, &missing) && missing.Kind == agent.KindWorkspaceNotFound {
+		held, heldErr := w.opts.Data.Held(ctx, name)
 		if heldErr != nil {
 			return nil, heldErr
 		}
 		if !held.Empty() {
-			folder, err = w.opts.Root.FolderPath(req.Workspace)
+			folder, err = w.opts.Root.FolderPath(name)
 		}
 	}
 	if err != nil {
@@ -39,12 +41,12 @@ func (w *Workflows) delete(req api.JobRequest) (jobsRunner, error) {
 	}
 	return func(ctx context.Context, run *jobs.Run) error {
 		err := w.opts.Runtime.Delete(ctx, folder, run, func(ctx context.Context) error {
-			return w.saveBeforeDelete(ctx, run, folder, req.Workspace)
+			return w.saveBeforeDelete(ctx, run, folder, name, w.backups(command.Assignment))
 		})
 		if err != nil && !nothingRemoved(err) {
 			fmt.Fprintln(run.Log(""), "the delete did not finish, and what it removed stays removed; delete the workspace again to continue")
 		}
-		return api.ContainerFailure(err)
+		return agent.ContainerFailure(err)
 	}, nil
 }
 
@@ -60,7 +62,7 @@ func nothingRemoved(err error) bool {
 
 // saveBeforeDelete commits and backs up what the backup can hold. A folder with
 // no applied record has no backup.
-func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder, name string) error {
+func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder, name string, to backups) error {
 	if _, err := os.Lstat(filepath.Join(folder, backup.RecordName)); errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintln(run.Log(""), "the folder has no applied record, so it has no backup")
 		return nil
@@ -78,7 +80,7 @@ func (w *Workflows) saveBeforeDelete(ctx context.Context, run *jobs.Run, folder,
 		fmt.Fprintf(run.Log(""), "nothing to commit; branch %s is at %s\n", name, commit.Hash)
 	}
 	run.Phase("backup")
-	if err := push(ctx, w.opts.Remotes, folder, name, run); err != nil {
+	if err := push(ctx, to, folder, name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace failed; branch %s is at %s; nothing was removed", name, commit.Hash)}
 	}
 	return nil

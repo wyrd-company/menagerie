@@ -24,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -187,6 +188,14 @@ func NormalKey(publicKey string) (string, bool) {
 		return "", false
 	}
 	return authorized(parsed), true
+}
+
+// Assigned is the credential an agent is told of as c, nil for none.
+func Assigned(c *agentprotocol.Credential) store.Credential {
+	if c == nil {
+		return store.Credential{}
+	}
+	return store.Credential{App: c.GitHubApp, Key: c.SSHKey}
 }
 
 // NormalCredential is c with its key in the form a credential records, or

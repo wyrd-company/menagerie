@@ -15,38 +15,53 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
-	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // localHost is the name of the host of the agent in this process.
 const localHost = "local"
 
-// connectAgent starts the controller and the agent of this process and connects
-// them over a pipe in memory. disconnect ends their session and returns when its
-// last call has, before anything the calls use is closed.
-func connectAgent(ctx context.Context, opts agent.Options) (c *controller.Controller, disconnect func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	ready := make(chan struct{})
-	var first sync.Once
-	c = controller.New(ctx, controller.Options{
-		Version: version(), Logf: log.Printf,
-		WorkspaceHost: func(context.Context, string) (string, error) { return localHost, nil },
-		Started:       func(context.Context, *agentsession.Session) { first.Do(func() { close(ready) }) },
-	})
-	var running sync.WaitGroup
-	running.Go(func() { agent.New(opts).Run(ctx, c.Pipe(localHost)) })
-	select {
-	case <-ready:
-	case <-ctx.Done():
+// controllerOptions compose the controller, whose alerts go to webhook, nil for
+// none.
+func controllerOptions(cfg *config.Config, data *store.Store, webhook *alerts.Webhook) controller.Options {
+	opts := controller.Options{Version: version(), WorkspaceHost: func(context.Context, string) (string, error) { return localHost, nil }, Data: data, Logf: log.Printf}
+	if webhook != nil {
+		opts.Alerts, opts.LongRunning = webhook, cfg.Alerts.LongRunning.Value()
 	}
-	return c, func() {
-		cancel()
+	return opts
+}
+
+// connectAgent starts the controller and the agent of this process, whose jobs
+// run in ctx, and returns once they are connected over a pipe in memory.
+// disconnect ends their session and returns when its last call has, before
+// anything the calls use is closed. The end of ctx does not end the session, so
+// that the controller hears how the jobs it cancels end.
+func connectAgent(ctx context.Context, ofController controller.Options, ofAgent agent.Options) (c *controller.Controller, disconnect func(), err error) {
+	connected, end := context.WithCancel(context.WithoutCancel(ctx))
+	if c, err = controller.New(connected, ofController); err != nil {
+		end()
+		return nil, nil, err
+	}
+	// Its jobs change the data that the controller's assignments come from.
+	ofAgent.Assigned = func(ctx context.Context, workspace string) (agentprotocol.Assignment, error) {
+		return controller.Assignment(ctx, ofController.Data, workspace)
+	}
+	var running sync.WaitGroup
+	running.Go(func() { agent.New(ctx, ofAgent).Run(connected, c.Pipe(localHost)) })
+	disconnect = func() {
+		end()
 		running.Wait()
 		c.Wait()
 	}
+	if err := c.AwaitHost(ctx, localHost); err != nil {
+		disconnect()
+		return nil, nil, err
+	}
+	return c, disconnect, nil
 }
 
 // host is what this process's host is.

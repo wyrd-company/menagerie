@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -38,6 +39,10 @@ const Subsystem = "menagerie-agent"
 
 // MaxLine is the most bytes a message can have, without the line's end.
 const MaxLine = 64 << 20
+
+// MaxValue is the most bytes an opaque value can have so that the message that
+// carries it, an event of a job or a reply, has no more than MaxLine.
+const MaxValue = MaxLine - 64<<10
 
 // ErrTooLarge means a message has more than MaxLine bytes.
 var ErrTooLarge = errors.New("the message is larger than 64 MiB")
@@ -440,6 +445,18 @@ var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // ValidName reports whether name can be a host's name.
 func ValidName(name string) bool { return namePattern.MatchString(name) }
+
+// workspacePattern is the form of a workspace's name.
+var workspacePattern = regexp.MustCompile(`^[^./\x00][^/\x00]*$`)
+
+// maxWorkspaceName is the most characters a workspace's name can have.
+const maxWorkspaceName = 255
+
+// ValidWorkspaceName reports whether a message can name the workspace. A folder
+// whose name is no text in UTF-8 is a workspace that none can.
+func ValidWorkspaceName(name string) bool {
+	return utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxWorkspaceName && workspacePattern.MatchString(name)
+}
 
 // NewID returns an identifier no other sender chose.
 func NewID() string {
