@@ -29,23 +29,21 @@ The guards, by the requirement they keep:
   commit is, or descends from, its applied commit, at the recorded commit,
   and fails as template-refused otherwise, also when no commit is known or
   the reply has no descent; with no recorded commit it pins the commit the
-  answer approved, and records the applied record's commit only when it is
-  a full object id.
+  answer approved. The applied version is then what the applied record says.
 - apply: Apply branch refuses, as not-applicable with nothing changed, a
   record of a workspace with no registered template, a removed, linked,
   oversized or unreadable record, a record the one rule gives no version,
   the moved current version, an older version, and an unknown applied
-  version whose record's commit does not descend or is not known; and
-  records a forward record's version.
+  version whose record's commit does not descend or is not known.
 - record: one rule gives every applied version taken from a record: of the
   template's source, at a full object id, the found version whose tag is
   at that commit, the ref's when the ref is a version, else the newest
-  there; a join or the import keeps the commit alone otherwise, only of the
-  template's source and a full object id; a refusal quotes the record's
-  ref and commit short.
+  there; a report, a join or the import keeps the commit alone otherwise,
+  only of the template's source and a full object id; a refusal quotes the
+  record's ref and commit short.
 - import: the first start records each workspace's applied version from
-  its record once, keeping a known one; a start imports the applied
-  versions and checks every template with no request.
+  its record, keeping a known one; a start checks every template with no
+  request.
 
 Each mutation changes one guard in place, and every test it names must
 fail by its own assertion: for a Go test, the last _test.go:N: line of the
@@ -101,21 +99,20 @@ TESTS = {
     "upgrade-records": ("./backend/internal/workflows", "TestAnAppliedUpgradeRecordsThePinnedVersion"),
     "apply-unavailable": ("./backend/internal/workflows", "TestApplyBranchWithNoAnswerOnDescentAppliesNothing"),
     "apply-forward": ("./backend/internal/workflows", "TestApplyBranchMovesTheAppliedRecordOnlyForward"),
-    "one-rule": ("./backend/internal/registry", "TestOneRuleGivesTheVersionOfARecord"),
-    "quote-short": ("./backend/internal/registry", "TestARecordsValuesAreQuotedShort"),
+    "one-rule": ("./backend/internal/applied", "TestOneRuleGivesTheVersionOfARecord"),
+    "quote-short": ("./backend/internal/applied", "TestARecordsValuesAreQuotedShort"),
     "registration-join": ("./backend/internal/registry", "TestARegistrationAndACheckGiveTheVersionAtTheRecordsCommit"),
     "discovery-join": ("./backend/internal/api", "TestAWorkspaceListedForTheFirstTimeJoinsItsTemplateWhichItsUseKeeps"),
-    "import-once": ("./backend/internal/registry", "TestTheFirstStartImportsEachWorkspacesAppliedVersionOnce"),
-    "import-found": ("./backend/internal/registry", "TestTheAppliedImportTakesTheFoundVersionAtTheRecordsCommit"),
+    "import-applied": ("./backend/internal/firststart", "TestEachWorkspacesAppliedVersionIsImported"),
     "unknown-completes": ("./backend/internal/store", "TestAnUnknownAppliedVersionIsCompletedFromItsCommit"),
-    "start-imports": ("./backend/cmd/menagerie", "TestAFirstStartImportsTheAppliedVersions"),
     "start-checks": ("./backend/cmd/menagerie", "TestAStartChecksTheTemplatesWithNoRequest"),
 }
 
 VERSIONS = "backend/internal/registry/versions.go"
 REGISTRY = "backend/internal/registry/registry.go"
-APPLIED = "backend/internal/registry/applied.go"
-IMPORT = "backend/internal/registry/appliedimport.go"
+APPLIED = "backend/internal/applied/applied.go"
+IMPORT = "backend/internal/firststart/firststart.go"
+TEMPLATE_CHECKS = "backend/internal/templatecheck/checks.go"
 TEMPLATES = "backend/internal/store/templates.go"
 API = "backend/internal/api/templates.go"
 REQUESTS = "backend/internal/api/requests.go"
@@ -124,6 +121,7 @@ APPLY = "backend/internal/workflows/applybranch.go"
 PLAN = "backend/internal/backup/apply.go"
 CLIENT = "backend/internal/templates/client.go"
 MAIN = "backend/cmd/menagerie/main.go"
+NAMES = "backend/internal/controller/names.go"
 CHECK = "template-service/src/templates.rs"
 CHOICES = "web/src/api/versions.ts"
 SCREEN = "web/src/screens/Templates.tsx"
@@ -134,11 +132,9 @@ SWEEP = {
     "descent-at-the-recorded-commit": "W06",
     "record-version-at-the-records-commit": "P10",
     "apply-asks-by-the-found-tag": "P18",
-    "upgrade-records-the-records-commit": "W12",
     "client-refuses-a-check-with-no-descent": "C01",
     "start-checks-versions": "G04",
     "screen-falls-back-to-the-newest": "V15",
-    "start-imports-applied-versions": "G05",
 }
 
 # Each mutant: a name, the requirement it breaks, the source file, the text
@@ -163,9 +159,9 @@ MUTANTS = [
      "\t\tif _, err := t.exec(`DELETE FROM template_versions WHERE template = ?`, id); err != nil {\n\t\t\treturn err\n\t\t}\n"
      "\t\tif _, err := t.exec(`UPDATE templates SET checked_at = ?, check_failure = ? WHERE id = ?`, at.UTC().Format(time.RFC3339Nano), failure, id); err != nil {\n",
      ["check-fails", "store-failure", "check-api"]),
-    ("fault-is-unavailable", "checks", "backend/internal/registry/agent.go",
-     "\t\treturn &agentprotocol.Error{Kind: store.CheckServiceUnavailable, Message: message}\n",
-     "\t\tif refused != nil { return &agentprotocol.Error{Kind: refused.Kind, Message: message} }; return &agentprotocol.Error{Kind: store.CheckServiceUnavailable, Message: message}\n", ["check-fails"]),
+    ("fault-is-unavailable", "checks", TEMPLATE_CHECKS,
+     "\t\treturn &agentprotocol.Error{Kind: KindServiceUnavailable, Message: message}\n",
+     "\t\tif refused != nil { return &agentprotocol.Error{Kind: refused.Kind, Message: message} }; return &agentprotocol.Error{Kind: KindServiceUnavailable, Message: message}\n", ["check-fails"]),
     ("check-wait-bounds", "checks", VERSIONS,
      "\t\tbounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)\n",
      "\t\tbounded, cancel := context.WithCancel(context.WithoutCancel(ctx))\n\t\t_ = wait\n", ["check-wait"]),
@@ -199,32 +195,31 @@ MUTANTS = [
      "\tagain := version == tpl.CurrentVersion && tpl.CurrentMoved()\n",
      "\tagain := version == tpl.CurrentVersion\n", ["moved-registry"]),
     ("moved-takes-no-older-version", "moved", REGISTRY,
-     "\tif !ok || !again && !Newer(target.Version, tpl.CurrentVersion) {\n",
-     "\tif !ok || !tpl.CurrentMoved() && !again && !Newer(target.Version, tpl.CurrentVersion) {\n",
-     ["moved-older"]),
+     "\tif !ok || !again && !applied.Newer(target.Version, tpl.CurrentVersion) {\n",
+     "\tif !ok || !tpl.CurrentMoved() && !again && !applied.Newer(target.Version, tpl.CurrentVersion) {\n", ["moved-older"]),
     ("screen-offers-the-moved-version", "moved", CHOICES,
      "  if (t.currentMoved) choices.push(t.currentVersion);\n", "", ["moved-screen"]),
     # descent
     ("descent-refuses-off-history", "descent", UPGRADE,
      "\tcase !*checked.Descends:\n", "\tcase false && !*checked.Descends:\n", ["descent"]),
     ("descent-at-the-recorded-commit", "descent", UPGRADE,
-     "\tcase tpl.CurrentCommit != \"\" && checked.Commit != tpl.CurrentCommit:\n",
-     "\tcase false && tpl.CurrentCommit != \"\" && checked.Commit != tpl.CurrentCommit:\n", ["descent"]),
+     "\tcase tpl.Version.Commit != \"\" && checked.Commit != tpl.Version.Commit:\n",
+     "\tcase false && tpl.Version.Commit != \"\" && checked.Commit != tpl.Version.Commit:\n", ["descent"]),
     ("descent-needs-a-commit", "descent", UPGRADE,
-     "\tcase applied.Commit == \"\":\n", "\tcase false && applied.Commit == \"\":\n", ["descent"]),
+     "\tcase previous.Commit == \"\":\n",
+     "\tcase false && previous.Commit == \"\":\n", ["descent"]),
     ("descent-asks-the-template-service", "descent", UPGRADE,
-     "\tchecked, err := u.w.opts.Templates.CheckSince(ctx, tpl.Address, tpl.CurrentTag, applied.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))\n",
-     "\tchecked, err := &templates.Checked{Commit: tpl.CurrentCommit, Descends: new(bool)}, error(nil)\n\t*checked.Descends = true\n",
-     ["descent"]),
+     "\tchecked, err := u.w.opts.Templates.CheckSince(ctx, tpl.Address, tpl.Version.Tag, previous.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))\n",
+     "\tchecked, err := &templates.Checked{Commit: tpl.Version.Commit, Descends: new(bool)}, error(nil)\n\t*checked.Descends = true\n", ["descent"]),
     ("upgrade-compares-stored-version", "descent", REQUESTS,
-     "\tif applied.Version != \"\" && !registry.Newer(template.CurrentVersion, applied.Version) {\n",
-     "\tif false && applied.Version != \"\" && !registry.Newer(template.CurrentVersion, applied.Version) {\n",
-     ["stored-version"]),
+     "\tif last.Version != \"\" && !applied.Newer(template.CurrentVersion, last.Version) {\n",
+     "\tif false && last.Version != \"\" && !applied.Newer(template.CurrentVersion, last.Version) {\n", ["stored-version"]),
     ("job-refuses-a-version-not-older", "descent", UPGRADE,
-     "\t\tif !registry.Newer(tpl.CurrentVersion, applied.Version) {\n",
-     "\t\tif false && !registry.Newer(tpl.CurrentVersion, applied.Version) {\n", ["job-forward"]),
-    ("upgrade-records-applied-version", "descent", UPGRADE,
-     "SetAppliedVersionIfUnchanged(context.WithoutCancel(ctx), u.name, u.previous, applied)", "SetAppliedVersionIfUnchanged(context.WithoutCancel(ctx), u.name, u.previous, u.previous)", ["upgrade-records", "descent"]),
+     "\t\tif !applied.Newer(tpl.Version.Version, previous.Version) {\n",
+     "\t\tif false && !applied.Newer(tpl.Version.Version, previous.Version) {\n", ["job-forward"]),
+    ("a-report-gives-the-applied-version", "descent", NAMES,
+     "\tif r.Record != nil {\n",
+     "\tif false && r.Record != nil {\n", ["upgrade-records", "descent"]),
     ("service-descends-from-ancestors", "descent", CHECK,
      "        if ancestor.map_err(|e| failed(&e))?.id == since {\n",
      "        if ancestor.map_err(|e| failed(&e))?.id == since && false {\n", ["descent-service"]),
@@ -239,15 +234,11 @@ MUTANTS = [
     ("service-refuses-a-malformed-since", "descent", CHECK,
      "        && !crate::revision::is_commit(since)\n", "        && since.is_empty()\n", ["descent-service"]),
     ("upgrade-pins-the-approved-commit", "descent", UPGRADE,
-     "\tif tpl.CurrentCommit == \"\" && approved != \"\" {\n",
-     "\tif false && tpl.CurrentCommit == \"\" && approved != \"\" {\n", ["descent-pin"]),
+     "\tif tpl.Version.Commit == \"\" && approved != \"\" {\n",
+     "\tif false && tpl.Version.Commit == \"\" && approved != \"\" {\n", ["descent-pin"]),
     ("descent-approves-its-commit", "descent", UPGRADE,
-     "\treturn \"commit \" + applied.Commit, checked.Commit, nil\n",
-     "\treturn \"commit \" + applied.Commit, \"\", nil\n", ["descent-pin"]),
-    ("upgrade-records-the-records-commit", "descent", UPGRADE,
-     "\tif commit == \"\" {\n", "\tif false {\n", ["record-commit"]),
-    ("upgrade-records-only-a-full-commit", "descent", UPGRADE,
-     "err == nil && registry.IsCommit(applied.Commit) {\n", "err == nil {\n", ["record-commit"]),
+     "\treturn \"commit \" + previous.Commit, checked.Commit, nil\n",
+     "\treturn \"commit \" + previous.Commit, \"\", nil\n", ["descent-pin"]),
     ("client-refuses-a-check-with-no-descent", "descent", CLIENT,
      " || !fullCommit.MatchString(out.Commit) || out.Descends == nil {\n",
      " || !fullCommit.MatchString(out.Commit) {\n", ["client-replies"]),
@@ -274,8 +265,8 @@ MUTANTS = [
     ("client-numbers-within-u64", "checks", CLIENT,
      "\t\tif !ok {\n", "\t\tif false && !ok {\n", ["client-replies"]),
     ("template-takes-the-listed-commit", "checks", REGISTRY,
-     "\tif checked.Commit != v.Commit {\n\t\treturn nil, &CheckError{Check: CheckVersion,",
-     "\tif false {\n\t\treturn nil, &CheckError{Check: CheckVersion,", ["check-listed"]),
+     "\tif checked.Commit != v.Commit {\n",
+     "\tif false {\n", ["check-listed"]),
     # apply
     ("apply-reads-the-record-change", "apply", PLAN,
      "\tout := Change{Changed: p.head[path] != after}\n", "\tout := Change{Changed: false && p.head[path] != after}\n",
@@ -292,23 +283,23 @@ MUTANTS = [
     ("apply-refuses-an-oversized-record", "apply", APPLY,
      "\tcase change.After.TooLarge:\n", "\tcase false && change.After.TooLarge:\n", ["apply-forward"]),
     ("apply-refuses-an-unreadable-record", "apply", APPLY,
-     "\trecord, err := registry.ParseApplied(change.After.Data)\n\tif err != nil {\n",
-     "\trecord, err := registry.ParseApplied(change.After.Data)\n\tif err != nil && false {\n", ["apply-forward"]),
+     "\trecord, err := applied.Parse(change.After.Data)\n\tif err != nil {\n",
+     "\trecord, err := applied.Parse(change.After.Data)\n\tif err != nil && false {\n", ["apply-forward"]),
     ("apply-takes-the-one-rule", "apply", APPLY,
-     "\tfound, err := registry.RecordVersion(record, tpl)\n\tif err != nil {\n",
-     "\tfound, err := registry.RecordVersion(record, tpl)\n\tif false && err != nil {\n", ["apply-forward"]),
+     "Versions: a.versions})\n\tif err != nil {\n",
+     "Versions: a.versions})\n\tif false && err != nil {\n", ["apply-forward"]),
     ("apply-refuses-the-moved-current-version", "apply", APPLY,
-     "\tif found.Version == tpl.CurrentVersion && a.moved {\n",
-     "\tif false && found.Version == tpl.CurrentVersion && a.moved {\n", ["apply-forward"]),
+     "\tif found.Version == tpl.Version.Version && a.moved {\n",
+     "\tif false && found.Version == tpl.Version.Version && a.moved {\n", ["apply-forward"]),
     ("apply-refuses-an-older-version", "apply", APPLY,
-     "\t\tif registry.Newer(applied.Version, found.Version) {\n",
-     "\t\tif false && registry.Newer(applied.Version, found.Version) {\n", ["apply-forward"]),
+     "\t\tif applied.Newer(previous.Version, found.Version) {\n",
+     "\t\tif false && applied.Newer(previous.Version, found.Version) {\n", ["apply-forward"]),
     ("apply-needs-a-commit-to-descend", "apply", APPLY,
-     "\tif applied.Commit == \"\" {\n\t\treturn nil, refuse(",
+     "\tif previous.Commit == \"\" {\n\t\treturn nil, refuse(",
      "\tif false {\n\t\treturn nil, refuse(", ["apply-forward"]),
     ("apply-asks-by-the-found-tag", "apply", APPLY,
-     "CheckSince(ctx, tpl.Address, found.Tag, applied.Commit,",
-     "CheckSince(ctx, tpl.Address, record.Ref, applied.Commit,", ["apply-forward"]),
+     "CheckSince(ctx, tpl.Address, found.Tag, previous.Commit,",
+     "CheckSince(ctx, tpl.Address, record.Ref, previous.Commit,", ["apply-forward"]),
     ("apply-refuses-off-history", "apply", APPLY,
      "\tcase !*checked.Descends:\n", "\tcase false && !*checked.Descends:\n", ["apply-forward"]),
     ("apply-unavailable-applies-nothing", "apply", APPLY,
@@ -318,26 +309,23 @@ MUTANTS = [
     ("apply-at-the-records-commit", "apply", APPLY,
      "\tcase checked.Commit != record.Commit:\n", "\tcase false && checked.Commit != record.Commit:\n",
      ["apply-forward"]),
-    ("apply-records-the-records-version", "apply", APPLY,
-     "\tif record := a.record; record != nil {\n\t\tif err := a.w.opts.Data.SetAppliedVersionIfUnchanged(", "\tif record := a.record; false {\n\t\tif err := a.w.opts.Data.SetAppliedVersionIfUnchanged(",
-     ["apply-forward"]),
     ("apply-checks-every-plan", "apply", APPLY,
      "\tif a.record, err = a.forward(ctx, plan); err != nil {\n",
      "\tif a.record, err = nil, error(nil); err != nil {\n", ["apply-forward"]),
     # record: the one rule
     ("record-of-the-templates-source", "record", APPLIED,
-     "\tif rec.Source != tpl.Source {\n\t\treturn store.Version{}",
-     "\tif false && rec.Source != tpl.Source {\n\t\treturn store.Version{}", ["one-rule", "apply-forward"]),
+     "\tif rec.Source != tpl.Source {\n\t\treturn Version{}",
+     "\tif false && rec.Source != tpl.Source {\n\t\treturn Version{}", ["one-rule", "apply-forward"]),
     ("record-at-a-full-commit", "record", APPLIED,
-     "\tif !IsCommit(rec.Commit) {\n\t\treturn store.Version{}",
-     "\tif false && !IsCommit(rec.Commit) {\n\t\treturn store.Version{}", ["one-rule"]),
+     "\tif !IsCommit(rec.Commit) {\n\t\treturn Version{}",
+     "\tif false && !IsCommit(rec.Commit) {\n\t\treturn Version{}", ["one-rule"]),
     ("full-commit-has-its-length", "record", APPLIED,
      "\tif len(commit) != 40 && len(commit) != 64 {\n", "\tif len(commit) == 0 {\n", ["one-rule"]),
     ("full-commit-is-lower-case-hex", "record", APPLIED,
      "\t\tif (c < '0' || c > '9') && (c < 'a' || c > 'f') {\n",
      "\t\tif (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {\n", ["one-rule"]),
     ("record-version-at-the-records-commit", "record", APPLIED,
-     "\t\tif found.Commit == rec.Commit {\n", "\t\tif true {\n", ["one-rule", "apply-forward", "import-found"]),
+     "\t\tif found.Commit == rec.Commit {\n", "\t\tif true {\n", ["one-rule", "apply-forward", "import-applied"]),
     ("record-ref-must-be-the-version", "record", APPLIED,
      "\tcase !isVersion:\n", "\tcase true || !isVersion:\n", ["one-rule", "apply-forward"]),
     ("record-takes-the-newest-at-the-commit", "record", APPLIED,
@@ -354,36 +342,27 @@ MUTANTS = [
      "(ref %s)\", tpl.ID, Quoted(rec.Commit), Quoted(rec.Ref))", "(ref %s)\", tpl.ID, Quoted(rec.Commit), strconv.Quote(rec.Ref))",
      ["quote-short"]),
     ("join-takes-the-one-rule", "record", APPLIED,
-     "\tif found, err := RecordVersion(rec, tpl); err == nil {\n",
-     "\tif found, err := RecordVersion(rec, tpl); err == nil && false {\n",
-     ["one-rule", "import-found", "discovery-join"]),
+     "\tif found, err := VersionOf(rec, tpl); err == nil {\n",
+     "\tif found, err := VersionOf(rec, tpl); err == nil && false {\n", ["one-rule", "import-applied", "discovery-join"]),
     ("join-keeps-only-its-sources-commit", "record", APPLIED,
-     "\tif rec.Source == tpl.Source && IsCommit(rec.Commit) {\n", "\tif IsCommit(rec.Commit) {\n",
-     ["one-rule", "import-once"]),
+     "\tif rec.Source == tpl.Source && IsCommit(rec.Commit) {\n",
+     "\tif IsCommit(rec.Commit) {\n", ["one-rule", "import-applied"]),
     ("join-keeps-only-a-full-commit", "record", APPLIED,
-     "\tif rec.Source == tpl.Source && IsCommit(rec.Commit) {\n", "\tif rec.Source == tpl.Source {\n",
-     ["one-rule", "import-once"]),
-    ("registration-joins-by-the-rule", "record", REGISTRY,
-     "\t\t\tout[name] = version(tpl)\n", "\t\t\tout[name], _ = store.AppliedVersion{}, version\n", ["registration-join"]),
-    ("discovery-joins-by-the-rule", "record", TEMPLATES,
-     "\t\t\tif err := t.SetAppliedVersion(name, r.version(tpl)); err != nil {\n",
-     "\t\t\t_ = tpl\n\t\t\tif err := t.SetAppliedVersion(name, AppliedVersion{}); err != nil {\n", ["discovery-join"]),
+     "\tif rec.Source == tpl.Source && IsCommit(rec.Commit) {\n",
+     "\tif rec.Source == tpl.Source {\n", ["one-rule"]),
+    ("a-join-takes-the-one-rule", "record", TEMPLATES,
+     "\treturn t.SetAppliedVersion(workspace, applied.Reading(record, tpl.ForRecord()))\n",
+     "\treturn t.SetAppliedVersion(workspace, AppliedVersion{})\n", ["registration-join", "discovery-join"]),
     # import
     ("import-keeps-a-known-version", "import", IMPORT,
-     "\t\t\tif current != (store.AppliedVersion{}) {\n\t\t\t\tcontinue\n\t\t\t}\n",
-     "\t\t\tif false && current != (store.AppliedVersion{}) {\n\t\t\t\tcontinue\n\t\t\t}\n", ["import-once"]),
+     "\t\t\tif current != (store.AppliedVersion{}) || id == \"\" {\n",
+     "\t\t\tif id == \"\" {\n", ["import-applied"]),
     ("import-takes-the-records-version", "import", IMPORT,
-     "\t\t\tif applied := version(tpl); applied != (store.AppliedVersion{}) {\n",
-     "\t\t\t_, _ = version, tpl\n\t\t\tif applied := (store.AppliedVersion{}); applied != (store.AppliedVersion{}) {\n",
-     ["import-once", "import-found"]),
-    ("import-runs-once", "import", IMPORT,
-     "\tran, err := data.Import(ctx, AppliedImportID, func(tx *store.Tx) error {\n",
-     "\tran, err := true, data.Update(ctx, func(tx *store.Tx) error {\n", ["import-once"]),
+     "\tversion := applied.Reading(record, tpl.ForRecord())\n",
+     "\tversion := store.AppliedVersion{}\n\t_, _ = record, tpl\n", ["import-applied"]),
     ("check-completes-unknown-versions", "import", TEMPLATES,
      "\tif err := t.completeApplied(id); err != nil {\n\t\treturn Template{}, err\n\t}\n\treturn t.Template(id)\n",
-     "\treturn t.Template(id)\n", ["unknown-completes", "registration-join", "import-once"]),
-    ("start-imports-applied-versions", "import", MAIN,
-     "\treturn registry.ImportApplied(ctx, data, root, log.Printf)\n", "\treturn nil\n", ["start-imports"]),
+     "\treturn t.Template(id)\n", ["unknown-completes", "registration-join"]),
     ("start-checks-versions", "checks", MAIN,
      "\tgo versions.Schedule(ctx, ticks.C, log.Printf)\n", "\t_ = versions\n", ["start-checks"]),
     # the screen
