@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -278,7 +279,7 @@ func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
 
 // TestABusyDatabaseSendsNoAlertTwice restarts the controller after an alert was
 // recorded, and has the database busy as the alert's job is replayed. Alerts that were
-// not sent before do not wait for it.
+// not sent before do not wait for it, nor for the records of those before them.
 func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 	const failed = "failed rebuild other k"
 	amongPeers(t, func(r *rig) {
@@ -295,15 +296,18 @@ func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 		p.tells(id, mine, "rebuild", 1, "state", running)
 		later := agentprotocol.NewID()
 		p.tells(later, mine, "rebuild", 1, "state", running)
+		last := agentprotocol.NewID()
+		p.tells(last, mine, "rebuild", 1, "state", running)
 		over := r.locked()
 		p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
 		p.tells(later, mine, "rebuild", 2, "result", result("failed", "later"))
-		r.hears(failed, "failed rebuild other later")
+		p.tells(last, mine, "rebuild", 2, "result", result("failed", "last"))
+		r.hears(failed, "failed rebuild other later", "failed rebuild other last")
 		// Whose a job is that the controller does not know waits for the data.
 		p.fails(3)
-		r.hears(failed, "failed rebuild other later")
+		r.hears(failed, "failed rebuild other later", "failed rebuild other last")
 		over()
-		r.hears(failed, "failed rebuild other later", "failed rebuild other 3")
+		r.hears(failed, "failed rebuild other later", "failed rebuild other last", "failed rebuild other 3")
 	})
 }
 
@@ -960,16 +964,39 @@ func TestAlertsThatFoundTheQueueFullAreSentByTheNextController(t *testing.T) {
 	})
 }
 
-// TestAControllerThatCannotReadItsDataDoesNotStart starts one while the database is
-// busy, which could not tell which alerts were sent.
+// TestAControllerThatCannotReadItsDataDoesNotStart starts one while each part cannot be
+// read that says what an earlier controller did: which alerts it sent, which repositories
+// it recorded and which creates it began.
 func TestAControllerThatCannotReadItsDataDoesNotStart(t *testing.T) {
-	inBubble(t, func(r *rig) {
-		over := r.locked()
-		defer over()
-		ctx, stop := context.WithCancel(r.Context())
-		defer stop()
-		if _, err := controller.New(ctx, controller.Options{Version: "1.0.0", Data: r.data}); err == nil {
-			r.Error("it starts")
+	amongPeers(t, func(r *rig) {
+		db, err := sql.Open("sqlite", "file:"+r.data.Path())
+		if err != nil {
+			r.Fatal(err)
+		}
+		defer db.Close()
+		starts := func() error {
+			ctx, stop := context.WithCancel(r.Context())
+			defer stop()
+			c, err := controller.New(ctx, controller.Options{Version: "1.0.0", Data: r.data})
+			if err == nil {
+				stop()
+				c.Wait()
+			}
+			return err
+		}
+		for _, table := range []string{"job_alerts", "recorded_jobs", "workspaces"} {
+			if _, err := db.Exec(`ALTER TABLE ` + table + ` RENAME TO away`); err != nil {
+				r.Fatal(err)
+			}
+			if starts() == nil {
+				r.Errorf("it starts without %s", table)
+			}
+			if _, err := db.Exec(`ALTER TABLE away RENAME TO ` + table); err != nil {
+				r.Fatal(err)
+			}
+		}
+		if err := starts(); err != nil {
+			r.Errorf("it does not start with all: %v", err)
 		}
 	})
 }

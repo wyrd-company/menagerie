@@ -880,13 +880,15 @@ func TestAJobAndAHostRequestShareASession(t *testing.T) {
 	f.stopLocal()
 	lines, ends := map[string]chan string{"alpha": make(chan string), "beta": make(chan string)}, make(chan struct{})
 	f.operations[agentprotocol.OperationRebuild] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
-		return func(_ context.Context, run *jobs.Run) error {
+		return func(ctx context.Context, run *jobs.Run) error {
 			for {
 				select {
 				case line := <-lines[command.Assignment.Workspace]:
 					fmt.Fprintln(run.Log(""), line)
 				case <-ends:
 					return nil
+				case <-ctx.Done():
+					return ctx.Err()
 				}
 			}
 		}, nil

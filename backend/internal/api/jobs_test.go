@@ -145,6 +145,17 @@ func TestACreateTakesItsNameBeforeItsHostIsAsked(t *testing.T) {
 	if resp, data := f.do(t, "POST", "/api/jobs", request); resp.StatusCode != http.StatusConflict || asked != 2 {
 		t.Errorf("a name a folder has: %d %s", resp.StatusCode, data)
 	}
+	// So has one that is not discovered yet, because Docker Engine is away.
+	f.rt.mu.Lock()
+	f.rt.statusErr = errors.New("no daemon")
+	f.rt.mu.Unlock()
+	if err := os.Mkdir(filepath.Join(f.root, "later"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.look(t)
+	if resp, data := f.do(t, "POST", "/api/jobs", strings.Replace(request, `"new"`, `"later"`, 1)); resp.StatusCode != http.StatusConflict || asked != 2 {
+		t.Errorf("a name a folder has while Docker Engine is away: %d %s", resp.StatusCode, data)
+	}
 }
 
 // TestAHostThatIsAwayRefuses cuts the connection: a job, an answer and a
