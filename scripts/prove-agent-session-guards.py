@@ -224,7 +224,7 @@ PROMISES = [
      '\t\ts.answer(m)\n\t\ts.answer(m)\n', CONTROLLER_CASES),
     ('answered-beside-started', RUNNING,
      '\t\ts.goesOn(stepAnswer, func() error {\n',
-     '\t\ttime.Sleep(1500 * time.Millisecond)\n\t\ts.goesOn(stepAnswer, func() error {\n', CONTROLLER_CASES),
+     '\t\ttime.Sleep(4500 * time.Millisecond)\n\t\ts.goesOn(stepAnswer, func() error {\n', CONTROLLER_CASES),
     # And Answer runs beside itself.
     ('answered-beside-itself', RUNNING,
      '\t\ts.answer(m)\n',
