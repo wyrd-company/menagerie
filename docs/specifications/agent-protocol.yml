@@ -20,7 +20,7 @@ description: |-
 
   An assignment names its template by `id` and `source` and its backup repository by `id` and `name`, as a `move-backup`'s destination does. A job's console and commits use the names, and `source` is what an applied record is compared with. An agent decides nothing else by them. A workspace's name is its folder's: 1 to 255 characters, without a leading dot, a `/` or a NUL.
 
-  `credentials` reads one host's current GitHub App names and server origins, public SSH key choices and SSH agent status. `read-template-address` parses an address on a host without using a credential or contacting Git. Both are read-only and can be sent again.
+  A host includes every configured GitHub App in `hello`. The controller uses that list to choose a host for an App and asks for live offers to choose a host for an SSH key. `credentials` reads one host's current GitHub App names and server origins, public SSH key choices and SSH agent status. `read-template-address` parses an address on a host without using a credential or contacting Git. Both are read-only and can be sent again.
 
   An SSH channel of type `menagerie-copy`, whose extra data is a `copyId`, carries the bytes of one copy. Each of the two agents opens one, and the controller joins them. Bytes on it are `rsync`'s own.
 

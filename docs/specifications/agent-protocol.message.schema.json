@@ -228,7 +228,7 @@
         },
         "credentials": {
           "type": "array",
-          "description": "The credential identities the host knew when it dialled. The controller reads the current choices with credentials.",
+          "description": "The credential identities the host knew when it dialled, including every configured GitHub App. The controller selects an App by this list and reads current SSH keys and public choices with credentials.",
           "items": {
             "$ref": "#/$defs/credential"
           }

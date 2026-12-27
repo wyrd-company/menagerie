@@ -64,7 +64,7 @@ Without `job-limits`, a hung job keeps its workspace busy until Menagerie restar
 
 ## Backup repository credentials
 
-**Validate** on registration or **Change credential** refuses mismatched credentials under check `credential`:
+**Validate** on registration or **Change credential** reports a mismatched credential under check `credential` and an unavailable host under `host-unavailable`:
 
 | Refusal | What to do |
 | --- | --- |
@@ -73,8 +73,9 @@ Without `job-limits`, a hung job keeps its workspace busy until Menagerie restar
 | `choose the GitHub App for the repository` | Select the configured GitHub App installed on that server. |
 | `an https URL takes a GitHub App as its credential, not an SSH key` | Choose a GitHub App, or register the SSH URL to use an SSH key. |
 | `GitHub App NAME does not serve the URL` | Pick an App whose `server` matches the repository host. |
-| `no GitHub App named NAME is configured` | Add the App to `github-apps` in `config.yml`, or choose another App. |
-| `the SSH key is provisioning's operator key` | Choose a Git key; Menagerie never sends the operator key to Git hosts. |
+| `no connected host offers GitHub App NAME` | Check that the App is configured under `github-apps` in `config.yml`, or choose another App. |
+| `no connected host offers SSH key SHA256:…` | Check that Menagerie's Wyrwood policy offers that key, or choose another Git key. The provisioning operator key is reserved for Wyrwood. |
+| `host NAME did not say in time which credentials it offers; try again` | Retry the check. If the host still does not answer, check that Menagerie and Wyrwood's SSH agent are reachable. |
 
 Runtime backup or move failures for broken credentials:
 
@@ -89,7 +90,7 @@ If **Apply branch** fails with `fetching branch BRANCH from the workspace reposi
 
 ## Template credentials
 
-**Validate** on **Register template** or **Change credential** applies the same `credential` refusals as [Backup repository credentials](#backup-repository-credentials). Runtime fetch refusals name the credential used:
+**Validate** on **Register template** or **Change credential** can return the same credential and host refusals as [Backup repository credentials](#backup-repository-credentials). Runtime fetch refusals name the credential used:
 
 | Message | What to check |
 | --- | --- |
@@ -148,6 +149,8 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `invalid-workspace-name` | Illegal folder name, dot-prefixed name, or invalid provisioning workspace name. |
 | `workspace-not-found` | No folder or record for that workspace. |
 | `docker-unavailable` | Host Docker daemon did not answer. |
+| `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
+| `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `workspace-root-unreadable` | Workspace root folder cannot be listed. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |

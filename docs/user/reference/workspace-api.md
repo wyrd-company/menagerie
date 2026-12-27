@@ -436,6 +436,7 @@ Responses:
 | --- | --- | --- | --- |
 | `200` | The connected hosts' configured GitHub Apps and SSH key choices, without provisioning's operator keys. Each choice names the hosts that offer it. | `application/json` | object |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `503` | A connected host did not answer the credential request in time. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ## Jobs
 

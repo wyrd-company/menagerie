@@ -613,6 +613,12 @@ paths:
                       - type: string
         "500":
           $ref: "#/components/responses/Error"
+        "503":
+          description: A connected host did not answer the credential request in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /api/jobs:
     get:
       operationId: listJobs
