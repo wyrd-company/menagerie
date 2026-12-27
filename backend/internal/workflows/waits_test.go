@@ -2,6 +2,7 @@ package workflows
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -761,15 +762,14 @@ func (w *waiting) branches() {
 // repository is the wait in which one step can ask the backup repository more than once.
 const repository = "the backup repository"
 
+//go:embed README.md
+var readme string
+
 // readWaits reads README.md: which waits begin a change, and the waits of each operation.
 func readWaits(t *testing.T) (changes map[string]bool, operations map[string][]string) {
 	t.Helper()
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
 	changes, operations = map[string]bool{}, map[string][]string{}
-	for line := range strings.Lines(string(raw)) {
+	for line := range strings.Lines(readme) {
 		var cells []string
 		for _, cell := range strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|") {
 			cells = append(cells, strings.TrimSpace(cell))
