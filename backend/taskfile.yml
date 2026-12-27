@@ -17,7 +17,7 @@ tasks:
       - gofmt -w .
 
   lint:
-    desc: Check formatting and vet the workspace service
+    desc: Check formatting, vet the workspace service and check who depends on which database
     cmds:
       - test -z "$(gofmt -l .)"
       - go vet ./...
@@ -25,6 +25,7 @@ tasks:
       - go vet -tags openbao ./...
       - go vet -tags pocketid ./...
       - go vet -tags 'templateservice docker' ./...
+      - ../scripts/check-data-owners.sh
 
   test:
     desc: Run the workspace service unit tests with the race detector
