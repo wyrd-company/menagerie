@@ -17,6 +17,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
@@ -112,7 +113,7 @@ func TestCommitsAreBackedUpWithoutTheController(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = held.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
-	manager := jobs.NewManager(ctx, jobs.Options{})
+	manager := jobs.NewManager(ctx, jobs.Options{Place: agent.Places(held, root)})
 	t.Cleanup(manager.Wait)
 	t.Cleanup(cancel)
 	own := newCommits(root, held, &backups.Repositories{Credentials: gitCredentials(&config.Config{WyrwoodDirectory: filepath.Dir(git.AgentPath)}, nil)}, manager)

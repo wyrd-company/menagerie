@@ -52,10 +52,12 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -179,7 +181,8 @@ runner-image: busybox:1.37
 	}
 	t.Cleanup(func() { docker.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
-	manager := jobs.NewManager(ctx, jobs.Options{})
+	held := controllertest.AgentData(t)
+	manager := jobs.NewManager(ctx, jobs.Options{Place: agent.Places(held, root)})
 	var opts devcontainer.Options
 	data := testData(t)
 	// The configured repository, which every create backs up to.
@@ -192,7 +195,7 @@ runner-image: busybox:1.37
 		t.Fatal(err)
 	}
 	t.Cleanup(stopHooks)
-	handler, err := signedIn(composeServer(t, composition{cfg: cfg, root: root, data: data, runtime: devcontainer.New(docker, opts), ctx: ctx, jobs: manager, hooks: parts.hooks, images: parts.images}), cfg.OIDC)
+	handler, err := signedIn(composeServer(t, composition{cfg: cfg, root: root, data: data, held: held, runtime: devcontainer.New(docker, opts), ctx: ctx, jobs: manager, hooks: parts.hooks, images: parts.images}), cfg.OIDC)
 	if err != nil {
 		t.Fatal(err)
 	}
