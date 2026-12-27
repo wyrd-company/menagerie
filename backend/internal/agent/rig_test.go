@@ -58,6 +58,8 @@ type rig struct {
 	// says that Docker Engine does not answer.
 	states map[string]string
 	away   bool
+	// answers has Docker Engine answer once it is closed, nil for at once.
+	answers chan struct{}
 	// bindings are what the workspaces' bindings hold. unread says that Wyrwood does not
 	// answer.
 	bindings map[string]agentprotocol.Binding
@@ -66,6 +68,12 @@ type rig struct {
 }
 
 func (r *rig) Status(_ context.Context, folder string) (devcontainer.Status, error) {
+	r.mu.Lock()
+	answers := r.answers
+	r.mu.Unlock()
+	if answers != nil {
+		<-answers
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.away {

@@ -405,25 +405,29 @@ func TestAJobIsReportedInItsSlotWhileTheInventoryWaits(t *testing.T) {
 	})
 }
 
-// TestALookThatAnswersAtTheLastMomentIsNotTakenBack has a look answer as the wait for it ends.
-// Whichever of the two comes first, what the look found is what stays.
+// TestALookThatAnswersAtTheLastMomentIsNotTakenBack has a look answer once the inventory that
+// waited for it has given up, and before that has read what is known without it. What the look
+// found is what stays.
 func TestALookThatAnswersAtTheLastMomentIsNotTakenBack(t *testing.T) {
-	inBubble(t, func(*rig) agent.Operations { return nil }, func(r *rig) {
-		agent.Hang(r.agent, func(name string) {
-			if name != "" {
-				time.Sleep(10 * time.Second)
-			}
-		})
-		for range 200 {
-			r.again()
-			time.Sleep(25 * time.Second) // One that began before can be under way.
-			if got := said(r.reports()); !strings.HasSuffix(strings.TrimSuffix(got, "]"), "alpha=no-container") {
-				r.Errorf("a session hears %q", got)
-				break
-			}
-		}
-		agent.Hang(r.agent, nil)
-		time.Sleep(25 * time.Second)
+	inBubble(t, none, func(r *rig) {
+		r.session()
+		r.wants("a new session", "[alpha=no-container]")
+		answers := make(chan struct{})
+		r.with(func() { r.answers = answers })
+		r.again()
+		time.Sleep(9 * time.Second)
+		// The look has read the data by now, and what the inventory reads waits for this.
+		read, given := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(given)
+			r.ok(r.data.Update(context.Background(), func(*agentstore.Tx) error { <-read; return nil }))
+		}()
+		time.Sleep(2 * time.Second)
+		close(answers)
+		synctest.Wait()
+		close(read)
+		<-given
+		r.wants("after both", "[alpha=no-container]")
 	}, func(r *rig) { r.makes("alpha") })
 }
 
