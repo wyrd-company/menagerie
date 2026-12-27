@@ -12,7 +12,7 @@ Menagerie manages **workspaces** and fleets of development containers through a 
 
 Menagerie ships as a single container image running two cooperating processes under `s6-overlay`:
 
-- **Workspace service (Go):** serves the web UI and JSON HTTP API, enforces OpenID Connect sign-in, manages Docker devcontainers through [devcontainer-builder](https://wyrd.foo/docs/dcb), pushes workspace backups with `go-git`, coordinates Wyrwood and Xolotl provisioning, and hosts per-workspace Unix commit sockets.
+- **Workspace service (Go):** serves the web UI and JSON HTTP API, enforces OpenID Connect sign-in, manages Docker devcontainers through [devcontainer-builder](https://wyrd.foo/docs/dcbuild), pushes workspace backups with `go-git`, coordinates Wyrwood and Xolotl provisioning, and hosts per-workspace Unix commit sockets.
 - **Template service (Rust):** wraps Toha over an internal Unix socket (`/run/menagerie/template.sock`) to resolve template repositories, list SemVer tags, run multi-step template interviews, and generate or upgrade workspace files.
 
 The workspace service runs with access to the host Docker socket; the template service never touches Docker. When a template defines hooks, the template service calls back to the workspace service over `template-service.hook-runner-socket`, and the workspace service runs each hook in a short-lived throwaway container.
