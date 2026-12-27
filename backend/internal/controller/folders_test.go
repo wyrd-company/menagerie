@@ -448,6 +448,38 @@ func TestAFolderOfWhichNothingWasStoredIsFound(t *testing.T) {
 	})
 }
 
+// TestACreateThatAnEarlierReleaseDidNotFinishIsOver has a controller start with a row that such a
+// release left of a create, which names no job: it had made no folder. One of the name is a
+// workspace that is found, and without one the name is free.
+func TestACreateThatAnEarlierReleaseDidNotFinishIsOver(t *testing.T) {
+	for name, there := range map[string]bool{"a folder of the name is there": true, "none is there": false} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				backups := r.repositories("old")[0].ID
+				r.network.Cut()
+				r.stopController()
+				if err := r.data.Update(r.Context(), func(tx *store.Tx) error {
+					return tx.BeginCreate(store.Create{Workspace: "alpha", Host: hostOf("alpha")}, "", backups)
+				}); err != nil {
+					r.Fatal(err)
+				}
+				asked := r.facts("alpha")
+				if there {
+					if err := os.Mkdir(filepath.Join(r.root.Path(), "alpha"), 0o755); err != nil {
+						r.Fatal(err)
+					}
+				}
+				r.startController()
+				r.connect()
+				time.Sleep(5 * time.Second)
+				if found := r.facts("alpha"); there == (found == "null") || strings.Contains(found, backups) {
+					r.Errorf("the name has %s, and the create was asked with %s", found, asked)
+				}
+			})
+		})
+	}
+}
+
 // TestACreateOfANameWhoseCreateFailedEnds has a create name a key and fail before it issues
 // it. Once its folder is removed the name is free, and nothing of the key is left that a
 // later create could be out of date with.

@@ -307,9 +307,9 @@
 // A create that made the folder and could not store that removes it again, and it is empty
 // then. An agent that stops between the two leaves an empty folder, which cannot be told from
 // one that somebody made, and is found as such. Nothing is in it. To go on, one removes it
-// and creates the workspace again. A create of an earlier release, which stored nothing of the
-// kind and whose process is gone, is the exception: its assignment is active from the first
-// start of this release on, so the folder of its name is it.
+// and creates the workspace again. So is a folder with the name of a create that an earlier
+// release did not finish: that release ended the create's mark as soon as it had made the
+// folder.
 //
 // A create is over when it ended, when its agent refused the command, and when the command
 // was not sent. It is also over when an earlier controller sent the command, and the process

@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -209,13 +211,20 @@ func (h *host) divided(want facts) {
 			continue
 		}
 		assignments++
-		has, err := held.Assignment(context.Background(), name)
+		now, err := controller.Assignment(context.Background(), decided, name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		now, err := controller.Assignment(context.Background(), decided, name)
+		has, err := held.Assignment(context.Background(), name)
+		if now.Role == agentprotocol.RoleCreating {
+			// Its create had made no folder, so none is it.
+			if !errors.Is(err, agentstore.ErrNotAssigned) {
+				t.Errorf("a folder is the workspace that was being created: %+v, %v", has, err)
+			}
+			continue
+		}
 		if err != nil || !reflect.DeepEqual(has, now) {
-			t.Errorf("the agent has the assignment %+v, and the controller %+v, %v", has, now, err)
+			t.Errorf("the agent has the assignment %+v, %v, and the controller %+v", has, err, now)
 		}
 	}
 	db := open(t, h.agent())
