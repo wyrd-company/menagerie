@@ -7,6 +7,7 @@
 package provisioning
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // Delete removes a workspace from the host. It reads what the workspace holds
@@ -26,7 +28,9 @@ import (
 // folder and the workspace folder, and last the workspace's data. Each step
 // treats what is already gone as done, so a retried delete finds what is left.
 // A workspace whose folder is gone, listed as no-folder, is deleted by the same
-// steps without the stop, the backup and the folder's removal.
+// steps without the stop, the backup and the folder's removal. A folder is gone only when it
+// is not in the host's workspace root: while that is away, a delete fails, and what it had
+// not removed by then stays.
 func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
 	p.Phase("read-definition")
 	workspace := filepath.Base(folder)
@@ -37,15 +41,17 @@ func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progre
 	if err := s.reaches(held); err != nil {
 		return err
 	}
-	_, err = os.Lstat(folder)
-	gone := errors.Is(err, os.ErrNotExist)
-	if err != nil && !gone {
+	there, err := s.there(ctx, folder)
+	if err != nil {
 		return fmt.Errorf("reading the workspace folder failed: %w; nothing was removed", err)
 	}
-	if gone {
+	if !there {
 		fmt.Fprintln(p.Log(""), "the workspace's folder is gone, so only what Menagerie's data holds for it is removed")
 	} else if err := s.saveBeforeRemoval(ctx, folder, p, save); err != nil {
 		return err
+	} else if still, err := s.there(ctx, folder); err != nil || !still {
+		// What was saved can be that of another folder, or nothing.
+		return fmt.Errorf("the workspace folder went away while it was backed up; nothing was removed: %w", cmp.Or(err, os.ErrNotExist))
 	}
 
 	if len(held.Names) > 0 {
@@ -79,7 +85,20 @@ func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progre
 	if err != nil {
 		return err
 	}
+	if left, err := s.there(ctx, folder); err != nil || left {
+		return fmt.Errorf("the workspace folder may still be there; delete the workspace again: %w", cmp.Or(err, os.ErrExist))
+	}
 	return s.opts.Data.RemoveWorkspace(ctx, workspace)
+}
+
+// there says whether a workspace's folder is in the host's workspace root, and fails, with a
+// *workspace.Unusable, while that cannot be used.
+func (s *Steps) there(ctx context.Context, folder string) (bool, error) {
+	root, err := workspace.NewRoot(filepath.Dir(folder))
+	if err != nil {
+		return false, &workspace.Unusable{Message: err.Error()}
+	}
+	return s.opts.Data.SeeFolder(ctx, root, filepath.Base(folder))
 }
 
 // reaches fails a delete, as KindUnavailable and with nothing changed, when the

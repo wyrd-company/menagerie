@@ -1,10 +1,12 @@
 package provisioning
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -30,6 +32,8 @@ const sampleAgent = "sample-host"
 // each is asked to a shared list, so that a test reads the order across them.
 type host struct {
 	t *testing.T
+	// onRevoke is called once a key is revoked.
+	onRevoke func()
 	sync.Mutex
 	calls       []string
 	definitions map[string]devcontainer.Definition
@@ -62,6 +66,8 @@ type host struct {
 	phases     []string
 	xolotlKeys []string
 	// failAfterEmptied fails a removal after it has emptied the folder.
+	// keepsFolder has a removal take a folder that it does not find for one that is gone.
+	keepsFolder      bool
 	failAfterEmptied error
 	// onCheck runs in the host prerequisites check.
 	onCheck func()
@@ -198,14 +204,17 @@ func (h *host) Mounting(context.Context, string) ([]string, error) { return nil,
 func (h *host) RemoveContainers(context.Context, string, devcontainer.Progress) error {
 	return h.note("remove-containers")
 }
-func (h *host) RemoveFolder(_ context.Context, _ string, _ devcontainer.Progress, emptied func() error) error {
+func (h *host) RemoveFolder(_ context.Context, folder string, _ devcontainer.Progress, emptied func() error) error {
 	if err := h.note("remove-folder"); err != nil {
 		return err
 	}
-	if err := emptied(); err != nil {
-		return err
+	if h.keepsFolder {
+		return emptied()
 	}
-	return h.failAfterEmptied
+	if err := emptied(); err != nil || h.failAfterEmptied != nil {
+		return cmp.Or(err, h.failAfterEmptied)
+	}
+	return os.RemoveAll(folder)
 }
 func (h *host) CheckHostPrerequisites(context.Context, string, devcontainer.Progress) error {
 	if h.onCheck != nil {
@@ -343,7 +352,11 @@ func (h *host) Issue(_ context.Context, policy, name string) (xolotl.Issued, err
 	return xolotl.Issued{Created: created}, nil
 }
 func (h *host) Revoke(_ context.Context, policy, name string) (xolotl.Revocation, error) {
-	return "revoked", h.note("revoke " + policy + "/" + name)
+	err := h.note("revoke " + policy + "/" + name)
+	if h.onRevoke != nil {
+		h.onRevoke()
+	}
+	return "revoked", err
 }
 
 func (h *host) steps() *Steps {
