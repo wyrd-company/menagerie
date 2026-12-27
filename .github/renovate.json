@@ -43,6 +43,13 @@
   ],
   "packageRules": [
     {
+      "description": "Keep CI on Rust 1.100 until the official Rust 1.101 slim-trixie image is published and all three pins can move together",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["rust-version"],
+      "matchPackageNames": ["rust"],
+      "allowedVersions": "1.100.1"
+    },
+    {
       "description": "The release-chain template owns the Node.js version in these generated workflows.",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["uses-with"],
