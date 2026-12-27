@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -90,7 +92,8 @@ func (s *Server) createPolicies(ctx context.Context, req JobRequest) error {
 }
 
 func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
-	folder, err := ExistingFolder(s.opts.Root, r.PathValue("name"))
+	name := r.PathValue("name")
+	folder, err := ExistingFolder(s.opts.Root, name)
 	if err != nil {
 		s.writeRequestError(w, err)
 		return
@@ -109,8 +112,13 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send unique policies and a non-negative revision in one JSON document."})
 		return
 	}
-	if s.opts.Policies == nil || s.opts.PolicyApplication == nil {
+	if s.opts.PolicyApplication == nil {
 		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
+		return
+	}
+	allowed, err := s.workspacePolicyNames(r.Context(), name)
+	if err != nil {
+		writeHostError(w, err)
 		return
 	}
 	if err = s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(r.PathValue("name")) }); err != nil {
@@ -122,21 +130,12 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: err.Error()})
 		return
 	}
-	_, policies, err := s.opts.Policies.Policies(r.Context())
-	if err != nil {
-		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: err.Error()})
-		return
-	}
-	allowed := []string{}
-	for _, p := range policies {
-		allowed = append(allowed, p.Name)
-	}
-	current, err := s.opts.Data.SaveSelection(r.Context(), r.PathValue("name"), *req.Policies, *req.Revision, allowed)
+	current, err := s.opts.Data.SaveSelection(r.Context(), name, *req.Policies, *req.Revision, allowed)
 	if err != nil {
 		s.writeRequestError(w, selectionError(err))
 		return
 	}
-	job, err := s.queuePolicies(r.PathValue("name"))
+	job, err := s.queuePolicies(name)
 	if err != nil {
 		s.writeRequestError(w, err)
 		return
@@ -150,6 +149,25 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		Revision int64   `json:"selectionRevision"`
 		JobID    *string `json:"jobId"`
 	}{current.Revision, id})
+}
+
+func (s *Server) workspacePolicyNames(ctx context.Context, name string) ([]string, error) {
+	var names []string
+	host, err := s.opts.Hosts.WorkspaceHost(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	result, err := controller.Ask(ctx, s.opts.Hosts, host, agentprotocol.Policies{})
+	if err != nil {
+		return nil, err
+	}
+	if result.Grant == nil {
+		return nil, &agentprotocol.Error{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."}
+	}
+	for _, p := range result.Policies {
+		names = append(names, p.Name)
+	}
+	return names, nil
 }
 
 func (s *Server) writeRequestError(w http.ResponseWriter, err error) {

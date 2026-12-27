@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -78,33 +79,26 @@ func TestMintRefusals(t *testing.T) {
 		mintErr   error
 		status    int
 		kind      string
+		message   string
 		minted    bool
 	}{
-		{name: "invalid name", workspace: ".hidden", status: http.StatusBadRequest, kind: "invalid-workspace-name"},
-		{name: "no folder", workspace: "absent", status: http.StatusNotFound, kind: "workspace-not-found"},
-		{name: "stopped", workspace: "beta", status: http.StatusConflict, kind: "workspace-not-running"},
-		{name: "no container", workspace: "gamma", status: http.StatusConflict, kind: "workspace-not-running"},
-		{name: "docker down", workspace: "alpha", statusErr: errors.New("no daemon"), status: http.StatusServiceUnavailable, kind: "docker-unavailable"},
-		{name: "stopped since", workspace: "alpha", mintErr: t3code.ErrNotRunning, status: http.StatusConflict, kind: "workspace-not-running", minted: true},
-		{name: "not installed", workspace: "alpha", mintErr: t3code.ErrNotInstalled, status: http.StatusConflict, kind: "t3-code-not-installed", minted: true},
-		{name: "no token", workspace: "alpha", mintErr: t3code.ErrFailed, status: http.StatusBadGateway, kind: "pairing-token-failed", minted: true},
-		{name: "docker fails", workspace: "alpha", mintErr: errors.New("connection refused"), status: http.StatusServiceUnavailable, kind: "docker-unavailable", minted: true},
+		{name: "invalid name", workspace: ".hidden", status: http.StatusBadRequest, kind: "invalid-workspace-name", message: `invalid workspace name: ".hidden"`},
+		{name: "no folder", workspace: "absent", status: http.StatusNotFound, kind: "workspace-not-found", message: "workspace not found: absent"},
+		{name: "stopped", workspace: "beta", status: http.StatusConflict, kind: "workspace-not-running", message: "this workspace's container is not running"},
+		{name: "no container", workspace: "gamma", status: http.StatusConflict, kind: "workspace-not-running", message: "this workspace's container is not running"},
+		{name: "docker down", workspace: "alpha", statusErr: errors.New("no daemon"), status: http.StatusServiceUnavailable, kind: "docker-unavailable", message: "no daemon"},
+		{name: "stopped since", workspace: "alpha", mintErr: t3code.ErrNotRunning, status: http.StatusConflict, kind: "workspace-not-running", message: "this workspace's container is not running", minted: true},
+		{name: "not installed", workspace: "alpha", mintErr: t3code.ErrNotInstalled, status: http.StatusConflict, kind: "t3-code-not-installed", message: "T3 Code is not installed in this workspace's container", minted: true},
+		{name: "no token", workspace: "alpha", mintErr: t3code.ErrFailed, status: http.StatusBadGateway, kind: "pairing-token-failed", message: "T3 Code in this workspace's container did not issue a pairing token", minted: true},
+		{name: "command failed", workspace: "alpha", mintErr: fmt.Errorf("%w: its command exited with code %d", t3code.ErrFailed, 23), status: http.StatusBadGateway, kind: "pairing-token-failed", message: "T3 Code in this workspace's container did not issue a pairing token: its command exited with code 23", minted: true},
+		{name: "docker fails", workspace: "alpha", mintErr: errors.New("connection refused"), status: http.StatusServiceUnavailable, kind: "docker-unavailable", message: "connection refused", minted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, nil)
 			f.rt.statusErr = tc.statusErr
 			f.tokens.err = tc.mintErr
 			resp, body := f.do(t, http.MethodPost, pairingURL(tc.workspace), "")
-			if resp.StatusCode != tc.status {
-				t.Fatalf("status %d, want %d: %s", resp.StatusCode, tc.status, body)
-			}
-			var got struct{ Error apiError }
-			if err := json.Unmarshal(body, &got); err != nil {
-				t.Fatal(err)
-			}
-			if got.Error.Kind != tc.kind {
-				t.Errorf("kind = %q, want %q", got.Error.Kind, tc.kind)
-			}
+			assertRefusal(t, resp.StatusCode, body, tc.status, tc.kind, "", tc.message)
 			if (len(f.tokens.asked) > 0) != tc.minted {
 				t.Errorf("asked the minter: %v, want %v", f.tokens.asked, tc.minted)
 			}
@@ -115,9 +109,8 @@ func TestMintRefusals(t *testing.T) {
 // Everything but the mint itself still works when a service has no minter.
 func TestNoMinterMintsNothing(t *testing.T) {
 	f := newFixture(t, nil)
-	f.server.opts.PairingTokens = nil
-	resp, _ := f.do(t, http.MethodPost, pairingURL("alpha"), "")
-	if resp.StatusCode != http.StatusNotFound {
-		t.Errorf("status %d", resp.StatusCode)
-	}
+	f.hostOptions.PairingTokens = nil
+	f.connectLocal(t)
+	resp, body := f.do(t, http.MethodPost, pairingURL("alpha"), "")
+	assertRefusal(t, resp.StatusCode, body, http.StatusNotFound, "not-found", "", "this service mints no pairing tokens")
 }

@@ -19,6 +19,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/auth/authtest"
@@ -98,7 +100,10 @@ func newMenagerie(t *testing.T) *menagerie {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	m.jobs = jobs.NewManager(ctx, jobs.Options{})
+	hosts, disconnect := connectAgent(ctx, agent.Options{Host: func() agentprotocol.Host { return host(&config.Config{}, root) }})
+	t.Cleanup(disconnect)
 	m.server = api.New(api.Options{
+		Hosts:      hosts,
 		Root:       root,
 		Data:       testData(t),
 		Status:     m.runtime,

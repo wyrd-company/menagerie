@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
@@ -35,6 +37,10 @@ func (*listed) ListVersions(context.Context, string, *templates.Credential) (*te
 }
 func (*listed) Check(context.Context, string, string, *templates.Credential) (*templates.Checked, error) {
 	return &templates.Checked{Source: startSource, Commit: startCommit, Definition: true}, nil
+}
+
+func (l *listed) CheckSince(ctx context.Context, address, ref, _ string, credential *templates.Credential) (*templates.Checked, error) {
+	return l.Check(ctx, address, ref, credential)
 }
 
 // startState gives alpha a registered template and an applied record for
@@ -109,7 +115,13 @@ func TestAStartChecksTheTemplatesWithNoRequest(t *testing.T) {
 	root, data := startState(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	versions := &registry.Registry{Data: data, Templates: &listed{}, Root: root}
+	cfg := &config.Config{}
+	hosts, disconnect := connectAgent(ctx, agent.Options{
+		Host:         func() agentprotocol.Host { return host(cfg, root) },
+		HostRequests: agent.HostRequests{Templates: registry.AgentChecks{Templates: &listed{}}},
+	})
+	defer disconnect()
+	versions := &registry.Registry{Data: data, Hosts: hosts, Root: root}
 	stop := checkVersions(ctx, &config.Config{}, versions)
 	defer stop()
 	const within = 10 * time.Second

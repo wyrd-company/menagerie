@@ -88,6 +88,10 @@ const kit = "https://git.example.invalid/example-org/kit"
 // testNow is the clock of the registry's version checks in tests.
 var testNow = time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 
+func (f *fakeService) CheckSince(ctx context.Context, address, ref, _ string, credential *templates.Credential) (*templates.Checked, error) {
+	return f.Check(ctx, address, ref, credential)
+}
+
 // kitVersions are the kit repository's versions, as a check finds them.
 var kitVersions = []store.Version{
 	{Version: "1.0.0", Tag: "1.0.0", Commit: "c100000000000000000000000000000000000000"},
@@ -131,7 +135,7 @@ func world(t *testing.T) (*Registry, *fakeService, string) {
 		},
 		refuse: map[string]error{},
 	}
-	return &Registry{Data: data, Templates: f, Root: root, Now: func() time.Time { return testNow }}, f, rootDir
+	return &Registry{Data: data, Hosts: newTestHosts(t, f), Root: root, Now: func() time.Time { return testNow }}, f, rootDir
 }
 
 func checkOf(t *testing.T, err error) *CheckError {
@@ -575,7 +579,7 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 	ctx := context.Background()
 	r, f, _ := world(t)
 	fit := &fakeFit{refuse: map[store.Credential]string{{App: "sample-other"}: "GitHub App sample-other does not serve the URL"}}
-	r.Credentials = fit
+	r.Hosts.(*testHosts).agent.Credentials = fit
 	app := store.Credential{App: "sample-org"}
 	tpl, err := r.Register(ctx, "Kit", kit+"@v1.1.0", "", app, false)
 	if err != nil || tpl.Credential != app {
@@ -598,14 +602,16 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 	if len(f.credentials) != 4 {
 		t.Fatalf("credentials %+v", f.credentials)
 	}
+	const otherAddress = kit + "?another-template"
+	f.read[otherAddress] = templates.Address{Source: otherAddress, Base: otherAddress, URL: kit}
 	// A credential that does not fit fails the credential check before any
 	// fetch.
 	f.credentials = nil
-	check := checkOf(t, errOf(r.Register(ctx, "Other", kit+"@main", "", store.Credential{App: "sample-other"}, true)))
+	check := checkOf(t, errOf(r.Register(ctx, "Other", otherAddress, "", store.Credential{App: "sample-other"}, true)))
 	if check.Check != CheckCredential || check.Message != "GitHub App sample-other does not serve the URL" || len(f.credentials) != 0 {
 		t.Fatalf("%+v %v", check, f.credentials)
 	}
-	check = checkOf(t, errOf(r.Register(ctx, "Other", kit, "", store.Credential{App: "sample-org", Key: sampleKey}, true)))
+	check = checkOf(t, errOf(r.Register(ctx, "Other", otherAddress, "", store.Credential{App: "sample-org", Key: sampleKey}, true)))
 	if check.Check != CheckCredential {
 		t.Fatalf("%+v", check)
 	}
@@ -613,7 +619,7 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 	// before any fetch, as a public repository's fetch would never try it.
 	fit.unauthenticated = map[string]string{"sample-org": "GitHub App sample-org could not get a token for the repository: sample reason"}
 	for _, err := range []error{
-		errOf(r.Register(ctx, "Other", kit+"@main", "", app, true)),
+		errOf(r.Register(ctx, "Other", otherAddress, "", app, true)),
 		errOf(r.SetCredential(ctx, tpl.ID, app, true)),
 	} {
 		if check := checkOf(t, err); check.Check != CheckCredential || check.Message != fit.unauthenticated["sample-org"] || len(f.credentials) != 0 {
@@ -632,8 +638,8 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 		t.Fatalf("a refused change was stored: %+v", got.Credential)
 	}
 	// Without a credential check, only the zero credential is taken.
-	r.Credentials = nil
-	if check := checkOf(t, errOf(r.Register(ctx, "Other", kit, "", app, true))); check.Check != CheckCredential {
+	r.Hosts.(*testHosts).agent.Credentials = nil
+	if check := checkOf(t, errOf(r.Register(ctx, "Other", otherAddress, "", app, true))); check.Check != CheckCredential {
 		t.Fatalf("%+v", check)
 	}
 }
@@ -643,7 +649,7 @@ func TestATemplateFetchesWithItsCredential(t *testing.T) {
 func TestATemplatesCredentialChangesOnceItsChecksPass(t *testing.T) {
 	ctx := context.Background()
 	r, f, _ := world(t)
-	r.Credentials = &fakeFit{}
+	r.Hosts.(*testHosts).agent.Credentials = &fakeFit{}
 	tpl, err := r.Register(ctx, "Kit", kit+"@v1.1.0", "", store.Credential{App: "sample-org"}, false)
 	if err != nil {
 		t.Fatal(err)

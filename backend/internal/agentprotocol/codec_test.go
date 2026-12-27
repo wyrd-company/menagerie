@@ -10,9 +10,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 const testID = "0000000000000000000000000000000a"
+
+// ofJob are the members of a job-event that say whose job it is, as text.
+const ofJob = `"workspace":"sample","operation":"rebuild",`
+
+// jobEvent is an event of the job testID.
+func jobEvent(e Event) JobEvent {
+	return JobEvent{JobID: testID, Workspace: "sample", Operation: "rebuild", Event: e}
+}
 
 func TestDecodeRefusesWhatTheProtocolDoesNotHave(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -28,10 +38,10 @@ func TestDecodeRefusesWhatTheProtocolDoesNotHave(t *testing.T) {
 		"an unknown method":             {Controller, `{"type":"request","id":"` + testID + `","method":"format-disk","params":{}}`, "/method"},
 		"another method's parameters":   {Controller, `{"type":"request","id":"` + testID + `","method":"cancel-job","params":{"workspace":"sample"}}`, "/params/workspace"},
 		"another operation's":           {Controller, `{"type":"request","id":"` + testID + `","method":"start-job","params":{"operation":"commit","parameters":{"branch":"b"}}}`, "/params"},
-		"a value of another type":       {Agent, `{"type":"job-event","jobId":7,"event":{"id":1,"type":"log","data":null}}`, "/jobId"},
-		"a value out of its form":       {Agent, `{"type":"job-event","jobId":"7","event":{"id":1,"type":"log","data":null}}`, "/jobId"},
-		"a number below its minimum":    {Agent, `{"type":"job-event","jobId":"` + testID + `","event":{"id":0,"type":"log","data":null}}`, "/event/id"},
-		"a missing member":              {Agent, `{"type":"job-event","jobId":"` + testID + `","event":{"id":1,"type":"log"}}`, "/event"},
+		"a value of another type":       {Agent, `{"type":"job-event","jobId":7,` + ofJob + `"event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log","data":null}}`, "/jobId"},
+		"a value out of its form":       {Agent, `{"type":"job-event","jobId":"7",` + ofJob + `"event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log","data":null}}`, "/jobId"},
+		"a number below its minimum":    {Agent, `{"type":"job-event","jobId":"` + testID + `",` + ofJob + `"event":{"id":0,"at":"2026-01-01T00:00:00Z","type":"log","data":null}}`, "/event/id"},
+		"a missing member":              {Agent, `{"type":"job-event","jobId":"` + testID + `",` + ofJob + `"event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log"}}`, "/event"},
 		"null where nothing can be":     {Agent, `{"type":"inventory","host":null,"workspaces":[]}`, "/host"},
 		"a reply with both outcomes":    {Agent, `{"type":"reply","id":"` + testID + `","method":"cancel-job","result":{},"error":{"kind":"k","message":"m"}}`, ""},
 		"a reply with neither":          {Agent, `{"type":"reply","id":"` + testID + `","method":"cancel-job"}`, "/result"},
@@ -41,7 +51,7 @@ func TestDecodeRefusesWhatTheProtocolDoesNotHave(t *testing.T) {
 		"a time that is none":           {Agent, `{"type":"reply","id":"` + testID + `","method":"pairing-token","result":{"token":"secret","expiresAt":"tomorrow"}}`, "/result/expiresAt"},
 		"a controller's from the agent": {Agent, `{"type":"welcome","controllerVersion":"1"}`, "/type"},
 		"an agent's from the controller": {Controller,
-			`{"type":"job-event","jobId":"` + testID + `","event":{"id":1,"type":"log","data":null}}`, "/type"},
+			`{"type":"job-event","jobId":"` + testID + `",` + ofJob + `"event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log","data":null}}`, "/type"},
 		"a request the other side makes": {Agent, `{"type":"request","id":"` + testID + `","method":"cancel-job","params":{"jobId":"` + testID + `"}}`, "/method"},
 		"a reply the other side makes":   {Controller, `{"type":"reply","id":"` + testID + `","method":"cancel-job","result":{}}`, "/method"},
 	} {
@@ -83,10 +93,10 @@ func TestEncodeRefusesWhatTheOtherSideWould(t *testing.T) {
 		from Side
 		m    Message
 	}{
-		"an ID that is none":            {Agent, JobEvent{JobID: "7", Event: Event{ID: 1, Type: "log"}}},
+		"an ID that is none":            {Agent, JobEvent{JobID: "7", Workspace: "sample", Event: Event{ID: 1, Type: "log"}}},
 		"another operation's":           {Controller, Request{testID, StartJob{JobID: testID, Operation: "commit", Assignment: Assignment{Workspace: "sample", Role: RoleActive}, Parameters: NoParameters{}}}},
 		"no parameters":                 {Controller, Request{testID, StartJob{JobID: testID, Operation: "start", Assignment: Assignment{Workspace: "sample", Role: RoleActive}}}},
-		"opaque text that is not JSON":  {Agent, JobEvent{JobID: testID, Event: Event{ID: 1, Type: "log", Data: json.RawMessage(`{`)}}},
+		"opaque text that is not JSON":  {Agent, jobEvent(Event{ID: 1, Type: "log", Data: json.RawMessage(`{`)})},
 		"a request the other side asks": {Agent, Request{testID, CancelJob{testID}}},
 		"a reply the other side gives":  {Controller, Reply{ID: testID, Method: "cancel-job", Result: CancelJobResult{}}},
 		"another method's result":       {Agent, Reply{ID: testID, Method: "start-job", Result: CancelJobResult{}}},
@@ -102,8 +112,8 @@ func TestEncodeRefusesWhatTheOtherSideWould(t *testing.T) {
 // TestEncodeKeepsWhatItCarries checks that opaque values keep their text and
 // that an empty list is never null.
 func TestEncodeKeepsWhatItCarries(t *testing.T) {
-	line, err := Encode(Agent, JobEvent{JobID: testID, Event: Event{ID: 1, Type: "interview", Data: json.RawMessage("{\n \"n\": 1.50, \"t\": \"<\\u003c\\/\" }")}})
-	if want := `{"type":"job-event","jobId":"` + testID + `","event":{"id":1,"type":"interview","data":{"n":1.50,"t":"<\u003c\/"}}}` + "\n"; err != nil || string(line) != want {
+	line, err := Encode(Agent, jobEvent(Event{ID: 1, Type: "interview", Data: json.RawMessage("{\n \"n\": 1.50, \"t\": \"<\\u003c\\/\" }")}))
+	if want := `{"type":"job-event","jobId":"` + testID + `",` + ofJob + `"event":{"id":1,"at":"0001-01-01T00:00:00Z","type":"interview","data":{"n":1.50,"t":"<\u003c\/"}}}` + "\n"; err != nil || string(line) != want {
 		t.Errorf("%s (%v), not %s", line, err, want)
 	}
 	line, err = Encode(Controller, Request{testID, Assign{Revision: 1, Assignments: []Assignment{{Workspace: "sample", Role: RoleActive}}}})
@@ -122,7 +132,7 @@ const designLimit = 64 << 20
 // longLine is a message that has size bytes as a line, without its end, and
 // the opaque value that makes it so.
 func longLine(size int) (line, data []byte) {
-	const head, tail = `{"type":"job-event","jobId":"` + testID + `","event":{"id":1,"type":"log","data":`, `}}`
+	const head, tail = `{"type":"job-event","jobId":"` + testID + `",` + ofJob + `"event":{"id":1,"at":"0001-01-01T00:00:00Z","type":"log","data":`, `}}`
 	data = []byte(`"` + strings.Repeat("x", size-len(head)-len(tail)-2) + `"`)
 	return slices.Concat([]byte(head), data, []byte(tail)), data
 }
@@ -146,7 +156,7 @@ func TestTheLargestMessageIsRead(t *testing.T) {
 func TestTheLargestMessageIsSent(t *testing.T) {
 	t.Parallel()
 	want, data := longLine(designLimit)
-	line, err := Encode(Agent, JobEvent{JobID: testID, Event: Event{ID: 1, Type: "log", Data: data}})
+	line, err := Encode(Agent, jobEvent(Event{ID: 1, Type: "log", Data: data}))
 	if err != nil || !bytes.Equal(line, append(want, '\n')) {
 		t.Errorf("a message of 64 MiB: %d bytes written, %v", len(line), err)
 	}
@@ -155,7 +165,7 @@ func TestTheLargestMessageIsSent(t *testing.T) {
 func TestALargerMessageIsNotSent(t *testing.T) {
 	t.Parallel()
 	_, data := longLine(designLimit + 1)
-	if _, err := Encode(Agent, JobEvent{JobID: testID, Event: Event{ID: 1, Type: "log", Data: data}}); !errors.Is(err, ErrTooLarge) {
+	if _, err := Encode(Agent, jobEvent(Event{ID: 1, Type: "log", Data: data})); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("one byte more than 64 MiB: %v", err)
 	}
 }
@@ -217,6 +227,41 @@ func TestValidName(t *testing.T) {
 		"": false, "-a": false, ".a": false, "a b": false, "a\n": false, "é": false, strings.Repeat("a", 129): false} {
 		if ValidName(name) != want {
 			t.Errorf("%q: %v", name, !want)
+		}
+	}
+}
+
+// TestAWorkspaceKeepsItsName sends each name a workspace folder can have, and
+// none that it cannot.
+func TestAWorkspaceKeepsItsName(t *testing.T) {
+	names := map[string]bool{"sample": true, "_notes": true, "café": true, "a+b": true, "my space": true, strings.Repeat("a", 255): true,
+		"": false, ".shared": false, "a/b": false, "a\x00b": false, strings.Repeat("a", 256): false}
+	for name, want := range names {
+		for _, c := range []struct {
+			from Side
+			m    Message
+		}{
+			{Controller, Request{testID, StartJob{JobID: testID, Operation: "stop", Assignment: Assignment{Workspace: name, Role: RoleActive}, Parameters: NoParameters{}}}},
+			{Controller, Request{testID, PairingToken{Workspace: name}}},
+			{Agent, Request{testID, RecordBackupRepository{JobID: testID, Workspace: name}}},
+			{Agent, JobEvent{JobID: testID, Workspace: name, Event: Event{ID: 1, Type: "log"}}},
+			{Agent, WorkspaceReport{ReportedWorkspace{Workspace: name, State: "running"}}},
+			{Agent, Hello{Host: Host{Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}, Jobs: []Job{{JobID: testID, Workspace: name}}, ProcessID: testID}},
+		} {
+			line, err := Encode(c.from, c.m)
+			if (err == nil) != want {
+				t.Errorf("%q in a %s: %v", name, c.m.messageType(), err)
+				continue
+			}
+			if !want {
+				continue
+			}
+			if _, err := Decode(c.from, line[:len(line)-1]); err != nil {
+				t.Errorf("%q in a %s is not read: %v", name, c.m.messageType(), err)
+			}
+		}
+		if (workspace.ValidName(name) == nil) != want && len(name) <= 255 {
+			t.Errorf("%q: a workspace folder can have it: %v", name, !want)
 		}
 	}
 }

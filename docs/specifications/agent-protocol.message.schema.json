@@ -49,6 +49,12 @@
       "$ref": "#/$defs/request-policies"
     },
     {
+      "$ref": "#/$defs/request-credentials"
+    },
+    {
+      "$ref": "#/$defs/request-read-template-address"
+    },
+    {
       "$ref": "#/$defs/request-check-template"
     },
     {
@@ -88,6 +94,12 @@
       "$ref": "#/$defs/reply-policies"
     },
     {
+      "$ref": "#/$defs/reply-credentials"
+    },
+    {
+      "$ref": "#/$defs/reply-read-template-address"
+    },
+    {
       "$ref": "#/$defs/reply-check-template"
     },
     {
@@ -106,8 +118,14 @@
   "$defs": {
     "name": {
       "type": "string",
-      "description": "A host's or a workspace's name.",
+      "description": "A host's name.",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "workspaceName": {
+      "type": "string",
+      "description": "A workspace's name, which is its folder's.",
+      "pattern": "^[^./\\x00][^/\\x00]*$",
+      "maxLength": 255
     },
     "id": {
       "type": "string",
@@ -155,11 +173,16 @@
       "properties": {
         "kind": {
           "type": "string",
-          "description": "An error kind of the workspace API.",
+          "description": "The most specific kind of the failure. The controller maps it to the workspace API’s error or check record for the request.",
           "pattern": "^[a-z0-9-]+$"
         },
         "message": {
           "type": "string"
+        },
+        "check": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The registration check that failed, when the workspace API names it."
         },
         "activeJobId": {
           "$ref": "#/$defs/id"
@@ -205,6 +228,7 @@
         },
         "credentials": {
           "type": "array",
+          "description": "The credential identities the host knew when it dialled, including every configured GitHub App. The controller selects an App by this list and reads current SSH keys and public choices with credentials.",
           "items": {
             "$ref": "#/$defs/credential"
           }
@@ -227,7 +251,7 @@
           "$ref": "#/$defs/id"
         },
         "workspace": {
-          "$ref": "#/$defs/name"
+          "$ref": "#/$defs/workspaceName"
         },
         "operation": {
           "type": "string"
@@ -253,7 +277,7 @@
       "additionalProperties": false,
       "properties": {
         "workspace": {
-          "$ref": "#/$defs/name"
+          "$ref": "#/$defs/workspaceName"
         },
         "role": {
           "type": "string",
@@ -270,6 +294,13 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "description": "The source an applied record names the template by."
+                },
                 "address": {
                   "type": "string"
                 },
@@ -297,7 +328,9 @@
               "required": [
                 "address",
                 "credential",
-                "runnerImage"
+                "id",
+                "runnerImage",
+                "source"
               ]
             },
             {
@@ -311,6 +344,12 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
                 "url": {
                   "type": "string"
                 },
@@ -327,6 +366,8 @@
               },
               "required": [
                 "credential",
+                "id",
+                "name",
                 "url"
               ]
             },
@@ -418,7 +459,7 @@
       "additionalProperties": false,
       "properties": {
         "workspace": {
-          "$ref": "#/$defs/name"
+          "$ref": "#/$defs/workspaceName"
         },
         "state": {
           "type": "string",
@@ -546,12 +587,16 @@
           "type": "integer",
           "minimum": 1
         },
+        "at": {
+          "$ref": "#/$defs/time"
+        },
         "type": {
           "type": "string"
         },
         "data": {}
       },
       "required": [
+        "at",
         "data",
         "id",
         "type"
@@ -693,6 +738,12 @@
         "jobId": {
           "$ref": "#/$defs/id"
         },
+        "workspace": {
+          "$ref": "#/$defs/workspaceName"
+        },
+        "operation": {
+          "type": "string"
+        },
         "event": {
           "$ref": "#/$defs/jobEvent"
         }
@@ -700,8 +751,11 @@
       "required": [
         "event",
         "jobId",
-        "type"
-      ]
+        "operation",
+        "type",
+        "workspace"
+      ],
+      "description": "One event of a job, with whose job it is: an agent also starts jobs itself, and a session's `hello` names only those from before it."
     },
     "message-ping": {
       "type": "object",
@@ -942,6 +996,12 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
                           "url": {
                             "type": "string"
                           },
@@ -958,6 +1018,8 @@
                         },
                         "required": [
                           "credential",
+                          "id",
+                          "name",
                           "url"
                         ]
                       }
@@ -1300,7 +1362,7 @@
           "additionalProperties": false,
           "properties": {
             "workspace": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/workspaceName"
             }
           },
           "required": [
@@ -1343,6 +1405,68 @@
         "type"
       ],
       "description": "Controller to agent. Reads the host's Wyrwood grant and the policies inside it."
+    },
+    "request-credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "credentials"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Reads the credential choices the host offers now."
+    },
+    "request-read-template-address": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "read-template-address"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "address"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params",
+        "type"
+      ],
+      "description": "Controller to agent. Parses an address without reaching the network or using a credential."
     },
     "request-check-template": {
       "type": "object",
@@ -1393,12 +1517,17 @@
                   "type": "null"
                 }
               ]
+            },
+            "registration": {
+              "type": "boolean",
+              "description": "True when the manager chose the credential: null means none, and the agent refuses a URL that needs one. False when the credential is stored. The agent passes a stored credential to the template service without a separate fit or authentication check, and null means the URL chooses, as on an earlier release. Applies to both a listing and a check of one ref."
             }
           },
           "required": [
             "address",
             "credential",
             "ref",
+            "registration",
             "since"
           ]
         }
@@ -1542,7 +1671,7 @@
               "$ref": "#/$defs/id"
             },
             "workspace": {
-              "$ref": "#/$defs/name"
+              "$ref": "#/$defs/workspaceName"
             },
             "url": {
               "type": "string"
@@ -1853,6 +1982,8 @@
             "assign",
             "pairing-token",
             "policies",
+            "credentials",
+            "read-template-address",
             "check-template",
             "check-backup-repository",
             "plan-move",
@@ -2158,6 +2289,146 @@
         "result",
         "type"
       ]
+    },
+    "reply-credentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "credentials"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "githubApps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "server": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "server"
+                ]
+              }
+            },
+            "sshKeys": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "fingerprint": {
+                    "type": "string"
+                  },
+                  "publicKey": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fingerprint",
+                  "name",
+                  "publicKey"
+                ]
+              }
+            },
+            "sshAgent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Null when the SSH agent listed its keys, else why it listed none."
+            }
+          },
+          "required": [
+            "githubApps",
+            "sshAgent",
+            "sshKeys"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ],
+      "description": "The configured Apps and public SSH keys, excluding the provisioning operator key."
+    },
+    "reply-read-template-address": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "reply"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "method": {
+          "const": "read-template-address"
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The ref the address names, or null."
+            },
+            "base": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "base",
+            "ref",
+            "source",
+            "url"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "result",
+        "type"
+      ],
+      "description": "The source, optional ref, base address and Git URL parsed by the template service."
     },
     "reply-check-template": {
       "type": "object",
@@ -2531,8 +2802,11 @@
     {
       "type": "job-event",
       "jobId": "0000000000000000000000000000000a",
+      "workspace": "sample",
+      "operation": "rebuild",
       "event": {
         "id": 7,
+        "at": "2026-01-01T00:00:00Z",
         "type": "log",
         "data": {
           "text": "building"
@@ -2556,6 +2830,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -2563,6 +2839,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -2623,6 +2901,8 @@
             "workspace": "sample",
             "role": "active",
             "template": {
+              "id": "template",
+              "source": "github.com/example-org/template",
               "address": "gh:example-org/template",
               "runnerImage": null,
               "credential": {
@@ -2630,6 +2910,8 @@
               }
             },
             "backupRepository": {
+              "id": "workspace-backups",
+              "name": "Workspace backups",
               "url": "https://github.com/example-org/workspace-backups.git",
               "credential": {
                 "githubApp": "example-org"
@@ -2668,6 +2950,20 @@
     {
       "type": "request",
       "id": "0000000000000000000000000000000b",
+      "method": "credentials",
+      "params": {}
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "read-template-address",
+      "params": {
+        "address": "gh:example-org/template@1.4.0"
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
       "method": "check-template",
       "params": {
         "address": "gh:example-org/template",
@@ -2675,7 +2971,20 @@
           "githubApp": "example-org"
         },
         "ref": null,
-        "since": null
+        "since": null,
+        "registration": true
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-template",
+      "params": {
+        "address": "gh:example-org/template",
+        "credential": null,
+        "ref": null,
+        "since": null,
+        "registration": false
       }
     },
     {
@@ -2700,6 +3009,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -2707,6 +3018,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -2803,6 +3116,8 @@
               "workspace": "sample",
               "role": "active",
               "template": {
+                "id": "template",
+                "source": "github.com/example-org/template",
                 "address": "gh:example-org/template",
                 "runnerImage": null,
                 "credential": {
@@ -2810,6 +3125,8 @@
                 }
               },
               "backupRepository": {
+                "id": "workspace-backups",
+                "name": "Workspace backups",
                 "url": "https://github.com/example-org/workspace-backups.git",
                 "credential": {
                   "githubApp": "example-org"
@@ -2846,6 +3163,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -2853,6 +3172,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -2891,6 +3212,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -2898,6 +3221,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -2937,6 +3262,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -2944,6 +3271,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -2978,6 +3307,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -2985,6 +3316,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -3030,6 +3363,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -3037,6 +3372,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -3057,6 +3394,8 @@
         },
         "parameters": {
           "destination": {
+            "id": "other-backups",
+            "name": "Other backups",
             "url": "https://github.com/example-org/other-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -3076,6 +3415,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -3083,6 +3424,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -3122,6 +3465,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -3129,6 +3474,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -3162,6 +3509,8 @@
           "workspace": "sample",
           "role": "active",
           "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
             "address": "gh:example-org/template",
             "runnerImage": null,
             "credential": {
@@ -3169,6 +3518,8 @@
             }
           },
           "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
             "url": "https://github.com/example-org/workspace-backups.git",
             "credential": {
               "githubApp": "example-org"
@@ -3271,6 +3622,38 @@
     {
       "type": "reply",
       "id": "0000000000000000000000000000000b",
+      "method": "credentials",
+      "result": {
+        "githubApps": [
+          {
+            "name": "example-org",
+            "server": "https://git.example.invalid"
+          }
+        ],
+        "sshKeys": [
+          {
+            "name": "sample-key",
+            "fingerprint": "SHA256:example",
+            "publicKey": "ssh-ed25519 example"
+          }
+        ],
+        "sshAgent": null
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "read-template-address",
+      "result": {
+        "source": "github.com/example-org/template",
+        "ref": "1.4.0",
+        "base": "gh:example-org/template",
+        "url": "https://github.com/example-org/template"
+      }
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
       "method": "check-template",
       "result": {
         "source": "github.com/example-org/template",
@@ -3289,6 +3672,16 @@
       "id": "0000000000000000000000000000000b",
       "method": "check-backup-repository",
       "result": {}
+    },
+    {
+      "type": "reply",
+      "id": "0000000000000000000000000000000b",
+      "method": "check-backup-repository",
+      "error": {
+        "kind": "backup-repository-check-failed",
+        "message": "Menagerie could not write to the repository",
+        "check": "write"
+      }
     },
     {
       "type": "reply",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,8 +12,9 @@ import (
 	git "github.com/go-git/go-git/v5"
 
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/agent"
+	sshagent "golang.org/x/crypto/ssh/agent"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
@@ -36,11 +38,20 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 	if _, err := git.PlainInit(filepath.Join(host.Dir, "backups.git"), true); err != nil {
 		t.Fatal(err)
 	}
-	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, Credentials: &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}}}
+	c := hostController(t, f, nil, nil)
+	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: c.CheckBackupRepository}
 	url := host.URL("backups.git")
-	key := `{"sshKey":"` + backuptest.AuthorizedKey(host.UserKey) + `"}`
+	publicKey := backuptest.AuthorizedKey(host.UserKey)
+	key := `{"sshKey":"` + publicKey + `"}`
+	body := `{"name":"Example backups","url":"` + url + `","credential":` + key + `}`
+	resp, data := f.do(t, "POST", "/api/backup-repositories", body)
+	if resp.StatusCode != 503 || decode[checkBody](t, data).Error.Kind != "host-unavailable" {
+		t.Fatalf("registration before a host offers its credential: %d %s", resp.StatusCode, data)
+	}
+	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}, Apps: githubapp.Apps{{Name: "a"}}}
+	connectHost(t, c, "local", agent.HostRequests{Backups: &backuprepos.Registry{Credentials: source}, Credentials: source}, nil, nil, nil)
 
-	resp, data := f.do(t, "POST", "/api/backup-repositories", `{"name":"Example backups","url":"`+url+`","credential":`+key+`,"check":true}`)
+	resp, data = f.do(t, "POST", "/api/backup-repositories", `{"name":"Example backups","url":"`+url+`","credential":`+key+`,"check":true}`)
 	if checked := decode[backupBody](t, data); resp.StatusCode != http.StatusOK || checked.ID != "example-backups" {
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}
@@ -51,26 +62,29 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}
 	resp, data = f.do(t, "POST", "/api/backup-repositories", `{"name":"Again","url":"`+url+`","credential":`+key+`}`)
-	if body := decode[checkBody](t, data); resp.StatusCode != http.StatusConflict || body.Error.Kind != KindBackupRepositoryExists {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
-	for body, want := range map[string]string{
-		`{"name":"Local","url":"/srv/backups.git"}`:                                           "url",
-		`{"name":"Absent","url":"` + host.URL("absent.git") + `","credential":` + key + `}`:   "write",
-		`{"name":"No key","url":"` + host.URL("other.git") + `"}`:                             "credential",
-		`{"name":"App","url":"` + host.URL("other.git") + `","credential":{"githubApp":"a"}}`: "credential",
+	assertRefusal(t, resp.StatusCode, data, 409, KindBackupRepositoryExists, "", "this repository is registered already, as Example backups (example-backups)")
+	for _, tc := range []struct{ body, check, message string }{
+		{`{"name":"Local","url":"/srv/backups.git"}`, "url", "the URL must be an ssh, scp-like or https Git URL; a local path, a file URL and plain http are refused"},
+		{`{"name":"Empty URL","url":""}`, "url", "the URL must be an ssh or https Git URL with no surrounding space"},
+		{`{"name":"Invalid URL","url":"https://host/%zz"}`, "url", "the URL is not a valid Git URL"},
+		{`{"name":"Absent","url":"` + host.URL("absent.git") + `","credential":` + key + `}`, "write", "Menagerie could not write to the repository with SSH key " + ssh.FingerprintSHA256(host.UserKey) + ": repository not found"},
+		{`{"name":"No key","url":"` + host.URL("other.git") + `"}`, "credential", "choose the SSH key that reaches the repository"},
+		{`{"name":"App","url":"` + host.URL("other.git") + `","credential":{"githubApp":"a"}}`, "credential", "an SSH URL takes an SSH key as its credential, not a GitHub App"},
+		{`{"name":"Invalid key","url":"` + url + `","credential":{"sshKey":"k"}}`, "credential", "the SSH key is not a public key in authorized-keys form"},
 	} {
-		resp, data = f.do(t, "POST", "/api/backup-repositories", body)
-		if got := decode[checkBody](t, data); resp.StatusCode != http.StatusUnprocessableEntity || got.Error.Kind != KindBackupCheckFailed || got.Error.Check != want {
-			t.Errorf("%s: %d %s", body, resp.StatusCode, data)
-		}
+		resp, data = f.do(t, "POST", "/api/backup-repositories", tc.body)
+		assertRefusal(t, resp.StatusCode, data, 422, KindBackupCheckFailed, tc.check, tc.message)
 	}
-	for _, body := range []string{`{"name":"","url":"` + url + `"}`, `{"url":"` + url + `"}`, `{"name":"x","url":"` + url + `","extra":1}`,
-		`{"name":"x","url":"` + url + `","credential":{}}`, `{"name":"x","url":"` + url + `","credential":{"githubApp":"a","sshKey":"k"}}`,
-		`{"name":"x","url":"` + url + `","credential":{"sshKey":"k","fingerprint":"f"}}`} {
-		if resp, data = f.do(t, "POST", "/api/backup-repositories", body); resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: %d %s", body, resp.StatusCode, data)
-		}
+	for _, tc := range []struct{ body, message string }{
+		{`{"name":"","url":"` + url + `"}`, "name must be one line of 1 to 100 characters"},
+		{`{"url":"` + url + `"}`, "name and url are required"},
+		{`{"name":"x","url":"` + url + `","extra":1}`, `the body must be one JSON object with only the route's members: json: unknown field "extra"`},
+		{`{"name":"x","url":"` + url + `","credential":{}}`, "a credential names exactly one of githubApp and sshKey"},
+		{`{"name":"x","url":"` + url + `","credential":{"githubApp":"a","sshKey":"k"}}`, "a credential names exactly one of githubApp and sshKey"},
+		{`{"name":"x","url":"` + url + `","credential":{"sshKey":"k","fingerprint":"f"}}`, "a credential names githubApp or sshKey; fingerprint is the reply's"},
+	} {
+		resp, data = f.do(t, "POST", "/api/backup-repositories", tc.body)
+		assertRefusal(t, resp.StatusCode, data, 400, "invalid-request", "", tc.message)
 	}
 
 	if err := f.data.SetWorkspaceBackupRepository(context.Background(), "alpha", "example-backups"); err != nil {
@@ -86,9 +100,7 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 		t.Fatalf("%s", data)
 	}
 	resp, data = f.do(t, "DELETE", "/api/backup-repositories/example-backups", "")
-	if body := decode[checkBody](t, data); resp.StatusCode != http.StatusConflict || body.Error.Kind != KindBackupRepositoryInUse || !strings.Contains(body.Error.Message, "alpha") {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
+	assertRefusal(t, resp.StatusCode, data, 409, KindBackupRepositoryInUse, "", "workspace alpha backs up to this repository; move those workspaces' backups to another repository first")
 	if err := f.data.RemoveWorkspace(context.Background(), "alpha"); err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +108,7 @@ func TestABackupRepositoryIsRegisteredListedAndRemovedThroughTheAPI(t *testing.T
 		t.Fatalf("%d", resp.StatusCode)
 	}
 	resp, data = f.do(t, "DELETE", "/api/backup-repositories/example-backups", "")
-	if body := decode[checkBody](t, data); resp.StatusCode != http.StatusNotFound || body.Error.Kind != KindUnknownBackupRepository {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
+	assertRefusal(t, resp.StatusCode, data, 404, KindUnknownBackupRepository, "", "no registered backup repository has this id")
 }
 
 // A repository the import took over with a password in its URL is listed,
@@ -132,8 +142,10 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}, Apps: githubapp.Apps{{Name: "sample-org", Server: "https://git.example.invalid"}}}
-	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, Credentials: source}
-	f.server.opts.Credentials = source
+	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: f.server.opts.Hosts.CheckBackupRepository}
+	f.hostOptions.Backups = &backuprepos.Registry{Credentials: source}
+	f.hostOptions.Credentials = source
+	f.connectLocal(t)
 	ctx := context.Background()
 	if _, err := f.data.RegisterBackupRepository(ctx, store.BackupRepository{Name: "Earlier", URL: host.URL("backups.git")}); err != nil {
 		t.Fatal(err)
@@ -151,18 +163,18 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 		t.Fatalf("a checked change was stored: %+v", r)
 	}
 	resp, data = f.do(t, "PUT", "/api/backup-repositories/earlier/credential", `{"credential":{"githubApp":"sample-org"}}`)
-	if got := decode[checkBody](t, data); resp.StatusCode != http.StatusUnprocessableEntity || got.Error.Check != "credential" {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
-	for _, body := range []string{`{}`, `{"credential":null}`, `{"credential":{}}`, `{"credential":{"sshKey":"k"},"extra":1}`} {
-		if resp, data := f.do(t, "PUT", "/api/backup-repositories/earlier/credential", body); resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: %d %s", body, resp.StatusCode, data)
-		}
+	assertRefusal(t, resp.StatusCode, data, 422, KindBackupCheckFailed, "credential", "an SSH URL takes an SSH key as its credential, not a GitHub App")
+	for _, tc := range []struct{ body, message string }{
+		{`{}`, "credential is required"},
+		{`{"credential":null}`, "credential is required"},
+		{`{"credential":{}}`, "a credential names exactly one of githubApp and sshKey"},
+		{`{"credential":{"sshKey":"k"},"extra":1}`, `the body must be one JSON object with only the route's members: json: unknown field "extra"`},
+	} {
+		resp, data := f.do(t, "PUT", "/api/backup-repositories/earlier/credential", tc.body)
+		assertRefusal(t, resp.StatusCode, data, 400, "invalid-request", "", tc.message)
 	}
 	resp, data = f.do(t, "PUT", "/api/backup-repositories/absent/credential", `{"credential":{"sshKey":"`+key+`"}}`)
-	if got := decode[checkBody](t, data); resp.StatusCode != http.StatusNotFound || got.Error.Kind != KindUnknownBackupRepository {
-		t.Fatalf("%d %s", resp.StatusCode, data)
-	}
+	assertRefusal(t, resp.StatusCode, data, 404, KindUnknownBackupRepository, "", "no registered backup repository has this id")
 	resp, data = f.do(t, "PUT", "/api/backup-repositories/earlier/credential", `{"credential":{"sshKey":"`+key+`"}}`)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("%d %s", resp.StatusCode, data)
@@ -172,11 +184,11 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	}
 
 	_, data = f.do(t, "GET", "/api/credentials", "")
-	want := `{"githubApps":[{"name":"sample-org","server":"https://git.example.invalid"}],"sshKeys":[{"name":"` + backuptest.UserKeyName + `","fingerprint":"` + ssh.FingerprintSHA256(host.UserKey) + `","publicKey":"` + key + `"}],"sshAgent":null}`
+	want := `{"githubApps":[{"name":"sample-org","server":"https://git.example.invalid","hosts":["local"]}],"sshKeys":[{"name":"` + backuptest.UserKeyName + `","fingerprint":"` + ssh.FingerprintSHA256(host.UserKey) + `","publicKey":"` + key + `","hosts":["local"]}],"sshAgent":null}`
 	if strings.TrimSpace(string(data)) != want {
 		t.Fatalf("%s\nwant %s", data, want)
 	}
-	source.Socket = host.ServeAgent(t, agent.NewKeyring())
+	source.Socket = host.ServeAgent(t, sshagent.NewKeyring())
 	if _, data = f.do(t, "GET", "/api/credentials", ""); !strings.Contains(string(data), `"sshKeys":[],"sshAgent":null`) {
 		t.Fatalf("an empty agent: %s", data)
 	}
@@ -184,8 +196,39 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	if _, data = f.do(t, "GET", "/api/credentials", ""); !strings.Contains(string(data), `"sshKeys":[],"sshAgent":"the SSH agent could not be reached"`) {
 		t.Fatalf("no agent: %s", data)
 	}
-	f.server.opts.Credentials = nil
+	f.hostOptions.Credentials = nil
+	f.connectLocal(t)
 	if _, data = f.do(t, "GET", "/api/credentials", ""); strings.TrimSpace(string(data)) != `{"githubApps":[],"sshKeys":[],"sshAgent":null}` {
 		t.Fatalf("no source: %s", data)
+	}
+}
+
+func TestCredentialChangeChecksAnEarlierBackupURLAsItWasStored(t *testing.T) {
+	f := newFixture(t, nil)
+	host := backuptest.New(t)
+	if _, err := git.PlainInit(filepath.Join(host.Dir, "backups.git"), true); err != nil {
+		t.Fatal(err)
+	}
+	source := &gitcreds.Source{Socket: host.AgentPath, KnownHosts: []string{host.KnownHosts}}
+	f.hostOptions.Backups = &backuprepos.Registry{Credentials: source}
+	f.hostOptions.Credentials = source
+	f.connectLocal(t)
+	f.server.opts.Backups = &backuprepos.Registry{Data: f.data, HostCheck: f.server.opts.Hosts.CheckBackupRepository}
+	saved, err := url.Parse(host.URL("backups.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.User = url.UserPassword("git", "earlier-password")
+	key := backuptest.AuthorizedKey(host.UserKey)
+	credential := `{"sshKey":"` + key + `"}`
+	resp, body := f.do(t, http.MethodPost, "/api/backup-repositories", `{"name":"Earlier","url":"`+saved.String()+`","credential":`+credential+`}`)
+	assertRefusal(t, resp.StatusCode, body, 422, "backup-repository-check-failed", "url", "the URL must not hold a password: Menagerie's credentials come from the SSH agent or the GitHub App")
+	if _, err := f.data.RegisterBackupRepository(t.Context(), store.BackupRepository{Name: "Earlier", URL: saved.String()}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body = f.do(t, http.MethodPut, "/api/backup-repositories/earlier/credential", `{"credential":`+credential+`}`)
+	got := decode[backupBody](t, body)
+	if resp.StatusCode != 200 || got.Credential == nil || got.Credential.SSHKey != key || strings.Contains(string(body), "earlier-password") {
+		t.Fatalf("credential change: %d %s", resp.StatusCode, body)
 	}
 }
