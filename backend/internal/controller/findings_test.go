@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -550,6 +551,110 @@ func TestQueuedPoliciesAreAppliedByTheLastOfThreeAgents(t *testing.T) {
 	}
 }
 
+// TestACommandThatWasNeverSentGoesWithItsSession has the database in use when the
+// assignment of a command is read, and the agent gone before that ends. No agent has the
+// job, so it is as if the host had been away: a manager is told so and nothing stays
+// reserved, and a policy change is applied once by who connects next.
+func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
+	policies := func(r *rig) func() string {
+		out := make(chan string, 1)
+		go func() {
+			job, err := r.hosts.ApplyPolicies(r.Context(), mine)
+			out <- fmt.Sprint(job != nil, err)
+		}()
+		return func() string {
+			synctest.Wait()
+			select {
+			case got := <-out:
+				return got
+			default:
+				return ""
+			}
+		}
+	}
+	const queued = "false <nil>"
+	// The database is free again when the next agent has connected, or while a call of
+	// the session that is over still goes on.
+	early := map[string]func(p *peer, over func()){
+		"": func(*peer, func()) {},
+		"while its session ends": func(p *peer, over func()) {
+			returns := p.lingers(func(workspace string) bool { return workspace == "alpha" })
+			p.tells(agentprotocol.NewID(), "alpha", "commit", 1, "log", line)
+			p.cut()
+			over()
+			synctest.Wait()
+			returns()
+		},
+	}
+	for name, begins := range map[string]func(r *rig, p *peer) (got func() string, want string, over func()){
+		"a queued policy change": func(r *rig, p *peer) (func() string, string, func()) {
+			got := policies(r)
+			_, a := p.any()
+			a.with(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: agentprotocol.NewID()})
+			// The next session tries it: it looks for the host of what is queued, and
+			// then again as the agent is asked.
+			var looks atomic.Int32
+			held := r.lingers(func(string) bool { return looks.Add(1) == 2 })
+			p.returns()
+			over := r.occupied()
+			held()
+			return got, queued, over
+		},
+		"a policy change in an open session": func(r *rig, _ *peer) (func() string, string, func()) {
+			over := r.occupied()
+			return policies(r), queued, over
+		},
+		"a create": func(r *rig, p *peer) (func() string, string, func()) {
+			s := &scene{peer: p}
+			s.startsUnsent()
+			return func() string {
+				if got := s.outcome(s.waits); got != "-" {
+					return got
+				}
+				return ""
+			}, "offline", s.thaw
+		},
+	} {
+		for last, connects := range map[string]func(p *peer){"another process": (*peer).restarts, "the same process": func(p *peer) { p.returns() }} {
+			for when, ends := range early {
+				t.Run(strings.Join([]string{name, last, when}, "/"), func(t *testing.T) {
+					inBubble(t, func(r *rig) {
+						p := r.peerOn(otherHost)
+						got, want, over := begins(r, p)
+						over = sync.OnceFunc(over)
+						p.idle()
+						ends(p, over)
+						connects(p)
+						over()
+						if at := got(); at != want {
+							r.Errorf("who asked gets %q, not %q", at, want)
+						}
+						if name == "a create" {
+							p.idle()
+							if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists {
+								r.Errorf("its name is reserved: %v, %v", exists, err)
+							}
+							if left := r.hosts.List(); len(left) > 0 {
+								r.Errorf("it leaves %s", text(left))
+							}
+						} else {
+							start, a := next[agentprotocol.StartJob](p)
+							a.with(agentprotocol.StartJobResult{JobID: start.JobID}, nil)
+							p.tells(start.JobID, mine, start.Operation, 1, "state", running)
+							p.tells(start.JobID, mine, start.Operation, 2, "result", result("succeeded", ""))
+							p.idle()
+							if list := r.hosts.List(); len(list) != 1 || list[0].State != jobs.Succeeded {
+								r.Errorf("the jobs are %s", text(list))
+							}
+						}
+						r.hears()
+					})
+				})
+			}
+		}
+	}
+}
+
 // TestACommandOnASessionThatEndsIsNotLost has each command that an agent is sent made
 // while its session is over and its host still told to be there, and sent again on a
 // session that ends before the reply. The process then returns once more, or another
@@ -582,6 +687,8 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 		ending, returned, restarted string
 	}{
 		"start-job": {nil, func(p *peer) string { return said(p.hosts.Start(p.Context(), p.command("rebuild", mine))) }, start,
+			controller.ErrOffline.Error(), "running", controller.KindAgentRestarted},
+		"start-job of a create": {nil, func(p *peer) string { return said(p.hosts.Start(p.Context(), p.command("create", mine))) }, start,
 			controller.ErrOffline.Error(), "running", controller.KindAgentRestarted},
 		"answer-job": {[]agentprotocol.Job{interview}, func(p *peer) string {
 			_, err := p.hosts.Answer(p.Context(), interview.JobID, json.RawMessage(`{}`), json.RawMessage(`{}`))
@@ -636,10 +743,16 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 				if at := got(); at != c.ending {
 					r.Errorf("it gets %q, not %q", at, c.ending)
 				}
+				if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists {
+					r.Errorf("its name is reserved: %v, %v", exists, err)
+				}
+				if left := r.hosts.List(); len(left) != len(c.knows) {
+					r.Errorf("the jobs are %s", text(left))
+				}
 				over()
 				last(p)
 				switch {
-				case name == "start-job":
+				case strings.HasPrefix(name, "start-job"):
 				case name == "apply-policies" || !restarts:
 					params, a := p.any()
 					c.answers(p, params, a)

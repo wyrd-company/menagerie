@@ -71,6 +71,8 @@ type rig struct {
 	// unrecorded keeps back that an alert was attempted, in attempts.
 	unrecorded bool
 	attempts   []func(context.Context)
+	// prepares is called while a command is prepared, nil for nothing.
+	prepares func(job string)
 	// looks is called before the host of a workspace is told, nil for nothing.
 	looks func(workspace string)
 	// unlocated is why the host of a workspace cannot be told, nil when it can.
@@ -350,6 +352,9 @@ func (r *rig) ask(operation, workspace string) <-chan started {
 
 func (r *rig) command(operation, workspace string) controller.Command {
 	return controller.Command{Workspace: workspace, Operation: operation, Prepare: func(tx *store.Tx, job string) (agentprotocol.Parameters, error) {
+		if r.prepares != nil {
+			r.prepares(job)
+		}
 		switch operation {
 		case "create":
 			return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, tx.BeginCreateFrom(workspace, job, "", "")

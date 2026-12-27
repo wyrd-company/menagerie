@@ -254,10 +254,15 @@ func (c *Controller) received(_ context.Context, s *agentsession.Session, report
 	}
 }
 
+// ended says that the host is away, also to each of its jobs. One that is put in the
+// list after this looks for the host again.
 func (c *Controller) ended(s *agentsession.Session, _ error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.hosts, s.Host())
+	c.mu.Unlock()
+	for _, job := range c.those(func(job *Job) bool { return job.host == s.Host() }) {
+		c.happen(job, happened{h: isCut})
+	}
 }
 
 // tell has something happen to the job that an agent speaks of, and returns the

@@ -3,6 +3,7 @@ package controller_test
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +59,7 @@ func table(t *testing.T) []row {
 }
 
 // states are those of the documentation.
-var states = []string{"gone", "asked", "told", "told-ended", "shown", "cancelling", "cancelled", "unanswered", "ended"}
+var states = []string{"gone", "chosen", "sent", "told", "told-ended", "shown", "cancelling", "cancelled", "unanswered", "ended"}
 
 // only gives a reason to each state but those named.
 func only(reason string, but ...string) map[string]string {
@@ -71,21 +72,28 @@ func only(reason string, but ...string) map[string]string {
 	return out
 }
 
+// also gives a state another reason.
+func also(reasons map[string]string, state, reason string) map[string]string {
+	reasons[state] = reason
+	return reasons
+}
+
 // impossible says why something cannot happen to a job in a state.
 var impossible = map[string]map[string]string{
 	"is asked for":            only("each command has a new ID", "gone"),
 	"is asked for, host away": only("each command has a new ID", "gone"),
 	"cannot be prepared":      only("each command has a new ID", "gone"),
-	"refused":                 only("nobody sent a command, or it was decided", "asked"),
-	"refused as busy":         only("nobody sent a command, or it was decided", "asked"),
-	"outdated":                only("nobody sent a command, or it was decided", "asked"),
-	"started":                 only("nobody sent a command", "asked", "shown", "cancelling", "cancelled", "unanswered", "ended"),
+	"is sent":                 only("nobody made a command, or it was sent", "chosen"),
+	"refused":                 only("nobody sent a command, or it was decided", "sent"),
+	"refused as busy":         only("nobody sent a command, or it was decided", "sent"),
+	"outdated":                only("nobody sent a command, or it was decided", "sent"),
+	"started":                 only("nobody sent a command", "sent", "shown", "cancelling", "cancelled", "unanswered", "ended"),
 	"cut":                     only("there is no such job", states[1:]...),
-	"returns with it":         only("there is no such job, or one that ended stays so", "asked", "told", "shown", "cancelling", "cancelled"),
-	"returns with its end":    only("a hello that names a new job is that of a controller that starts", states[1:]...),
-	"returns without it":      only("a process names each of its jobs", "asked"),
+	"returns with it":         only("there is no such job, or one that ended stays so", "sent", "told", "shown", "cancelling", "cancelled"),
+	"returns with its end":    also(only("a hello that names a new job is that of a controller that starts", states[1:]...), "chosen", "it went with the session before"),
+	"returns without it":      also(only("a process names each of its jobs", "sent"), "chosen", "it went with the session before"),
 	"restarts":                only("there is no such job", states[1:]...),
-	"its first event":         only("it had its first", "gone", "asked", "told", "told-ended"),
+	"its first event":         also(only("it had its first", "gone", "sent", "told", "told-ended"), "chosen", "no agent has the job"),
 	"its next event":          only("its first is another row, and nothing follows its result", "shown", "cancelling", "cancelled"),
 	"its end":                 only("a job's first event is its state, and it has one result", "shown", "cancelling", "cancelled"),
 	"its success":             only("a job's first event is its state, and it has one result", "shown", "cancelling", "cancelled"),
@@ -94,13 +102,13 @@ var impossible = map[string]map[string]string{
 	"runs too long":           only("nobody knows that it runs, or it does not", "shown", "cancelling"),
 
 	"is to be answered":             {},
-	"is to be answered, host away":  {},
+	"is to be answered, host away":  {"chosen": "it went with the session"},
 	"is to be cancelled":            {},
-	"is to be cancelled, host away": {},
+	"is to be cancelled, host away": {"chosen": "it went with the session"},
 
 	"cancelled":               only("nobody asked, or the agent has said so", "cancelling", "unanswered", "ended"),
 	"not cancelled":           only("nobody asked, or the agent has said that it was", "cancelling", "unanswered", "ended"),
-	"who waits leaves":        only("nobody waits", "asked", "told", "told-ended", "cancelling", "cancelled", "unanswered"),
+	"who waits leaves":        only("nobody waits", "chosen", "sent", "told", "told-ended", "cancelling", "cancelled", "unanswered"),
 	"the controller stops":    only("there is no such job", states[1:]...),
 	"starts, told of it":      only("a controller starts with no job", "gone"),
 	"starts, told of its end": only("a controller starts with no job", "gone"),
@@ -163,6 +171,9 @@ type scene struct {
 	stopped bool
 	// started says that the controller of a row that starts one has been.
 	started bool
+	// thaws has what ends the use of the database that keeps a command from being
+	// sent, nil when none is kept so.
+	thaws chan func()
 }
 
 type answer struct {
@@ -204,6 +215,56 @@ func (s *scene) starts(operation string) {
 		return answer{job, err}
 	})
 	s.waits, s.leave, s.asker = s.asker, s.going, nil
+}
+
+// startsUnsent has a manager ask for a create whose assignment cannot be read, because
+// the database is in use again from the moment the command was prepared.
+func (s *scene) startsUnsent() {
+	s.Helper()
+	thaws := make(chan func(), 1)
+	s.thaws, s.prepares = thaws, func(job string) {
+		s.id = job
+		go func() { thaws <- s.occupied() }()
+		// It waits for its turn by then, and is the only one.
+		time.Sleep(moment)
+	}
+	s.starts("create")
+	s.settles()
+}
+
+// moment is long enough for a command to be prepared, and short beside each pause of
+// the controller.
+const moment = time.Millisecond
+
+func (s *scene) settles() {
+	time.Sleep(2 * moment)
+	s.look()
+}
+
+// thaw lets a command that is kept so be sent.
+func (s *scene) thaw() {
+	if s.thaws == nil {
+		return
+	}
+	select {
+	case over := <-s.thaws:
+		over()
+	default:
+	}
+	s.thaws, s.prepares = nil, nil
+	s.look()
+}
+
+// outdated has the agent refuse the command as out of date twice: after the first it is
+// sent again at once, and after the second in a while.
+func (s *scene) outdated() bool {
+	refusal := &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"}
+	if !s.decides(nil, refusal) {
+		return false
+	}
+	s.look()
+	s.decides(nil, refusal)
+	return true
 }
 
 func (s *scene) cancels() {
@@ -266,8 +327,16 @@ var origins = map[string][]struct {
 	name  string
 	bring func(s *scene)
 }{
-	"gone":  {{"unknown", func(*scene) {}}},
-	"asked": {{"by a command", func(s *scene) { s.starts("create") }}},
+	"gone": {{"unknown", func(*scene) {}}},
+	"chosen": {
+		{"again", func(s *scene) {
+			if s.starts("create"); !s.outdated() {
+				s.Fatal("the agent is not asked to start the job")
+			}
+		}},
+		{"by a command", func(s *scene) { s.startsUnsent() }},
+	},
+	"sent": {{"by a command", func(s *scene) { s.starts("create") }}},
 	"told": {
 		{"by a hello", func(s *scene) { s.back(s.named(false)); s.refusedFor() }},
 		{"by a refusal", func(s *scene) { s.refusedFor() }},
@@ -305,7 +374,13 @@ var origins = map[string][]struct {
 // happenings make each thing happen. They are false when it cannot, because of what
 // happened before.
 var happenings = map[string]func(s *scene) bool{
-	"is asked for":            func(s *scene) bool { s.starts("create"); return true },
+	"is asked for": func(s *scene) bool { s.startsUnsent(); return true },
+	"is sent": func(s *scene) bool {
+		s.thaw()
+		time.Sleep(10 * time.Second)
+		s.look()
+		return true
+	},
 	"is asked for, host away": func(s *scene) bool { s.starts("create"); return true },
 	// Another create has the name.
 	"cannot be prepared": func(s *scene) bool { s.starts("create"); return true },
@@ -315,9 +390,7 @@ var happenings = map[string]func(s *scene) bool{
 	"refused as busy": func(s *scene) bool {
 		return s.decides(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: agentprotocol.NewID()})
 	},
-	"outdated": func(s *scene) bool {
-		return s.decides(nil, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
-	},
+	"outdated":             func(s *scene) bool { return s.outdated() },
 	"started":              func(s *scene) bool { return s.decides(agentprotocol.StartJobResult{JobID: s.id}, nil) },
 	"cut":                  func(s *scene) bool { s.gone(); return true },
 	"returns with it":      func(s *scene) bool { s.back(s.named(false)); return true },
@@ -500,6 +573,7 @@ func (s *scene) state() []string {
 	s.Helper()
 	before, waited := s.seen(), s.waits != nil
 	s.renewed()
+	s.thaw()
 	after, got := s.seen(), "-"
 	if waited {
 		got = s.outcome(s.waits)
@@ -516,13 +590,15 @@ func (s *scene) state() []string {
 	case before != "" && after == jobs.Ended && (!waited || got == "done"):
 		return []string{"cancelled"}
 	case after == jobs.Failed && !waited:
-		return []string{"asked", "told"}
+		return []string{"sent", "told"}
 	case after == jobs.Failed && got == "the failed job":
-		return []string{"asked"}
+		return []string{"sent"}
+	case after == "" && got == "offline":
+		return []string{"chosen"}
 	case after == jobs.Failed && got == "the job's ID":
 		return []string{"told"}
 	case after == "" && (!waited || got == "another job's ID"):
-		return []string{"told-ended", "gone"}
+		return []string{"told-ended", "gone", "chosen"}
 	case after == "" && got == "no ID":
 		return []string{"told-ended"}
 	}
@@ -538,6 +614,8 @@ type expected struct {
 	tried    bool
 	alerts   []string
 	state    string
+	// unsent says that the job is gone and that its command never was sent.
+	unsent bool
 }
 
 // happens makes the row's one thing happen, and adds what the row says to what is
@@ -562,13 +640,20 @@ func (s *scene) happens(row row, want *expected) bool {
 		want.alerts = append(want.alerts, row.alert)
 	}
 	want.state = row.then
+	want.unsent = want.unsent || row.in == "chosen" && row.then == "gone"
 	return true
 }
 
 // holds compares what can be seen with what is expected.
 func (s *scene) holds(want *expected, owner bool) {
 	s.Helper()
+	if want.state != "chosen" {
+		s.thaw()
+	}
 	s.look()
+	if (want.state == "chosen" || want.unsent) && s.command != nil {
+		s.Error("the command is sent")
+	}
 	if want.waiter == "" {
 		want.waiter = "-"
 	}
@@ -598,7 +683,7 @@ func (s *scene) holds(want *expected, owner bool) {
 		}
 		s.asker = nil
 	}
-	exists, err := s.data.Exists(s.Context(), mine)
+	exists, err := s.reserved()
 	if err != nil {
 		s.Fatal(err)
 	}
@@ -620,6 +705,16 @@ func (s *scene) holds(want *expected, owner bool) {
 	if !slices.Equal(kinds, want.alerts) {
 		s.Errorf("the alerts are %q, not %q", s.alerts(), want.alerts)
 	}
+}
+
+// reserved says whether the data has the workspace, also while it is in use.
+func (s *scene) reserved() (exists bool, err error) {
+	db, err := sql.Open("sqlite", "file:"+s.data.Path())
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	return exists, db.QueryRow(`SELECT EXISTS (SELECT 1 FROM workspaces WHERE name = ?)`, mine).Scan(&exists)
 }
 
 // ends compares the state at last, and what an answer comes to that the agent has
@@ -649,6 +744,7 @@ func (s *scene) ends(want *expected) {
 	}
 	if s.controllerOff {
 		// What it knew is gone with it.
+		s.thaw()
 		s.starting()
 		s.back()
 	}
@@ -669,7 +765,12 @@ func (r *rig) begin(first row, bring func(*scene), owner bool) *scene {
 	if job, err := r.hosts.ApplyPolicies(soon, mine); job != nil || err != nil || s.tried.Load() != 1 {
 		r.Fatalf("the policies are not queued: %v, %v", job, err)
 	}
-	bring(s)
+	if bring(s); s.thaws != nil {
+		// Its name is reserved, and nobody can change that now.
+		r.hears()
+		s.tried.Store(0)
+		return s
+	}
 	// What the job reserved is as it left it, unless it was given back: then
 	// nothing may give it back once more.
 	of := s.id
@@ -730,7 +831,14 @@ func TestWhatHappensToAJob(t *testing.T) {
 				if row.happens == "is asked for" && !owner {
 					continue // It reserves the name itself, which nobody else has then.
 				}
+				unsent := row.in == "chosen" && origin.name == "by a command"
+				if unsent && !owner {
+					continue // So it did before.
+				}
 				for database, begins := range databases {
+					if unsent && database != "" {
+						continue // It is in use already.
+					}
 					t.Run(strings.Join([]string{row.happens, row.in, origin.name, name, database}, "/"), func(t *testing.T) {
 						inBubbleWith(t, tooLong, func(r *rig) {
 							s := r.begin(row, origin.bring, owner)
@@ -754,6 +862,11 @@ func TestWhatHappensToAJob(t *testing.T) {
 								s.unsettled(row)
 							}
 							over()
+							s.settles()
+							if database != "" && want.state == "chosen" && s.thaws == nil {
+								// Nothing keeps it from being sent any more.
+								want.state = "sent"
+							}
 							s.holds(want, owner)
 							s.ends(want)
 						})
@@ -781,7 +894,9 @@ func cannotBePrepared(t *testing.T) row {
 func (s *scene) unsettled(row row) {
 	s.Helper()
 	time.Sleep(12 * time.Second)
-	synctest.Wait()
+	if s.look(); row.then == "chosen" && s.command != nil {
+		s.Error("the command is sent before its assignment was read")
+	}
 	if row.name != "released" {
 		return
 	}
@@ -819,11 +934,14 @@ var neverInTurn = []struct {
 	{second: commands, reason: "each command has a new ID"},
 	{first: slices.Concat(commands[1:], startSay[:2]), second: events, reason: "no agent has the job"},
 	{first: []string{"restarts"}, in: "told-ended", second: events, reason: "the process that had the job is gone"},
+	{first: []string{"restarts"}, in: "chosen", second: events, reason: "no agent has the job"},
 	{first: []string{"restarts"}, second: slices.Concat(startSay, cancelSay), reason: "the process that was asked is gone", shows: true},
 	{first: []string{"started"}, second: startSay, reason: "the agent has answered the command", shows: true},
 	{first: []string{"its first event"}, in: "gone", second: startSay, reason: "nobody sent a command", shows: true},
 	{first: []string{"its first event"}, in: "told", second: startSay, reason: "nobody sent a command", shows: true},
 	{first: []string{"its first event"}, in: "told-ended", second: startSay, reason: "nobody sent a command", shows: true},
+	{first: []string{"returns with its end"}, in: "ended", second: []string{"started"}, reason: "a job that has ended is not sent its command again", shows: true},
+	{first: []string{"returns with its end"}, in: "unanswered", second: []string{"started"}, reason: "a job that has ended is not sent its command again", shows: true},
 	{first: cancelSay, second: cancelSay, reason: "the agent has answered the request to cancel", shows: true},
 	{first: ends, in: "shown", second: cancelSay, reason: "nobody asked to cancel it", shows: true},
 	{first: ends, in: "cancelled", second: cancelSay, reason: "the agent has answered the request to cancel", shows: true},
@@ -992,6 +1110,35 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 						if stays := len(p.asked) == 1; stays != (row.own == "stay") {
 							r.Errorf("the policies stay queued: %v, not %q", stays, row.own)
 						}
+						return
+					}
+					if row.in == "chosen" {
+						// The assignment cannot be read.
+						over := r.occupied()
+						manager, leave := apply(r)
+						p.idle()
+						want := "queued"
+						if leaves {
+							leave()
+							want = "left"
+						}
+						if row.happens == "restarts" {
+							p.restarts()
+						} else {
+							p.cut()
+						}
+						if got := got(manager, ""); got != want {
+							r.Errorf("the manager got %s, not %s", got, want)
+						}
+						over()
+						if row.happens == "cut" {
+							p.returns()
+						}
+						synctest.Wait()
+						if stays := len(p.asked) == 1; stays != (row.own == "stay") {
+							r.Errorf("the policies stay queued: %v, not %q", stays, row.own)
+						}
+						r.hears()
 						return
 					}
 					start, a, manager, leave := ask(r, p)
@@ -1227,12 +1374,14 @@ func TestAnAgentThatRestartsWhileItsCommandIsPreparedGetsNone(t *testing.T) {
 		if len(started) == 0 {
 			r.Fatal("the request still waits")
 		}
-		s := <-started
-		if s.err != nil || s.job.Snapshot().Error == nil || s.job.Snapshot().Error.Kind != "agent-restarted" {
+		if s := <-started; !errors.Is(s.err, controller.ErrOffline) {
 			r.Errorf("the request got %+v", s)
 		}
 		p.idle()
-		r.hears("failed rebuild other agent-restarted")
+		if jobs := r.hosts.List(); len(jobs) > 0 {
+			r.Errorf("it leaves %s", text(jobs))
+		}
+		r.hears()
 	})
 }
 

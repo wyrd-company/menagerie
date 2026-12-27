@@ -109,9 +109,6 @@ func (p *policies) run(workspace string, q *queued) {
 		q.wanted, q.tried, q.waiting = false, false, nil
 		p.mu.Unlock()
 
-		// The command cannot be sent before its assignment was read. While that fails
-		// no agent is asked, because one that goes meanwhile would take it along.
-		_, _ = p.c.present(workspace)
 		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies})
 		a := applied{job: job}
 		if err := p.c.settled(p.c.ctx, job); err != nil {

@@ -92,7 +92,7 @@ func TestTheActiveJobIsUnfinished(t *testing.T) {
 
 // TestARestartFindsNoJobThatIsNotAskedFor has the agent's process end again and again
 // while creates are asked for, as starting settles it. Each create comes to a job that
-// can be opened and has failed.
+// can be opened and has failed, or to none when its command was not sent yet.
 func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 	c := inside(t, "")
 	_, end := connect(c)
@@ -122,8 +122,16 @@ func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 	parameters := func(*store.Tx, string) (agentprotocol.Parameters, error) {
 		return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, nil
 	}
+	limit, stopped := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stopped()
 	for i := range 500 {
-		job, err := c.Start(t.Context(), Command{Workspace: "alpha", Operation: agentprotocol.OperationCreate, Prepare: parameters})
+		job, err := c.Start(limit, Command{Workspace: "alpha", Operation: agentprotocol.OperationCreate, Prepare: parameters})
+		if errors.Is(err, ErrOffline) {
+			if left := c.List(); len(left) > 0 {
+				t.Fatalf("create %d is refused and leaves %+v", i, left)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,6 +143,93 @@ func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 		c.mu.Lock()
 		delete(c.jobs, job.id)
 		c.mu.Unlock()
+	}
+}
+
+// TestNothingIsSentForAJobThatEnds asks in each state whether the command can be sent, as
+// its sender does right before each write, and ends with a job whose name is released.
+func TestNothingIsSentForAJobThatEnds(t *testing.T) {
+	c := inside(t, "process")
+	for state, want := range map[state]bool{chosen: true, sent: true, shown: true, cancelling: true, cancelled: true, unanswered: false, ended: false} {
+		job := c.newJob(agentprotocol.NewID(), "alpha", "host-a", "process")
+		job.state = state
+		if got := c.happen(job, happened{h: isSent}); got != want {
+			t.Errorf("%s: it can be sent: %v", state, got)
+		}
+		if state == chosen && job.state != sent || state != chosen && job.state != state {
+			t.Errorf("%s: it is %s then", state, job.state)
+		}
+	}
+	job := c.newJob(agentprotocol.NewID(), "alpha", "host-a", "process")
+	job.state, job.held = sent, []happened{{h: isRefused}}
+	if c.happen(job, happened{h: isSent}) || len(job.held) != 1 {
+		t.Errorf("it can be sent while its name is released, and %d things wait", len(job.held))
+	}
+	job.held = nil
+	c.happen(job, happened{h: isRefused, refusal: ErrNoJob})
+	if c.happen(job, happened{h: isSent}) {
+		t.Error("it can be sent when it is gone")
+	}
+}
+
+// TestARestartBeforeTheCommandWasSentLeavesNoJob has the hello of another process find a
+// job that the end of the session before did not: it was put in the list after that.
+func TestARestartBeforeTheCommandWasSentLeavesNoJob(t *testing.T) {
+	c := inside(t, "process")
+	job := c.newJob(agentprotocol.NewID(), "alpha", "host-a", "gone")
+	job.state = chosen
+	c.list(job)
+	c.happen(job, happened{h: restarts})
+	if err := c.settled(t.Context(), job); err != nil || job.refusal != ErrOffline || !job.stays {
+		t.Errorf("who waits gets %v and %v, and policies stay queued: %v", err, job.refusal, job.stays)
+	}
+	if _, ok := c.job(job.id); ok {
+		t.Error("the job is there")
+	}
+}
+
+// TestAnOutdatedReplyComesAsTheSessionEnds has the end of the session find the job before
+// the reply has made it chosen again.
+func TestAnOutdatedReplyComesAsTheSessionEnds(t *testing.T) {
+	c := inside(t, "")
+	job := c.newJob(agentprotocol.NewID(), "alpha", "host-a", "process")
+	job.state = sent
+	c.list(job)
+	c.happen(job, happened{h: isCut})
+	if job.state != sent {
+		t.Errorf("a job that was sent is %s after a cut", job.state)
+	}
+	c.outdated(job, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
+	limit, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	if err := c.settled(limit, job); err != nil || job.refusal != ErrOffline {
+		t.Errorf("who waits gets %v and %v", err, job.refusal)
+	}
+}
+
+// overdue counts the alerts of jobs that ran for long.
+type overdue struct{ n int }
+
+func (*overdue) JobFailed(jobs.Snapshot, func(context.Context))        {}
+func (o *overdue) JobLongRunning(jobs.Snapshot, func(context.Context)) { o.n++ }
+
+// TestATimerThatComesAsTheHostGoesDecidesNothing has the time of a job pass as its
+// session ends, before the cut has stopped the timer, and again when the host is there.
+func TestATimerThatComesAsTheHostGoesDecidesNothing(t *testing.T) {
+	c := inside(t, "")
+	alerts := &overdue{}
+	c.opts.Alerts = alerts
+	job := c.newJob(agentprotocol.NewID(), "alpha", "host-a", "process")
+	job.state, job.limit, job.since, job.open = shown, time.Minute, time.Now().Add(-time.Hour), time.Now().Add(-time.Hour)
+	c.list(job)
+	c.happen(job, happened{h: runsLong})
+	if alerts.n != 0 {
+		t.Error("a job of a host that is away is told to run for long")
+	}
+	c.hosts["host-a"] = &presence{process: "process"}
+	c.happen(job, happened{h: runsLong})
+	if alerts.n != 1 {
+		t.Errorf("%d alerts when the host is there", alerts.n)
 	}
 }
 
@@ -167,7 +262,8 @@ func connect(c *Controller) (process string, end func()) {
 
 // TestAnAgentIsReplacedWhileACreateIsAdmitted has the agent's process end while a
 // create is prepared, and the session of another open before the create's job is in the
-// list. What the controller knows is kept from both until both wait for it.
+// list. What the controller knows is kept from both until both wait for it. No agent
+// was sent the command, so nothing is left of it.
 func TestAnAgentIsReplacedWhileACreateIsAdmitted(t *testing.T) {
 	c := inside(t, "")
 	limit, end := context.WithTimeout(t.Context(), 20*time.Second)
@@ -210,16 +306,14 @@ func TestAnAgentIsReplacedWhileACreateIsAdmitted(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 		c.mu.Unlock()
 		s := <-starting
-		if s.err != nil {
-			t.Fatalf("create %d: %v", i, s.err)
-		}
-		snap := s.job.Snapshot()
-		if _, ok := c.Get(s.job.ID()); !ok || snap.State != jobs.Failed || snap.Error.Kind != KindAgentRestarted {
-			t.Errorf("create %d is answered with %+v, which can be opened: %v", i, snap, ok)
+		if !errors.Is(s.err, ErrOffline) {
+			t.Fatalf("create %d gets %+v", i, s)
 		}
 		present(second)
-		// Its folder may be there.
-		if exists, err := c.opts.Data.Exists(limit, name); err != nil || !exists {
+		if left := c.List(); len(left) > 0 {
+			t.Errorf("create %d leaves %+v", i, left)
+		}
+		if exists, err := c.opts.Data.Exists(limit, name); err != nil || exists {
 			t.Errorf("the name of create %d is reserved: %v, %v", i, exists, err)
 		}
 		endSecond()

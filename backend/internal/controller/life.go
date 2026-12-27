@@ -23,7 +23,8 @@ type state string
 
 const (
 	gone       state = "gone"
-	asked      state = "asked"
+	chosen     state = "chosen"
+	sent       state = "sent"
 	told       state = "told"
 	toldEnded  state = "told-ended"
 	shown      state = "shown"
@@ -41,15 +42,21 @@ func (s state) known() bool {
 // over says that the job has ended, and that its name is given back.
 func (s state) over() bool { return s == unanswered || s == ended }
 
+// unsent says that this takes the agent away from a job whose command was never sent:
+// no agent has the job, and none gets it.
+func (s state) unsent(h happening) bool { return s == chosen && (h == isCut || h == restarts) }
+
 // happening is what can happen to a job, by its name in the table. What says
-// nothing of the job by itself, such as a cut, is not one.
+// nothing of the job by itself, such as the return of its agent, is not one.
 type happening string
 
 const (
 	isAsked       happening = "is asked for"
 	cannotBeSent  happening = "is asked for, host away; cannot be prepared"
+	isSent        happening = "is sent"
 	isRefused     happening = "refused"
 	isOutdated    happening = "outdated"
+	isCut         happening = "cut"
 	isNamed       happening = "named as running"
 	isNamedEnded  happening = "named as ended"
 	restarts      happening = "restarts"
@@ -80,12 +87,25 @@ type happened struct {
 // after is the table of the package documentation: the state a job is in after
 // something happened to it.
 func (s state) after(h happening) state {
+	if s.unsent(h) {
+		return gone
+	}
 	switch h {
 	case isAsked:
-		return asked
+		return chosen
+	case isSent:
+		if s == chosen {
+			return sent
+		}
 	case cannotBeSent, isRefused:
 		if !s.known() {
 			return gone
+		}
+	case isOutdated:
+		// The agent has decided nothing, and it would have answered otherwise if it
+		// had started the job before.
+		if s == sent {
+			return chosen
 		}
 	case isNamed:
 		if s == gone {
@@ -148,14 +168,14 @@ func (s state) refuses(h happening, away bool) error {
 // releases says whether the name a create reserved is given back before this
 // happens.
 func (s state) releases(h happening) bool {
-	return h == isRefused && s == asked || h == getsEnd || h == getsResult || h == restarts && s == cancelled
+	return h == isRefused && s == sent || s.unsent(h) || h == getsEnd || h == getsResult || h == restarts && s == cancelled
 }
 
 // stays says that the policies that the job was to apply stay queued, because no
 // agent decided it.
-func (x happened) stays() bool {
+func (x happened) stays(from state) bool {
 	var refused *agentprotocol.Error
-	return x.h == cannotBeSent || errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy
+	return x.h == cannotBeSent || from.unsent(x.h) || errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy
 }
 
 // KindAgentRestarted is the error kind of a job whose agent's process ended.
@@ -177,10 +197,15 @@ func (s state) lost() jobs.ResultData {
 
 // happen moves a job on. It never waits for the database: what has to be stored
 // first holds the job, and what happens to it meanwhile follows in its order. It is
-// false for a job that is forgotten by now.
+// false for a job that is forgotten by now, and for a command that is not to be sent
+// any more.
 func (c *Controller) happen(job *Job, x happened) bool {
 	job.mu.Lock()
 	defer job.mu.Unlock()
+	if job.held != nil && x.h == isSent {
+		// What holds the job ends it.
+		return false
+	}
 	if job.held != nil {
 		job.held = append(job.held, x)
 		return true
@@ -199,6 +224,9 @@ func (c *Controller) take(job *Job, x happened) bool {
 		return false
 	}
 	from := job.state
+	if x.h == isSent && from.over() {
+		return false
+	}
 	if x.event.ID != 0 && (from.over() || x.event.ID != job.next()) {
 		// It comes again, or what is before it does.
 		if from == gone {
@@ -240,7 +268,10 @@ func (c *Controller) take(job *Job, x happened) bool {
 
 	// Who waits.
 	if !from.known() && to == gone {
-		job.refusal, job.stays = x.refusal, x.stays()
+		job.refusal, job.stays = x.refusal, x.stays(from)
+		if from.unsent(x.h) {
+			job.refusal = ErrOffline
+		}
 	}
 	if !from.known() && (to.known() || to == gone) {
 		close(job.decided)
@@ -260,7 +291,7 @@ func (c *Controller) take(job *Job, x happened) bool {
 		job.created = time.Now()
 		c.spawn(func() { c.sendStart(job) })
 	case isOutdated:
-		if to == asked {
+		if to == chosen {
 			// The next one has the present assignment. Only another job that ends
 			// while it is on its way makes that one old too.
 			c.opts.Logf("menagerie: the command of job %s is sent again: %v", job.id, x.refusal)
