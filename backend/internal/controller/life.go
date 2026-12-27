@@ -49,6 +49,7 @@ const (
 	isAsked       happening = "is asked for"
 	cannotBeSent  happening = "is asked for, host away; cannot be prepared"
 	isRefused     happening = "refused"
+	isOutdated    happening = "outdated"
 	isNamed       happening = "named as running"
 	isNamedEnded  happening = "named as ended"
 	restarts      happening = "restarts"
@@ -68,7 +69,7 @@ type happened struct {
 	// event is that of getsEvent, getsEnd and getsResult, which happen only when
 	// it is the job's next one.
 	event jobs.Event
-	// refusal is why, of cannotBeSent, isRefused and refusesCancel.
+	// refusal is why, of cannotBeSent, isRefused, isOutdated and refusesCancel.
 	refusal error
 	// asker gets what isToAnswer and isToCancel come to.
 	asker chan<- error
@@ -255,6 +256,21 @@ func (c *Controller) take(job *Job, x happened) bool {
 	case isAsked:
 		job.created = time.Now()
 		c.spawn(func() { c.sendStart(job) })
+	case isOutdated:
+		if to == asked {
+			// The next one has the present assignment. Only another job that ends
+			// while it is on its way makes that one old too.
+			c.opts.Logf("menagerie: the command of job %s is sent again: %v", job.id, x.refusal)
+			pause := min(job.outdated*100*time.Millisecond, 5*time.Second)
+			job.outdated++
+			c.spawn(func() {
+				select {
+				case <-time.After(pause):
+					c.sendStart(job)
+				case <-c.ctx.Done():
+				}
+			})
+		}
 	case isToAnswer:
 		x.asker <- nil
 	case isToCancel:

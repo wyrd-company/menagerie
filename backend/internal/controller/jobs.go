@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -114,30 +113,21 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 	return job
 }
 
-// sendStart sends the command of a job until the agent has decided it.
+// sendStart sends the command of a job, with the workspace's assignment of that
+// moment, until the agent has said something of it.
 func (c *Controller) sendStart(job *Job) {
-	for again := time.Duration(0); ; again++ {
-		_, err := request(c, job, func() (start agentprotocol.StartJob, err error) {
-			start = agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
-			start.Assignment, err = c.present(job.workspace)
-			return start, err
-		})
-		var refused *agentprotocol.Error
-		switch {
-		case errors.As(err, &refused) && refused.Kind == agentprotocol.KindAssignmentOutdated:
-			// A job changed the workspace while the command was on its way. The
-			// next one has the change.
-			c.opts.Logf("menagerie: the command of job %s is sent again: %v", job.id, err)
-			select {
-			case <-time.After(min(again*100*time.Millisecond, 5*time.Second)):
-			case <-c.ctx.Done():
-				return
-			}
-			continue
-		case err != nil && !unheard(err):
-			c.happen(job, happened{h: isRefused, refusal: err})
-		}
-		return
+	_, err := request(c, job, func() (start agentprotocol.StartJob, err error) {
+		start = agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
+		start.Assignment, err = c.present(job.workspace)
+		return start, err
+	})
+	var refused *agentprotocol.Error
+	switch {
+	case err == nil, unheard(err):
+	case errors.As(err, &refused) && refused.Kind == agentprotocol.KindAssignmentOutdated:
+		c.happen(job, happened{h: isOutdated, refusal: err})
+	default:
+		c.happen(job, happened{h: isRefused, refusal: err})
 	}
 }
 

@@ -24,6 +24,8 @@ type Job struct {
 	process string
 	// parameters are those of the command, of a job that a manager asked for.
 	parameters agentprotocol.Parameters
+	// outdated is how often its command had an assignment that was out of date.
+	outdated time.Duration
 
 	// decided is closed when the job leaves asked, told or told-ended, or cannot
 	// be asked for. refusal is why it is gone then, and stays says that the

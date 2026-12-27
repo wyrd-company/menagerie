@@ -193,7 +193,8 @@
 //
 // A cancellation is done when two things are known: the agent says that it cancelled
 // the job, and the job has ended so. They come in either order. An answer to an
-// interview needs only the agent's reply, which says nothing of the job. For a
+// interview needs only the agent's reply, which says nothing of the job. When the
+// agent restarts before it replied, the job waits for no answer any more. For a
 // start the job's first event is enough: an agent that started a job never refuses
 // it.
 //
