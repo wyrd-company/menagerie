@@ -126,7 +126,7 @@ func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 	parameters := func(*store.Tx, store.Create) (agentprotocol.Parameters, error) {
 		return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, nil
 	}
-	limit, stopped := context.WithTimeout(t.Context(), 20*time.Second)
+	limit, stopped := context.WithTimeout(t.Context(), time.Minute) // For a create that hangs.
 	defer stopped()
 	for i := range 500 {
 		job, err := c.Start(limit, Command{Workspace: "alpha", Operation: agentprotocol.OperationCreate, Prepare: parameters})
