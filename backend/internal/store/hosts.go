@@ -262,6 +262,8 @@ func (s *Store) NamesTaken(ctx context.Context, host string) (names []string, er
 // JobRecord is what became of a job's request to record another backup repository.
 type JobRecord struct {
 	Host, Job, Workspace string
+	// Process is that of the agent whose job it is.
+	Process string
 	// Refusal is why it was refused, as JSON, or "" when it is recorded.
 	Refusal string
 }
@@ -269,7 +271,7 @@ type JobRecord struct {
 // JobRecord is the record of a host's job, and false when it asked for none.
 func (t *Tx) JobRecord(host, job string) (r JobRecord, found bool, err error) {
 	var refusal sql.NullString
-	err = t.tx.QueryRowContext(t.ctx, `SELECT host, job, workspace, refusal FROM recorded_jobs WHERE host = ? AND job = ?`, host, job).Scan(&r.Host, &r.Job, &r.Workspace, &refusal)
+	err = t.tx.QueryRowContext(t.ctx, `SELECT host, job, process, workspace, refusal FROM recorded_jobs WHERE host = ? AND job = ?`, host, job).Scan(&r.Host, &r.Job, &r.Process, &r.Workspace, &refusal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
 	}
@@ -282,7 +284,7 @@ func (t *Tx) JobRecord(host, job string) (r JobRecord, found bool, err error) {
 
 // SetJobRecord records what became of a job's request.
 func (t *Tx) SetJobRecord(r JobRecord) error {
-	_, err := t.exec(`INSERT INTO recorded_jobs (host, job, workspace, refusal) VALUES (?, ?, ?, ?)`, r.Host, r.Job, r.Workspace, nullable(r.Refusal))
+	_, err := t.exec(`INSERT INTO recorded_jobs (host, job, process, workspace, refusal) VALUES (?, ?, ?, ?, ?)`, r.Host, r.Job, r.Process, r.Workspace, nullable(r.Refusal))
 	return err
 }
 
@@ -290,14 +292,14 @@ func (t *Tx) SetJobRecord(r JobRecord) error {
 func (s *Store) JobRecords(ctx context.Context) (out []JobRecord, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		out = nil
-		rows, err := t.tx.QueryContext(ctx, `SELECT host, job, workspace, coalesce(refusal, '') FROM recorded_jobs`)
+		rows, err := t.tx.QueryContext(ctx, `SELECT host, job, process, workspace, coalesce(refusal, '') FROM recorded_jobs`)
 		if err != nil {
 			return fmt.Errorf("Menagerie's data: %w", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var r JobRecord
-			if err := rows.Scan(&r.Host, &r.Job, &r.Workspace, &r.Refusal); err != nil {
+			if err := rows.Scan(&r.Host, &r.Job, &r.Process, &r.Workspace, &r.Refusal); err != nil {
 				return fmt.Errorf("Menagerie's data: %w", err)
 			}
 			out = append(out, r)

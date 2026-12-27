@@ -114,7 +114,7 @@ func (c *Controller) changed() {
 }
 
 // recordRepository records a job's request in one transaction, or returns why not.
-func recordRepository(tx *store.Tx, host string, p agentprotocol.RecordBackupRepository) (*agentprotocol.Error, error) {
+func recordRepository(tx *store.Tx, host, process string, p agentprotocol.RecordBackupRepository) (*agentprotocol.Error, error) {
 	before, asked, err := tx.JobRecord(host, p.JobID)
 	if err != nil {
 		return nil, err
@@ -126,7 +126,7 @@ func recordRepository(tx *store.Tx, host string, p agentprotocol.RecordBackupRep
 		var refusal agentprotocol.Error
 		return &refusal, json.Unmarshal([]byte(before.Refusal), &refusal)
 	}
-	out := store.JobRecord{Host: host, Job: p.JobID, Workspace: p.Workspace}
+	out := store.JobRecord{Host: host, Job: p.JobID, Process: process, Workspace: p.Workspace}
 	refusal, err := setRepository(tx, host, p)
 	if err != nil {
 		return nil, err

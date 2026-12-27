@@ -20,16 +20,16 @@ type due struct {
 	snap  jobs.Snapshot
 }
 
-// alert raises an alert of a host's job, unless this controller has, or an earlier one
+// alert raises an alert of a job of this process of a host's agent, unless this controller has, or an earlier one
 // attempted it: a controller that started again gets the events of a job again.
-func (c *Controller) alert(host string, d due) {
+func (c *Controller) alert(host, process string, d due) {
 	a := store.Alert{Host: host, Job: d.snap.JobID, Event: d.event}
 	if c.opts.Alerts == nil || !c.raises(a) {
 		return
 	}
 	attempted := func(ctx context.Context) {
 		if err := retry.Until(ctx, c.logged("recording the "+a.Event+" alert of job "+a.Job), func(ctx context.Context) error {
-			return c.opts.Data.RecordAlert(ctx, a)
+			return c.opts.Data.RecordAlert(ctx, a, process)
 		}); err != nil {
 			c.opts.Logf("menagerie: the %s alert of job %s was sent and is not recorded, so it can be sent once more: %v", a.Event, a.Job, err)
 		}

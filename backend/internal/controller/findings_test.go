@@ -968,6 +968,46 @@ func TestAlertsThatFoundTheQueueFullAreSentByTheNextController(t *testing.T) {
 	})
 }
 
+// TestWhatIsRecordedAsASessionStartsStays has a job fail, and its request be refused, while the
+// controller still waits for the events of another job that the hello named. The next controller
+// gets that job's events again and its request too: it sends no second alert, and gives the same
+// answer although the repository is registered by then.
+func TestWhatIsRecordedAsASessionStartsStays(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		named := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "commit", LastEventID: 1, Ended: true}
+		p.returns(named)
+		_, replay := next[agentprotocol.JobEvents](p)
+		job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "move-backup", LastEventID: 2, Ended: true}
+		request := agentprotocol.RecordBackupRepository{JobID: job.JobID, Workspace: mine, WorkspaceID: r.idOf(mine), RepositoryID: "later", URL: "https://git.example.test/later.git"}
+		p.tells(job.JobID, mine, "move-backup", 1, "state", running)
+		_, refused := p.records(request)
+		if refused == nil {
+			r.Fatal("the record is not refused")
+		}
+		p.tells(job.JobID, mine, "move-backup", 2, "result", result("failed", "backup-move-failed"))
+		r.hears("failed move-backup " + mine + " backup-move-failed")
+		replay.with(agentprotocol.JobEventsResult{LastEventID: 1}, nil)
+
+		r.repositories("later")
+		r.stopController()
+		r.startController()
+		p.network.Reach(r.hosts)
+		p.returns(named, job)
+		for range 2 {
+			_, replay := next[agentprotocol.JobEvents](p)
+			replay.with(agentprotocol.JobEventsResult{LastEventID: 2}, nil)
+		}
+		p.tells(job.JobID, mine, "move-backup", 1, "state", running)
+		p.tells(job.JobID, mine, "move-backup", 2, "result", result("failed", "backup-move-failed"))
+		r.hears("failed move-backup " + mine + " backup-move-failed")
+		if _, again := p.records(request); again == nil || again.Error() != refused.Error() {
+			r.Errorf("again it is answered %v, and first %v", again, refused)
+		}
+	})
+}
+
 // TestAControllerThatCannotReadItsDataDoesNotStart starts one while each part cannot be
 // read that says what an earlier controller did: which alerts it sent, which repositories
 // it recorded and which creates it began.

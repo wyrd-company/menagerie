@@ -259,7 +259,7 @@ func (c *Controller) recordBackupRepository(ctx context.Context, s *agentsession
 	var refusal *agentprotocol.Error
 	if err := retry.Until(ctx, c.logged("recording the backup repository of workspace "+p.Workspace), func(ctx context.Context) error {
 		return c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
-			refusal, err = recordRepository(tx, s.Host(), p)
+			refusal, err = recordRepository(tx, s.Host(), s.Hello().ProcessID, p)
 			return err
 		})
 	}); err != nil {

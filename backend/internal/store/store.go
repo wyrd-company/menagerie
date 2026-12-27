@@ -233,6 +233,7 @@ var migrations = []string{
 	CREATE TABLE recorded_jobs (
 		host TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
 		job TEXT NOT NULL CHECK (job != ''),
+		process TEXT NOT NULL,
 		workspace TEXT NOT NULL CHECK (workspace != ''),
 		refusal TEXT,
 		PRIMARY KEY (host, job)
@@ -241,10 +242,11 @@ var migrations = []string{
 	CREATE TABLE job_alerts (
 		host TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
 		job TEXT NOT NULL CHECK (job != ''),
+		process TEXT NOT NULL,
 		event TEXT NOT NULL CHECK (event != ''),
 		PRIMARY KEY (host, job, event)
 	);
-	INSERT INTO job_alerts SELECT host, job, event FROM undivided_alerts WHERE host IN (SELECT name FROM hosts);
+	INSERT INTO job_alerts SELECT host, job, '', event FROM undivided_alerts WHERE host IN (SELECT name FROM hosts);
 	DROP TABLE undivided_alerts;`,
 }
 

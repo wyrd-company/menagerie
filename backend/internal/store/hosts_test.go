@@ -22,7 +22,7 @@ func TestAHostTakesANameAndKeepsWhatRefersToIt(t *testing.T) {
 	report := Report{State: StateRunning, ContainerID: "c", AppliedRevision: &revision}
 	must(t, s.Update(ctx, func(tx *Tx) error {
 		return errors.Join(tx.AddWorkspace("kept", "alpha"), tx.AddWorkspace("other", "host-a"), tx.SetReport("alpha", "kept", report), tx.SetJobRecord(JobRecord{Host: "alpha", Job: "job", Workspace: "kept"}))
-	}), s.RecordAlert(ctx, Alert{"alpha", "job", "job-failed"}))
+	}), s.RecordAlert(ctx, Alert{"alpha", "job", "job-failed"}, "process"))
 	named("alpha", "alpha")
 	named("beta", "beta")
 	// Another host has the name, so this one keeps its own.

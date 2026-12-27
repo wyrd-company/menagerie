@@ -247,9 +247,7 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	// When this fails, keepAssigned tries it again, and says why.
 	_ = c.assign(ctx, s)
 	c.spawn(func() { c.keepAssigned(ctx, s, assigner) })
-	ids := make([]string, 0, len(s.Hello().Jobs))
 	for _, named := range s.Hello().Jobs {
-		ids = append(ids, named.JobID)
 		job, ok := c.job(named.JobID)
 		if !ok || job.host != s.Host() {
 			continue
@@ -262,10 +260,10 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 			c.opts.Logf("menagerie: host %s does not send the events of job %s: %v", s.Host(), named.JobID, err)
 		}
 	}
-	// No later controller gets the events of a job that the agent does not know, so
-	// nobody misses the records of its alerts. This one remembers them. A record that
-	// comes after this goes with the hello of the agent's next process.
-	if err := c.opts.Data.KeepJobs(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
+	// No later controller gets the events of a job of an earlier process, so nobody misses
+	// the records of its alerts. This one remembers them. What this session has recorded
+	// by now is of the process that is there.
+	if err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID); err != nil && ctx.Err() == nil {
 		c.opts.Logf("menagerie: forgetting the records of the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
 	c.policies.tryOn(ctx, s.Host())

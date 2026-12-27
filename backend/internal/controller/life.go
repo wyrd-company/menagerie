@@ -301,7 +301,7 @@ func (c *Controller) take(job *Job, x happened) bool {
 		raised = job.warn(job.ran + time.Since(job.open))
 	}
 	for _, a := range raised {
-		c.alert(job.host, a)
+		c.alert(job.host, job.process, a)
 	}
 
 	// Who waits.
