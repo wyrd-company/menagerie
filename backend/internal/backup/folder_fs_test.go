@@ -27,10 +27,11 @@ func replaced(t *testing.T, folder string) (away string) {
 // was opened, and not in one that is at its path by now.
 func TestARepositoryStaysTheOneThatWasOpened(t *testing.T) {
 	folder := committed(t, "sample")
-	repo, branch, err := open(folder, "sample")
+	repo, branch, done, err := open(folder, "sample")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer done()
 	before, err := repo.Reference(branch, true)
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +72,11 @@ func TestIgnoreRulesOfAnotherFolderAreNotRead(t *testing.T) {
 	folder := committed(t, "sample")
 	write(t, folder, ".git/info/exclude", "secret.txt\n")
 	write(t, folder, "secret.txt", "content\n")
-	repo, _, err := open(folder, "sample")
+	repo, _, done, err := open(folder, "sample")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer done()
 	w, err := repo.Worktree()
 	if err != nil {
 		t.Fatal(err)

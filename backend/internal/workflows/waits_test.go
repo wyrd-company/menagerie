@@ -573,6 +573,30 @@ func entries(t *testing.T, folder string) (names []string) {
 	return names
 }
 
+// openBelow are the files and folders in a workspace root, wherever that is by now, that this
+// process keeps open. What a look opens for a moment is not among them.
+func openBelow(t *testing.T, root string) (paths map[string]string) {
+	t.Helper()
+	for i := range 200 {
+		descriptors, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := map[string]string{}
+		for _, d := range descriptors {
+			path, err := os.Readlink(filepath.Join("/proc/self/fd", d.Name()))
+			if err == nil && strings.HasPrefix(path, root) && (i == 0 || paths[d.Name()] != "") {
+				now[d.Name()] = path
+			}
+		}
+		if paths = now; len(paths) == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return paths
+}
+
 // everything is what the data of both sides have of a workspace that a job must not lose.
 func (w *waiting) everything(name string) string {
 	w.t.Helper()
@@ -879,6 +903,10 @@ func TestTheRootCanGoAtEachWait(t *testing.T) {
 						}
 						if !back {
 							w.comes()
+						}
+						// Whatever ended the job, it leaves nothing open on the disk that went.
+						if open := openBelow(t, w.root); len(open) != 0 {
+							t.Errorf("the process still has %v open", open)
 						}
 						// The controller's record is the end of a move, and stands.
 						recorded := wait == "the controller's record"

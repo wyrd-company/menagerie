@@ -112,10 +112,11 @@ type Plan struct {
 // is not a valid tree path or is a submodule, and fetched history that
 // lacks a commit or tree refuse with *NotApplicableError.
 func PlanApply(folder, workspace, branch string, log io.Writer) (*Plan, error) {
-	repo, ref, err := open(folder, workspace)
+	repo, ref, done, err := open(folder, workspace)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	if err := onBranch(repo, ref); err != nil {
 		return nil, err
 	}
@@ -241,10 +242,11 @@ func (p *Plan) Change(folder, path string, limit int64) (Change, error) {
 		return out, nil
 	}
 	out.After.Regular = true
-	repo, _, err := open(folder, p.workspace)
+	repo, _, done, err := open(folder, p.workspace)
 	if err != nil {
 		return Change{}, err
 	}
+	defer done()
 	blob, err := repo.BlobObject(after.hash)
 	if err != nil {
 		return Change{}, missingHistory(err)
@@ -273,10 +275,11 @@ func (p *Plan) Change(folder, path string, limit int64) (Change, error) {
 // the H files not yet replaced have their names back, those still at a
 // temporary name are named, and recovery is manual.
 func (p *Plan) Write(folder string, log io.Writer) (Applied, error) {
-	repo, ref, err := open(folder, p.workspace)
+	repo, ref, done, err := open(folder, p.workspace)
 	if err != nil {
 		return Applied{}, err
 	}
+	defer done()
 	if err := onBranch(repo, ref); err != nil {
 		return Applied{}, err
 	}

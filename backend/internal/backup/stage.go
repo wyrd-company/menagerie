@@ -59,7 +59,7 @@ func ignoreRules(repo *git.Repository, w *git.Worktree, folder string, log io.Wr
 	if err != nil {
 		return err
 	}
-	defer opened.root.Close()
+	defer opened.close()
 	var patterns []gitignore.Pattern
 	if name := cfg.Raw.Section("core").Option("excludesFile"); name != "" {
 		ps, ok := excludeFile(opened, name)

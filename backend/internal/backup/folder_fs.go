@@ -33,7 +33,7 @@ type openedFolder struct {
 }
 
 // openFolder is the worktree of a workspace folder, as go-git's own would be but for where it
-// works. The folder stays open for as long as somebody uses it.
+// works. The folder stays open until close.
 func openFolder(folder string) (*openedFolder, billy.Filesystem, error) {
 	root, err := os.OpenRoot(folder)
 	if err != nil {
@@ -46,6 +46,9 @@ func openFolder(folder string) (*openedFolder, billy.Filesystem, error) {
 	o := &openedFolder{root: root, base: base}
 	return o, chroot.New(o, base), nil
 }
+
+// close ends the use of the folder and of all that was opened with it.
+func (o *openedFolder) close() { _ = o.root.Close() }
 
 // repository opens the repository of the folder.
 func (o *openedFolder) repository(worktree billy.Filesystem) (*git.Repository, error) {

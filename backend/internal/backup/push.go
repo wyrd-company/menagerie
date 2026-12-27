@@ -55,10 +55,11 @@ type Remote struct {
 // first push of a create, from any job, first copies a deleted workspace's
 // branch of that name, and ends the create's mark only when it has landed.
 func (r *Remote) Push(ctx context.Context, folder, workspace string, progress io.Writer) (pushed bool, err error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	if _, err := repo.Reference(branch, false); err != nil {
 		return false, fmt.Errorf("workspace branch %s has no commit: %w", branch.Short(), err)
 	}
@@ -90,10 +91,11 @@ func (r *Remote) Push(ctx context.Context, folder, workspace string, progress io
 // writer moved since it was read is never overwritten. Pushed is false
 // when the branch already held the local commit. It archives nothing.
 func (r *Remote) Extend(ctx context.Context, folder, workspace string, progress io.Writer) (pushed bool, err error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	if _, err := repo.Reference(branch, false); err != nil {
 		return false, fmt.Errorf("workspace branch %s has no commit: %w", branch.Short(), err)
 	}
@@ -405,10 +407,11 @@ const ArchivePrefix = "archive/"
 // the repository has no such branch or the branch already holds the local
 // commit. Only the next push replaces the branch, so a failure loses nothing.
 func (r *Remote) Archive(ctx context.Context, folder, workspace string, now time.Time, progress io.Writer) (string, error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return "", err
 	}
+	defer done()
 	fetched, err := r.fetchInto(ctx, folder, workspace, branch.Short(), archiveRef, progress)
 	if errors.Is(err, ErrBranchNotFound) {
 		return "", nil

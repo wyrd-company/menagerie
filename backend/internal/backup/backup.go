@@ -73,10 +73,11 @@ func Init(folder, workspace string) error {
 	if len(entries) != 0 {
 		return fmt.Errorf("initialize repository: folder %s is not empty", folder)
 	}
-	_, worktree, err := openFolder(folder)
+	opened, worktree, err := openFolder(folder)
 	if err != nil {
 		return fmt.Errorf("initialize repository: %w", err)
 	}
+	defer opened.close()
 	dot, err := worktree.Chroot(git.GitDirName)
 	if err != nil {
 		return fmt.Errorf("initialize repository: %w", err)
@@ -129,10 +130,11 @@ func CreateCommit(folder, workspace string) (plumbing.Hash, error) {
 	if plumbing.NewHash(strings.TrimSpace(string(data))).IsZero() {
 		return plumbing.ZeroHash, nil
 	}
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
+	defer done()
 	head, err := repo.Reference(branch, false)
 	if errors.Is(err, plumbing.ErrReferenceNotFound) {
 		return plumbing.ZeroHash, nil
@@ -193,10 +195,11 @@ type Output struct {
 // template's hooks already made Git history, that history is kept under
 // PreservedBranch or PreservedHead, never deleted.
 func CommitRoot(folder, workspace string, out Output, message string, log io.Writer) (Commit, error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return Commit{}, err
 	}
+	defer done()
 	preserved, err := independentRoot(repo, branch)
 	if err != nil {
 		return Commit{}, err
@@ -225,10 +228,11 @@ func CommitRoot(folder, workspace string, out Output, message string, log io.Wri
 // CommitUpgrade commits an upgrade's written files on the workspace
 // branch, extending its history.
 func CommitUpgrade(folder, workspace string, out Output, message string, log io.Writer) (Commit, error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return Commit{}, err
 	}
+	defer done()
 	if err := onBranch(repo, branch); err != nil {
 		return Commit{}, err
 	}
@@ -238,10 +242,11 @@ func CommitUpgrade(folder, workspace string, out Output, message string, log io.
 // CommitTracked commits changes to tracked files, including deletions, on
 // the workspace branch. Untracked files are left alone.
 func CommitTracked(folder, workspace, message string) (Commit, error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return Commit{}, err
 	}
+	defer done()
 	if err := onBranch(repo, branch); err != nil {
 		return Commit{}, err
 	}
@@ -263,6 +268,7 @@ func CommitAll(folder, workspace, message string, log io.Writer) (Commit, error)
 	if err != nil {
 		return Commit{}, err
 	}
+	defer c.done()
 	for _, p := range c.paths {
 		fmt.Fprintf(log, "staged: %s\n", p)
 	}
@@ -277,6 +283,7 @@ func Pending(folder, workspace string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	defer c.done()
 	idx, err := c.repo.Storer.Index()
 	if err != nil {
 		return false, err
@@ -302,33 +309,42 @@ type workspaceChanges struct {
 	repo   *git.Repository
 	w      *git.Worktree
 	branch plumbing.ReferenceName
+	// done ends the use of the repository.
+	done func()
 	// paths are the untracked, modified and deleted paths outside a nested
 	// repository, sorted. The status leaves out untracked paths the
 	// workspace's ignore rules exclude.
 	paths []string
 }
 
-func changes(folder, workspace string, log io.Writer) (workspaceChanges, error) {
-	repo, branch, err := open(folder, workspace)
+// changes reads them. Whoever gets them calls done.
+func changes(folder, workspace string, log io.Writer) (_ workspaceChanges, err error) {
+	var none workspaceChanges
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
-		return workspaceChanges{}, err
+		return none, err
 	}
+	defer func() {
+		if err != nil {
+			done()
+		}
+	}()
 	if err := onBranch(repo, branch); err != nil {
-		return workspaceChanges{}, err
+		return none, err
 	}
 	w, err := repo.Worktree()
 	if err != nil {
-		return workspaceChanges{}, err
+		return none, err
 	}
 	if err := ignoreRules(repo, w, folder, log); err != nil {
-		return workspaceChanges{}, err
+		return none, err
 	}
 	status, err := w.Status()
 	if err != nil {
-		return workspaceChanges{}, fmt.Errorf("read workspace status: %w", err)
+		return none, fmt.Errorf("read workspace status: %w", err)
 	}
 	nested := nestedRepositories{folder: folder, known: map[string]bool{}}
-	c := workspaceChanges{repo: repo, w: w, branch: branch}
+	c := workspaceChanges{repo: repo, w: w, branch: branch, done: done}
 	var invalid []string
 	for p, s := range status {
 		changed := s.Worktree == git.Untracked || s.Worktree == git.Modified || s.Worktree == git.Deleted
@@ -349,20 +365,21 @@ func changes(folder, workspace string, log io.Writer) (workspaceChanges, error) 
 	return c, nil
 }
 
-func open(folder, workspace string) (*git.Repository, plumbing.ReferenceName, error) {
-	branch, err := Branch(workspace)
-	if err != nil {
-		return nil, "", err
+// open opens the repository of a workspace. It works in the folder that is there now, which
+// stays open until done is called: so long nobody can unmount the disk that it is on.
+func open(folder, workspace string) (repo *git.Repository, branch plumbing.ReferenceName, done func(), err error) {
+	if branch, err = Branch(workspace); err != nil {
+		return nil, "", nil, err
 	}
 	opened, worktree, err := openFolder(folder)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	repo, err := opened.repository(worktree)
-	if err != nil {
-		return nil, "", fmt.Errorf("open workspace repository %s: %w", folder, err)
+	if repo, err = opened.repository(worktree); err != nil {
+		opened.close()
+		return nil, "", nil, fmt.Errorf("open workspace repository %s: %w", folder, err)
 	}
-	return repo, branch, nil
+	return repo, branch, opened.close, nil
 }
 
 // onBranch checks that HEAD names the workspace branch and that the branch
@@ -601,13 +618,14 @@ func CreatePending(folder, workspace string) (bool, error) {
 	if unfinished, err := createUnfinished(folder); err != nil || unfinished {
 		return unfinished, err
 	}
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if errors.Is(err, git.ErrRepositoryNotExists) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	head, err := repo.Storer.Reference(plumbing.HEAD)
 	if err != nil {
 		return false, fmt.Errorf("read HEAD: %w", err)
