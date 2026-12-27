@@ -1189,7 +1189,7 @@
         "params",
         "type"
       ],
-      "description": "Controller to agent. Starts a job. The error `workspace-busy` has `activeJobId`."
+      "description": "Controller to agent. Starts a job. The error `workspace-busy` has `activeJobId`. The error `assignment-outdated` decides nothing: the same job is sent again with the present assignment."
     },
     "request-job-events": {
       "type": "object",

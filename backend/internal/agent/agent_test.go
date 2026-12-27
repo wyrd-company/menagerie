@@ -43,6 +43,27 @@ type rig struct {
 	mu     sync.Mutex
 	events []agentprotocol.JobEvent
 	hellos []agentprotocol.Hello
+	// newest is each workspace's assignment on the host, and unread how often it
+	// cannot be read yet.
+	newest map[string]agentprotocol.Assignment
+	unread int
+}
+
+func (r *rig) assigned(_ context.Context, workspace string) (agentprotocol.Assignment, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unread > 0 {
+		r.unread--
+		return agentprotocol.Assignment{}, errors.New("the database is locked")
+	}
+	return r.newest[workspace], nil
+}
+
+// changes is what a job of the workspace leaves.
+func (r *rig) changes(assignment agentprotocol.Assignment) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.newest = map[string]agentprotocol.Assignment{assignment.Workspace: assignment}
 }
 
 func (r *rig) got() []agentprotocol.JobEvent {
@@ -112,7 +133,7 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 			Host: func() agentprotocol.Host {
 				return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
 			},
-			Jobs: r.jobs, Operations: operations(r), Interviews: r.interviews, Logf: t.Logf,
+			Assigned: r.assigned, Jobs: r.jobs, Operations: operations(r), Interviews: r.interviews, Logf: t.Logf,
 		})
 		ended := make(chan struct{})
 		go func() { defer close(ended); a.Run(process, r.controller.Pipe("host-a")) }()
@@ -494,6 +515,126 @@ func TestALineOfAnyLengthReachesTheController(t *testing.T) {
 		events := r.got()
 		if last := events[len(events)-1]; len(events) != 13 || last.Event.Type != jobs.EventResult {
 			r.Errorf("%d events, the last %s", len(events), last.Event.Type)
+		}
+	})
+}
+
+// TestAnOutdatedAssignmentDecidesNothing sends a start-job with what a workspace had
+// before a job changed it, for each part a job can change.
+func TestAnOutdatedAssignmentDecidesNothing(t *testing.T) {
+	text := func(s string) *string { return &s }
+	before := func() agentprotocol.Assignment {
+		return agentprotocol.Assignment{Workspace: "alpha", Role: agentprotocol.RoleActive,
+			BackupRepository: &agentprotocol.BackupRepository{ID: "old", Name: "old", URL: "https://git.example.test/old.git"},
+			Applied:          &agentprotocol.AppliedVersion{Version: text("1.0.0")}, SelectionRevision: 2, Values: map[string]string{"name": "alpha"}}
+	}
+	for name, c := range map[string]struct {
+		change   func(a *agentprotocol.Assignment)
+		outdated bool
+	}{
+		"the repository":         {func(a *agentprotocol.Assignment) { a.BackupRepository.ID = "new" }, true},
+		"no repository any more": {func(a *agentprotocol.Assignment) { a.BackupRepository = nil }, true},
+		"the applied version":    {func(a *agentprotocol.Assignment) { a.Applied.Version = text("2.0.0") }, true},
+		"the applied commit":     {func(a *agentprotocol.Assignment) { a.Applied.Commit = text("0123") }, true},
+		"the selection":          {func(a *agentprotocol.Assignment) { a.SelectionRevision = 3 }, true},
+		"the values":             {func(a *agentprotocol.Assignment) { a.Values = map[string]string{"name": "alpha", "team": "a"} }, true},
+		"the key":                {func(a *agentprotocol.Assignment) { a.XolotlKey = text("workspaces/alpha") }, true},
+		// The controller is the first to know what a manager changed.
+		"nothing, and the command has a newer selection": {func(a *agentprotocol.Assignment) { a.SelectionRevision = 1 }, false},
+		"nothing, and the command has a new credential": {func(a *agentprotocol.Assignment) {
+			a.BackupRepository.Credential = &agentprotocol.Credential{SSHKey: "k"}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"rebuild": r.waiting} }, func(r *rig) {
+				s := r.session()
+				newest := before()
+				c.change(&newest)
+				r.changes(newest)
+				command := start(jobA, "rebuild", "alpha")
+				command.Assignment = before()
+				_, err := ask(r, s, command)
+				if !c.outdated {
+					if err != nil {
+						r.Error(err)
+					}
+					return
+				}
+				if kind(err) != "assignment-outdated" || len(r.jobs.All()) != 0 {
+					r.Fatalf("answered %v, and %d jobs run", err, len(r.jobs.All()))
+				}
+				present := command
+				present.Assignment = newest
+				if _, err := ask(r, s, present); err != nil {
+					r.Errorf("the command with the present assignment: %v", err)
+				}
+				// It is decided now, whatever a repetition says.
+				if _, err := ask(r, s, command); err != nil || len(r.jobs.All()) != 1 {
+					r.Errorf("the command again: %v, and %d jobs run", err, len(r.jobs.All()))
+				}
+			})
+		})
+	}
+}
+
+// TestAnAssignmentHoldsAsTheJobTakesTheSlot has a job that moves the backups end
+// after the agent looked at the assignment of a rebuild, and before that takes the slot.
+func TestAnAssignmentHoldsAsTheJobTakesTheSlot(t *testing.T) {
+	moved := agentprotocol.Assignment{Workspace: "alpha", BackupRepository: &agentprotocol.BackupRepository{ID: "new"}}
+	checks := 0
+	inBubble(t, func(r *rig) agent.Operations {
+		return agent.Operations{
+			"start": func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+				return func(context.Context, *jobs.Run) error { <-r.release; r.changes(moved); return nil }, nil
+			},
+			"rebuild": func(ctx context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+				if checks++; checks == 1 {
+					close(r.release)
+					r.jobs.Wait()
+				}
+				return r.waiting(ctx, command)
+			},
+		}
+	}, func(r *rig) {
+		s := r.session()
+		if _, err := ask(r, s, start(jobA, "start", "alpha")); err != nil {
+			r.Fatal(err)
+		}
+		if _, err := ask(r, s, start(jobB, "rebuild", "alpha")); kind(err) != "assignment-outdated" {
+			r.Errorf("answered %v", err)
+		}
+		if all := r.jobs.All(); len(all) != 1 {
+			r.Errorf("%d jobs ran", len(all))
+		}
+	})
+}
+
+// TestAnAssignmentThatCannotBeReadDecidesNothing has the host's data busy as a command
+// comes, for a while and until the session ends.
+func TestAnAssignmentThatCannotBeReadDecidesNothing(t *testing.T) {
+	inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting} }, func(r *rig) {
+		r.session()
+		r.unread = 3
+		if _, err := ask(r, r.session(), start(jobA, "stop", "alpha")); err != nil {
+			r.Errorf("answered %v", err)
+		}
+		r.unread = 1000
+		asked := make(chan error, 1)
+		s := r.session()
+		go func() { _, err := ask(r, s, start(jobB, "stop", "beta")); asked <- err }()
+		time.Sleep(time.Minute)
+		if len(asked) > 0 {
+			r.Fatalf("answered %v", <-asked)
+		}
+		s = r.again()
+		if err := <-asked; !errors.Is(err, agentsession.ErrEnded) {
+			r.Errorf("answered %v", err)
+		}
+		r.mu.Lock()
+		r.unread = 0
+		r.mu.Unlock()
+		if _, err := ask(r, s, start(jobB, "stop", "beta")); err != nil {
+			r.Errorf("the command again: %v", err)
 		}
 	})
 }

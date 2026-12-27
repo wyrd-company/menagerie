@@ -41,6 +41,7 @@ func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *stor
 			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
 		}
 	}
+	opts.Assigned = Assigned(data)
 	var running sync.WaitGroup
 	network.Reach(c)
 	running.Go(func() { agent.New(ctx, opts).Run(connected, network.Dial) })
@@ -53,6 +54,14 @@ func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *stor
 		t.Fatal(err)
 	}
 	return c
+}
+
+// Assigned is that of an agent whose data is the controller's, as in the process
+// that has both roles.
+func Assigned(data *store.Store) func(context.Context, string) (agentprotocol.Assignment, error) {
+	return func(ctx context.Context, workspace string) (agentprotocol.Assignment, error) {
+		return controller.Assignment(ctx, data, workspace)
+	}
 }
 
 // Settle waits until every job of the agent has ended and the controller has

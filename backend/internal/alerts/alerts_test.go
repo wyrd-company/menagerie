@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -62,7 +63,7 @@ func TestJobFailedPostsThePayload(t *testing.T) {
 	defer srv.Close()
 	logs := &logLines{}
 	w := newWebhook(t, srv.URL+"/hook/"+secret, logs, 0)
-	w.JobFailed(failedSnapshot(), func() {})
+	w.JobFailed(failedSnapshot(), func(context.Context) {})
 	w.Close()
 	r := <-got
 	if r.Method != http.MethodPost || r.URL.Path != "/hook/"+secret || r.Header.Get("Content-Type") != "application/json" {
@@ -86,7 +87,7 @@ func TestJobLongRunningCarriesANullError(t *testing.T) {
 	}))
 	defer srv.Close()
 	w := newWebhook(t, srv.URL, &logLines{}, 0)
-	w.JobLongRunning(jobs.Snapshot{JobID: "j2", Workspace: "beta", Operation: "create", Phase: "generate", State: jobs.Running}, func() {})
+	w.JobLongRunning(jobs.Snapshot{JobID: "j2", Workspace: "beta", Operation: "create", Phase: "generate", State: jobs.Running}, func(context.Context) {})
 	w.Close()
 	var p Payload
 	if err := json.Unmarshal(<-bodies, &p); err != nil {
@@ -139,7 +140,7 @@ func TestDeliveryFailuresAreLoggedWithoutTheURL(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			logs := &logLines{}
 			w := newWebhook(t, tc.target, logs, 200*time.Millisecond)
-			w.JobFailed(failedSnapshot(), func() {})
+			w.JobFailed(failedSnapshot(), func(context.Context) {})
 			closed := make(chan struct{})
 			go func() { w.Close(); close(closed) }()
 			select {
@@ -181,9 +182,9 @@ func TestAlertsArriveInTheOrderSent(t *testing.T) {
 	var want []string
 	for i := range QueueSize / 2 {
 		s := jobs.Snapshot{JobID: fmt.Sprintf("j%d", i), Workspace: "alpha", Operation: "start", State: jobs.Running}
-		w.JobLongRunning(s, func() {})
+		w.JobLongRunning(s, func(context.Context) {})
 		s.State = jobs.Failed
-		w.JobFailed(s, func() {})
+		w.JobFailed(s, func(context.Context) {})
 		want = append(want, EventJobLongRunning+" "+s.JobID, EventJobFailed+" "+s.JobID)
 	}
 	w.Close()
@@ -222,7 +223,7 @@ func TestAFullQueueDropsTheAlert(t *testing.T) {
 	t.Cleanup(w.Close)
 	releaseHeld := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseHeld)
-	w.JobFailed(failedSnapshot(), func() {})
+	w.JobFailed(failedSnapshot(), func(context.Context) {})
 	select {
 	case <-arrived:
 	case <-time.After(5 * time.Second):
@@ -232,7 +233,7 @@ func TestAFullQueueDropsTheAlert(t *testing.T) {
 	go func() {
 		defer close(sent)
 		for range QueueSize + 1 {
-			w.JobFailed(failedSnapshot(), func() {})
+			w.JobFailed(failedSnapshot(), func(context.Context) {})
 		}
 	}()
 	select {
@@ -266,7 +267,7 @@ func TestCloseWaitsOneTimeLimit(t *testing.T) {
 	const limit = 500 * time.Millisecond
 	w := newWebhook(t, srv.URL, logs, limit)
 	for range 5 {
-		w.JobFailed(failedSnapshot(), func() {})
+		w.JobFailed(failedSnapshot(), func(context.Context) {})
 	}
 	start := time.Now()
 	w.Close()
@@ -285,7 +286,7 @@ func TestCloseEndsDelivery(t *testing.T) {
 	defer srv.Close()
 	w := newWebhook(t, srv.URL, &logLines{}, 0)
 	w.Close()
-	w.JobFailed(failedSnapshot(), func() {})
+	w.JobFailed(failedSnapshot(), func(context.Context) {})
 	w.Close()
 }
 
@@ -333,7 +334,7 @@ func TestAnAlertSaysOnceItsDeliveryWasTried(t *testing.T) {
 	var mu sync.Mutex
 	tried := map[string]int{}
 	raise := func(w *Webhook, name string) {
-		w.JobFailed(failedSnapshot(), func() {
+		w.JobFailed(failedSnapshot(), func(context.Context) {
 			mu.Lock()
 			defer mu.Unlock()
 			tried[name]++
@@ -359,5 +360,37 @@ func TestAnAlertSaysOnceItsDeliveryWasTried(t *testing.T) {
 	refused.Close()
 	if tried["refused"] != 1 {
 		t.Errorf("tried %v", tried)
+	}
+}
+
+// TestCloseBoundsTheRecordOfAnAttempt has the record of an attempt take as long as it
+// may while the service stops.
+func TestCloseBoundsTheRecordOfAnAttempt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	const limit = 200 * time.Millisecond
+	w := newWebhook(t, srv.URL, &logLines{}, limit)
+	recording, ended := make(chan struct{}), make(chan struct{})
+	w.JobFailed(failedSnapshot(), func(ctx context.Context) {
+		close(recording)
+		<-ctx.Done()
+		close(ended)
+	})
+	<-recording
+	began := time.Now()
+	closed := make(chan struct{})
+	go func() { w.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the service waits for the record without a limit")
+	}
+	if took := time.Since(began); took < limit {
+		t.Errorf("the record got %s of %s", took, limit)
+	}
+	select {
+	case <-ended:
+	default:
+		t.Error("the service does not wait for the record")
 	}
 }

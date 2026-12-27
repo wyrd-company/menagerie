@@ -502,3 +502,35 @@ func TestWatchSeesEachJobThatAllHas(t *testing.T) {
 	}
 	m.Wait()
 }
+
+// TestAJobRestsOnWhatItsCallerFound starts jobs with a count of the workspace's jobs
+// that ended from before and after another one did.
+func TestAJobRestsOnWhatItsCallerFound(t *testing.T) {
+	m := NewManager(t.Context(), Options{})
+	nothing := func(context.Context, *Run) error { return nil }
+	release := make(chan struct{})
+	before := m.Ended("alpha")
+	first, err := m.StartAfter(before, "first", "alpha", "stop", func(context.Context, *Run) error { <-release; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var busy *BusyError
+	if _, err := m.StartAfter(before, "second", "alpha", "stop", nothing); !errors.As(err, &busy) || busy.ActiveJobID != "first" {
+		t.Errorf("beside the first: %v", err)
+	}
+	close(release)
+	<-first.Done()
+	if _, err := m.StartAfter(before, "second", "alpha", "stop", nothing); !errors.Is(err, ErrMoved) {
+		t.Errorf("after the first ended: %v", err)
+	}
+	if _, ok := m.Get("second"); ok {
+		t.Error("the second job is there")
+	}
+	if _, err := m.StartAfter(m.Ended("beta"), "other", "beta", "stop", nothing); err != nil {
+		t.Errorf("on another workspace: %v", err)
+	}
+	if _, err := m.StartAfter(m.Ended("alpha"), "second", "alpha", "stop", nothing); err != nil {
+		t.Errorf("once looked again: %v", err)
+	}
+	m.Wait()
+}

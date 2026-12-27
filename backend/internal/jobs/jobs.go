@@ -121,8 +121,10 @@ type Manager struct {
 
 	mu     sync.Mutex
 	active map[string]*Job
-	byID   map[string]*Job
-	all    []*Job
+	// ended counts the jobs of each workspace that have given back its slot.
+	ended map[string]int
+	byID  map[string]*Job
+	all   []*Job
 	// watch is told of each job once it is listed.
 	watch func(*Job)
 	wg    sync.WaitGroup
@@ -132,7 +134,7 @@ type Manager struct {
 // ctx. Cancelling ctx stops every job (process shutdown); a job past one of
 // opts.Limits is cancelled alone.
 func NewManager(ctx context.Context, opts Options) *Manager {
-	m := &Manager{ctx: ctx, now: opts.Now, afterFunc: opts.AfterFunc, opts: opts, active: map[string]*Job{}, byID: map[string]*Job{}}
+	m := &Manager{ctx: ctx, now: opts.Now, afterFunc: opts.AfterFunc, opts: opts, active: map[string]*Job{}, ended: map[string]int{}, byID: map[string]*Job{}}
 	if m.now == nil {
 		m.now = time.Now
 	}
@@ -159,10 +161,31 @@ func (m *Manager) Start(workspace, operation string, runner Runner) (*Job, error
 
 // StartAs is Start for a job whose ID the caller chose, which no other job has.
 func (m *Manager) StartAs(id, workspace, operation string, runner Runner) (*Job, error) {
+	return m.StartAfter(m.Ended(workspace), id, workspace, operation, runner)
+}
+
+// ErrMoved means that a job of the workspace has ended since its caller looked.
+var ErrMoved = errors.New("another job of the workspace has ended meanwhile")
+
+// Ended counts the jobs of a workspace that have given back its slot. Nothing that
+// a job of it changes is changed while the count stays and the slot is free.
+func (m *Manager) Ended(workspace string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ended[workspace]
+}
+
+// StartAfter is StartAs for a job that rests on what its caller found when Ended
+// gave ended. It is ErrMoved, and nothing starts, when that has changed.
+func (m *Manager) StartAfter(ended int, id, workspace, operation string, runner Runner) (*Job, error) {
 	m.mu.Lock()
 	if current, ok := m.active[workspace]; ok {
 		m.mu.Unlock()
 		return nil, &BusyError{Workspace: workspace, ActiveJobID: current.id}
+	}
+	if m.ended[workspace] != ended {
+		m.mu.Unlock()
+		return nil, ErrMoved
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	job := &Job{
@@ -431,6 +454,7 @@ func (j *Job) finish(runErr error) {
 	}
 	if m.active[j.workspace] == j {
 		delete(m.active, j.workspace)
+		m.ended[j.workspace]++
 	}
 	j.state, j.err, j.finished = state, jobErr, &now
 	j.appendLocked(now, EventResult, raw)

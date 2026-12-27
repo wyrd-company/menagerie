@@ -10,37 +10,45 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
 
 // Job is the controller's copy of a job of an agent. The package documentation
-// says what it goes through, and Controller.happen is where it does.
+// says what it goes through, and Controller.take is where it does.
 type Job struct {
 	id, workspace string
 	host          string
 	// process is that of the agent that runs the job.
 	process string
+	// parameters are those of the command, of a job that a manager asked for.
+	parameters agentprotocol.Parameters
 
-	// decided is closed when the job leaves asked, told or told-ended, and done
-	// when it has ended.
-	decided, done chan struct{}
+	// decided is closed when the job leaves asked, told or told-ended, or cannot
+	// be asked for. refusal is why it is gone then, and stays says that the
+	// policies it was to apply stay queued. Both are set before.
+	decided chan struct{}
+	refusal error
+	stays   bool
+	// done is closed when the job has ended.
+	done chan struct{}
 
-	// turn is held while something happens to the job.
-	turn sync.Mutex
-
-	mu      sync.Mutex
-	state   state
-	events  []jobs.Event
-	changed chan struct{}
+	mu    sync.Mutex
+	state state
+	// forgotten says that the controller has left the job: another with its ID
+	// is another one.
+	forgotten bool
+	// held is what happened to the job since its name began to be released, nil
+	// while it is not being released. released says that it was.
+	held     []happened
+	released bool
+	// canceller gets what the request to cancel the job came to.
+	canceller chan<- error
+	events    []jobs.Event
+	changed   chan struct{}
 	// operation is "" until an event says it, of a job that a refusal named.
 	operation string
-	// refusal is why a command was refused.
-	refusal error
-	// unreleased is why the name of a create that ended is still reserved.
-	unreleased error
-	// cancelling says that someone's request to cancel the job is under way.
-	cancelling bool
 
 	// what the events say. created is when the command was made until the first
 	// event says when the job started.
@@ -60,12 +68,11 @@ type Job struct {
 	timer  *time.Timer
 }
 
-// newJob returns a job of an agent's process in the state in, which no event has
-// told of.
-func (c *Controller) newJob(in state, id, workspace, operation, host, process string) *Job {
+// newJob returns a job of an agent's process of which nothing is known.
+func (c *Controller) newJob(id, workspace, host, process string) *Job {
 	return &Job{
 		limit: c.opts.LongRunning,
-		id:    id, workspace: workspace, operation: operation, host: host, process: process, state: in,
+		id:    id, workspace: workspace, host: host, process: process, state: gone,
 		decided: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{}),
 		view: jobs.StateData{State: jobs.Running},
 	}
@@ -75,23 +82,28 @@ func (c *Controller) newJob(in state, id, workspace, operation, host, process st
 func (j *Job) ID() string { return j.id }
 
 // Operation returns the job's operation.
-func (j *Job) Operation() string {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.operation
-}
+func (j *Job) Operation() string { return j.Snapshot().Operation }
 
 // Done is closed when the job has ended and its workspace can take another.
 func (j *Job) Done() <-chan struct{} { return j.done }
 
 // Snapshot returns the job's current public view.
 func (j *Job) Snapshot() jobs.Snapshot {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.snapshotLocked()
+	snap, _ := j.look()
+	return snap
 }
 
-func (j *Job) snapshotLocked() jobs.Snapshot {
+// look returns the job's public view and whether the API shows it, both of one
+// moment.
+func (j *Job) look() (snap jobs.Snapshot, known bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.snapshot(), j.state.known()
+}
+
+// snapshot is Snapshot with the lock held, as every method from here on that is
+// not exported, but for lacks.
+func (j *Job) snapshot() jobs.Snapshot {
 	return jobs.Snapshot{
 		JobID: j.id, Workspace: j.workspace, Operation: j.operation,
 		State: j.view.State, Phase: j.view.Phase, Deadline: j.view.Deadline, Limit: j.view.Limit,
@@ -106,52 +118,24 @@ func (j *Job) EventsAfter(after int64) ([]jobs.Event, bool, <-chan struct{}) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	after = min(max(after, 0), int64(len(j.events)))
-	return append([]jobs.Event(nil), j.events[after:]...), j.state == ended, j.changed
+	return append([]jobs.Event(nil), j.events[after:]...), j.state.over(), j.changed
 }
 
-// at returns the job's state and the number of its next event.
-func (j *Job) at() (state, int64) {
+// lacks says whether the job lacks events up to the one with this number, and
+// after which.
+func (j *Job) lacks(last int64) (after int64, lacks bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.state, int64(len(j.events)) + 1
+	return int64(len(j.events)), j.next() <= last
 }
 
-// become makes the job what Controller.happen decided, with the event when there
-// is one, and returns the alerts that are due in their order. opened is when the
-// interval that the event opens began, by the controller's clock.
-func (j *Job) become(to state, event jobs.Event, opened time.Time, refusal, unreleased error) (alerts []due) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	from := j.state
-	j.state = to
-	if event.ID != 0 {
-		alerts = j.appendLocked(event, opened)
-	}
-	// Both are read without the lock once decided or done is closed, so nothing
-	// writes them after that.
-	if refusal != nil {
-		j.refusal = refusal
-	}
-	if to == ended {
-		j.unreleased = unreleased
-	}
-	if to.known() && !from.known() || to == gone && from != gone {
-		close(j.decided)
-	}
-	if to == ended {
-		close(j.done)
-	}
-	return alerts
-}
+// next is the number of the job's next event.
+func (j *Job) next() int64 { return int64(len(j.events)) + 1 }
 
-// stand forgets the open interval, which nothing will end.
-func (j *Job) stand() {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.since, j.open = time.Time{}, time.Time{}
-}
-
-func (j *Job) appendLocked(event jobs.Event, opened time.Time) (raised []due) {
+// append adds the job's next event and returns the alerts that are due, in their
+// order. opened is when the interval that the event opens began, by the
+// controller's clock.
+func (j *Job) append(event jobs.Event, opened time.Time) (raised []due) {
 	if len(j.events) == 0 && (event.Type != jobs.EventResult || j.created.IsZero()) {
 		j.created = event.At
 	}
@@ -160,7 +144,7 @@ func (j *Job) appendLocked(event jobs.Event, opened time.Time) (raised []due) {
 		// What ran up to the event did so in the state before it.
 		if !j.since.IsZero() {
 			j.ran += max(event.At.Sub(j.since), 0)
-			raised = append(raised, j.warnLocked(j.ran)...)
+			raised = j.warn(j.ran)
 		}
 		j.since, j.open = time.Time{}, time.Time{}
 	}
@@ -179,10 +163,13 @@ func (j *Job) appendLocked(event jobs.Event, opened time.Time) (raised []due) {
 		at := event.At
 		j.failure, j.finished = data.Error, &at
 		if data.State == jobs.Failed {
-			raised = append(raised, due{alerts.EventJobFailed, j.snapshotLocked()})
+			raised = append(raised, j.alert(alerts.EventJobFailed))
 		}
 	}
 	close(j.changed)
 	j.changed = make(chan struct{})
 	return raised
 }
+
+// alert is an alert of the job as it is now.
+func (j *Job) alert(event string) due { return due{j.host, event, j.snapshot()} }

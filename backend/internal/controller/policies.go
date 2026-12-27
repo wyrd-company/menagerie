@@ -8,13 +8,11 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"sync"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // policies are the workspaces whose policies wait to be applied.
@@ -99,8 +97,9 @@ func (p *policies) tryLocked(workspace string, q *queued) {
 	}
 }
 
-// run sends a workspace's command until its agent has decided it, or until it has
-// to wait for something that tries it again.
+// run has a workspace's command sent until its agent has decided it, or until it
+// has to wait for something that tries it again. What happened to the command's job
+// says whether the policies stay queued.
 func (p *policies) run(workspace string, q *queued) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -109,38 +108,28 @@ func (p *policies) run(workspace string, q *queued) {
 		q.wanted, q.tried, q.waiting = false, false, nil
 		p.mu.Unlock()
 
-		job, err := p.apply(workspace)
-		var refused *agentprotocol.Error
-		stays := errors.Is(err, ErrOffline) || errors.As(err, &refused) && refused.Kind == "workspace-busy"
-		if stays {
-			job, err = nil, nil
+		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies})
+		a := applied{job: job}
+		if err := p.c.settled(p.c.ctx, job); err != nil {
+			// The controller stops, which whoever waits hears of too.
+			a = applied{}
+		} else if job.stays {
+			a = applied{}
+		} else if job.refusal != nil {
+			a = applied{err: job.refusal}
 		}
 		for _, outcome := range waiting {
-			outcome <- applied{job, err}
+			outcome <- a
 		}
-		if err != nil && len(waiting) == 0 {
-			p.c.opts.Logf("menagerie: the policies of workspace %s were not applied: %v", workspace, err)
+		if a.err != nil && len(waiting) == 0 {
+			p.c.opts.Logf("menagerie: the policies of workspace %s were not applied: %v", workspace, a.err)
 		}
 
 		p.mu.Lock()
-		q.wanted = q.wanted || stays
+		q.wanted = q.wanted || a.job == nil && a.err == nil
 	}
 	q.trying = false
 	if !q.wanted {
 		delete(p.queued, workspace)
 	}
-}
-
-// apply has the workspace's agent decide one command. It waits as long as that
-// takes, because nobody else would.
-func (p *policies) apply(workspace string) (*Job, error) {
-	job, err := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies,
-		Prepare: func(*store.Tx, string) (agentprotocol.Parameters, error) { return agentprotocol.NoParameters{}, nil }})
-	if err != nil {
-		return nil, err
-	}
-	if err := p.c.settled(p.c.ctx, job); err != nil {
-		return nil, err
-	}
-	return job, job.refusal
 }

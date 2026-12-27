@@ -571,7 +571,7 @@ description: >-
   `template-service-unavailable`; in both cases the job keeps waiting. A
   flow `stop` or `abort` ends the job as `ended` with nothing written.
 
-  `POST /api/jobs/{id}/cancel` takes no body. For a create interview that is waiting for answers, with the same one-request-at-a-time rule as answers, it returns 204 once the job has ended as `ended` and the workspace name is available again. When the job ended in another state first, it returns 409 `job-not-waiting`. For a `move` it answers as the section "Moves" says, and the workspace keeps its name. An unknown job returns 404 `job-not-found`; a job that is neither a create waiting for answers nor a move returns 409 `job-not-waiting`.
+  `POST /api/jobs/{id}/cancel` takes no body. For a create interview that is waiting for answers, with the same one-request-at-a-time rule as answers, it returns 204 once its host has said that it cancelled the job, the job has ended as `ended`, and the workspace name is available again. When the job ended by itself first, also as `ended`, it returns 409 `job-not-waiting`. For a `move` it answers as the section "Moves" says, and the workspace keeps its name. An unknown job returns 404 `job-not-found`; a job that is neither a create waiting for answers nor a move returns 409 `job-not-waiting`.
 
   The result event of a job that reached generation or apply adds `apply`, containing the template service's `{"outcome","files","recordPath","messages","hooks","conflicts"}`.
 
@@ -1066,8 +1066,9 @@ validation-criteria: >-
   way and with its reply, and checks that each job ends with its whole
   console, runs once, or fails as `agent-restarted`, and that an alert is
   sent once. The documentation of the `controller` package has a table of what
-  happens to a job in each state, and its tests run each row of it for each kind
-  of job.
+  happens to a job in each state, and its tests run each row of it, each row again
+  while the database is busy and while it is slow, and each two rows that can follow
+  one another.
   `scripts/prove-agent-job-guards.py` breaks each guard of these in turn and
   requires a test to fail. `go test ./backend/cmd/menagerie/` runs a
   start whose `initializeCommand` hangs past a 100 ms phase limit through

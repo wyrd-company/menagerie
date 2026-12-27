@@ -744,6 +744,46 @@ func TestARequestThatEndsLeavesItsCommand(t *testing.T) {
 	})
 }
 
+// TestAManagerWhoLeavesLeavesTheirRequest has a manager go away after an answer and
+// after a cancellation, each before it reached the agent.
+func TestAManagerWhoLeavesLeavesTheirRequest(t *testing.T) {
+	leave := func(r *rig, method string, ask func(ctx context.Context) error) {
+		r.Helper()
+		r.lose(agentprotocol.Controller, method)
+		ctx, leave := context.WithCancel(r.Context())
+		gone := make(chan error, 1)
+		go func() { gone <- ask(ctx) }()
+		synctest.Wait()
+		leave()
+		if err := <-gone; !errors.Is(err, context.Canceled) {
+			r.Errorf("answered %v", err)
+		}
+		r.connect()
+	}
+	inBubble(t, func(r *rig) {
+		job := r.start("create", "alpha")
+		r.question("alpha")
+		leave(r, "answer-job", func(ctx context.Context) error {
+			_, err := r.hosts.Answer(ctx, job.ID(), json.RawMessage(`{}`), json.RawMessage(`"mine"`))
+			return err
+		})
+		taken := 0
+		events, _, _ := job.EventsAfter(0)
+		for _, e := range events {
+			if e.Type == "interview" && string(e.Data) == `{"after":"mine"}` {
+				taken++
+			}
+		}
+		if taken != 1 {
+			r.Errorf("the answer is taken %d times: %s", taken, text(events))
+		}
+		leave(r, "cancel-job", func(ctx context.Context) error { return r.hosts.Cancel(ctx, job.ID()) })
+		if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists || job.Snapshot().State != jobs.Ended {
+			r.Errorf("the job is %s, and its name is reserved: %v, %v", text(job.Snapshot()), exists, err)
+		}
+	})
+}
+
 // TestAQueuedSelectionIsAppliedOnce asks to apply a workspace's policies while it
 // has a job, while its host is away, and while nothing is in the way.
 func TestAQueuedSelectionIsAppliedOnce(t *testing.T) {

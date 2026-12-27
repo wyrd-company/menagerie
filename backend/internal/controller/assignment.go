@@ -7,9 +7,21 @@
 package controller
 
 import (
+	"context"
+
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
+
+// Assignment is what the agent of a workspace's host needs to know about it, as it
+// is in the data now.
+func Assignment(ctx context.Context, data *store.Store, workspace string) (out agentprotocol.Assignment, err error) {
+	err = data.Update(ctx, func(tx *store.Tx) error {
+		out, err = assignment(tx, workspace)
+		return err
+	})
+	return out, err
+}
 
 // assignment is what the agent of a workspace's host needs to know about it. A
 // workspace with no data has a name alone.

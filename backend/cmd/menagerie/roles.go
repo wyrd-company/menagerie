@@ -44,6 +44,10 @@ func controllerOptions(cfg *config.Config, data *store.Store, webhook *alerts.We
 func connectAgent(ctx context.Context, ofController controller.Options, ofAgent agent.Options) (c *controller.Controller, disconnect func(), err error) {
 	connected, end := context.WithCancel(context.WithoutCancel(ctx))
 	c = controller.New(connected, ofController)
+	// Its jobs change the data that the controller's assignments come from.
+	ofAgent.Assigned = func(ctx context.Context, workspace string) (agentprotocol.Assignment, error) {
+		return controller.Assignment(ctx, ofController.Data, workspace)
+	}
 	var running sync.WaitGroup
 	running.Go(func() { agent.New(ctx, ofAgent).Run(connected, c.Pipe(localHost)) })
 	disconnect = func() {

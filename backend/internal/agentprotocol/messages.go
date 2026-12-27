@@ -117,6 +117,11 @@ func (Inventory) report()       {}
 func (WorkspaceReport) report() {}
 func (JobEvent) report()        {}
 
+// KindAssignmentOutdated refuses a start-job whose assignment is older than what a
+// job has changed since. It decides nothing, and the controller sends the command
+// again with the workspace's present assignment, so it reaches no manager.
+const KindAssignmentOutdated = "assignment-outdated"
+
 // Error is a refusal, with the kind and message the workspace API answers
 // with.
 type Error struct {

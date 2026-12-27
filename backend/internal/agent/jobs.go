@@ -50,8 +50,9 @@ func (a *Agent) startJob(ctx context.Context, _ *agentsession.Session, p agentpr
 	defer c.deciding.Unlock()
 	if !c.decided {
 		err := a.start(ctx, p)
-		// What the end of the session interrupted decides nothing.
-		if err != nil && ctx.Err() != nil {
+		// Neither what the end of the session interrupted nor an assignment that is
+		// out of date decides anything.
+		if err != nil && (ctx.Err() != nil || errors.Is(err, errOutdated)) {
 			return agentprotocol.StartJobResult{}, err
 		}
 		c.decided, c.refusal = true, err
@@ -62,21 +63,33 @@ func (a *Agent) startJob(ctx context.Context, _ *agentsession.Session, p agentpr
 	return agentprotocol.StartJobResult{JobID: p.JobID}, nil
 }
 
+// start starts a job whose assignment and checks hold as it takes the workspace's
+// slot: when another job has ended since they were looked at, they are again.
 func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 	operation, ok := a.opts.Operations[p.Operation]
 	if !ok {
 		return &agentprotocol.Error{Kind: KindUnknownOperation, Message: fmt.Sprintf("operation %q is not available", p.Operation)}
 	}
-	runner, err := operation(ctx, p)
-	if err != nil {
+	workspace := p.Assignment.Workspace
+	for {
+		ended := a.opts.Jobs.Ended(workspace)
+		if err := a.current(ctx, p.Assignment); err != nil {
+			return err
+		}
+		runner, err := operation(ctx, p)
+		if err != nil {
+			return err
+		}
+		_, err = a.opts.Jobs.StartAfter(ended, p.JobID, workspace, p.Operation, runner)
+		if errors.Is(err, jobs.ErrMoved) {
+			continue
+		}
+		var busy *jobs.BusyError
+		if errors.As(err, &busy) {
+			return &agentprotocol.Error{Kind: KindWorkspaceBusy, Message: busy.Error(), ActiveJobID: busy.ActiveJobID}
+		}
 		return err
 	}
-	_, err = a.opts.Jobs.StartAs(p.JobID, p.Assignment.Workspace, p.Operation, runner)
-	var busy *jobs.BusyError
-	if errors.As(err, &busy) {
-		return &agentprotocol.Error{Kind: KindWorkspaceBusy, Message: busy.Error(), ActiveJobID: busy.ActiveJobID}
-	}
-	return err
 }
 
 // job is a job of this process.

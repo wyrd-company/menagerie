@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,8 +42,8 @@ type rig struct {
 	controllerOff bool
 
 	mu sync.Mutex
-	// alerts are what a webhook would hear, "event job".
-	alerts []string
+	// heard is what a webhook would hear, "event job".
+	heard []string
 	// begun are the jobs whose runner began, by any process of the agent.
 	begun []string
 	// folders are the workspaces a create has made the folder of.
@@ -59,7 +61,7 @@ type rig struct {
 	deaf bool
 	// unrecorded keeps back that an alert was attempted, in attempts.
 	unrecorded bool
-	attempts   []func()
+	attempts   []func(context.Context)
 	// stopPeers disconnect the peers of the test.
 	stopPeers []func()
 }
@@ -74,6 +76,24 @@ func hostOf(workspace string) string {
 	return controllertest.Host
 }
 
+// empty is a database with nothing in it. To make one takes longer than most tests.
+var empty = sync.OnceValues(func() ([]byte, error) {
+	folder, err := os.MkdirTemp("", "menagerie")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(folder)
+	path := filepath.Join(folder, "menagerie.db")
+	data, err := store.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := data.Close(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
 // inBubble runs a test on a rig whose controller and agent are connected.
 func inBubble(t *testing.T, test func(r *rig)) { inBubbleWith(t, 0, test) }
 
@@ -81,8 +101,16 @@ func inBubble(t *testing.T, test func(r *rig)) { inBubbleWith(t, 0, test) }
 func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 	t.Helper()
 	t.Parallel()
+	database, err := empty()
+	if err != nil {
+		t.Fatal(err)
+	}
 	synctest.Test(t, func(t *testing.T) {
-		data, err := store.Open(filepath.Join(t.TempDir(), "menagerie.db"))
+		path := filepath.Join(t.TempDir(), "menagerie.db")
+		if err := os.WriteFile(path, database, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		data, err := store.Open(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +162,8 @@ func (r *rig) startAgent() {
 		Host: func() agentprotocol.Host {
 			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
 		},
-		Jobs: r.jobs, Operations: operations, Interviews: interviews{r}, Logf: r.Logf,
+		Assigned: controllertest.Assigned(r.data),
+		Jobs:     r.jobs, Operations: operations, Interviews: interviews{r}, Logf: r.Logf,
 	})
 	ended := make(chan struct{})
 	go func() { defer close(ended); a.Run(process, r.network.Dial) }()
@@ -350,21 +379,29 @@ func (r *rig) ran() int {
 	return len(r.begun)
 }
 
+// alerts are those so far.
+func (r *rig) alerts() []string {
+	synctest.Wait()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.heard)
+}
+
 // hears checks the alerts so far.
 func (r *rig) hears(want ...string) {
 	r.Helper()
 	synctest.Wait()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !slices.Equal(r.alerts, want) {
-		r.Errorf("the alerts are %q, not %q", r.alerts, want)
+	if !slices.Equal(r.heard, want) {
+		r.Errorf("the alerts are %q, not %q", r.heard, want)
 	}
 }
 
 // hearing records the alerts.
 type hearing struct{ r *rig }
 
-func (h hearing) JobFailed(s jobs.Snapshot, attempted func()) {
+func (h hearing) JobFailed(s jobs.Snapshot, attempted func(context.Context)) {
 	if h.r.failing != nil {
 		h.r.failing()
 	}
@@ -377,23 +414,23 @@ func (h hearing) JobFailed(s jobs.Snapshot, attempted func()) {
 	if s.Error != nil {
 		kind = s.Error.Kind
 	}
-	h.r.alerts = append(h.r.alerts, fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, kind))
+	h.r.heard = append(h.r.heard, fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, kind))
 	if h.r.unrecorded {
 		h.r.attempts = append(h.r.attempts, attempted)
 		return
 	}
-	attempted()
+	attempted(h.r.Context())
 }
 
-func (h hearing) JobLongRunning(s jobs.Snapshot, attempted func()) {
+func (h hearing) JobLongRunning(s jobs.Snapshot, attempted func(context.Context)) {
 	h.r.mu.Lock()
 	defer h.r.mu.Unlock()
-	h.r.alerts = append(h.r.alerts, fmt.Sprintf("long-running %s %s in %q", s.Operation, s.Workspace, s.Phase))
+	h.r.heard = append(h.r.heard, fmt.Sprintf("long-running %s %s in %q", s.Operation, s.Workspace, s.Phase))
 	if h.r.unrecorded {
 		h.r.attempts = append(h.r.attempts, attempted)
 		return
 	}
-	attempted()
+	attempted(h.r.Context())
 }
 
 // interviews is the agent's: an answer is given to the job of the workspace that
@@ -485,15 +522,41 @@ func (r *rig) speak(host string, hello agentprotocol.Hello) func(agentprotocol.R
 	}
 }
 
-// refuseDeletes has the database refuse to remove any workspace from here on.
-func (r *rig) refuseDeletes() {
+// locked has another process hold the database, so that every look at it and every
+// change of it fails, until over is called.
+func (r *rig) locked() (over func()) {
 	r.Helper()
-	db, err := sql.Open("sqlite", "file:"+r.data.Path()+"?_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", "file:"+r.data.Path()+"?_txlock=immediate")
 	if err != nil {
 		r.Fatal(err)
 	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TRIGGER kept BEFORE DELETE ON workspaces BEGIN SELECT RAISE(ABORT, 'kept'); END`); err != nil {
+	tx, err := db.Begin()
+	if err != nil {
 		r.Fatal(err)
+	}
+	return func() {
+		if err := errors.Join(tx.Rollback(), db.Close()); err != nil {
+			r.Error(err)
+		}
+		// Whatever is tried again has been.
+		time.Sleep(11 * time.Second)
+		synctest.Wait()
+	}
+}
+
+// occupied has something of this process use the database, so that everything else
+// waits for it, until over is called.
+func (r *rig) occupied() (over func()) {
+	r.Helper()
+	began, release, ended := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		ended <- r.data.Update(context.Background(), func(*store.Tx) error { close(began); <-release; return nil })
+	}()
+	<-began
+	return func() {
+		close(release)
+		if err := <-ended; err != nil {
+			r.Error(err)
+		}
 	}
 }

@@ -195,7 +195,8 @@ func (f *fixture) connectLocal(t *testing.T) {
 // its host options.
 func (f *fixture) connect(t *testing.T, host string, dial agentsession.Dial, logf func(string, ...any)) func() {
 	t.Helper()
-	return connectAgent(t, f.server.opts.Hosts, host, agent.Options{HostRequests: f.hostOptions, Jobs: f.manager, Operations: f.operations, Interviews: f.interviews, Logf: logf}, dial, logf)
+	return connectAgent(t, f.server.opts.Hosts, host, agent.Options{HostRequests: f.hostOptions, Jobs: f.manager, Operations: f.operations, Interviews: f.interviews,
+		Assigned: controllertest.Assigned(f.data), Logf: logf}, dial, logf)
 }
 
 func (f *fixture) usePolicies(t *testing.T, source PolicySource) {

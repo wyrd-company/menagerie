@@ -21,105 +21,203 @@
 //     workspace busy.
 //   - told-ended: a hello named it as ended, and no event of it has come.
 //   - shown: its first event has come.
+//   - cancelling: shown, and the agent was asked to cancel it. Neither its answer
+//     nor the end of the job has come.
 //   - cancelled: shown, and the agent said that it ended the job as it was asked
 //     to. The rest of its events has not come.
+//   - unanswered: it has ended as a cancelled job does, before the agent said what
+//     came of cancelling it. An interview can end so by itself.
 //   - ended: its result has come, or none can come any more.
 //
 // Only Start makes a job asked, and only an agent makes one told. From shown on
 // it makes no difference where a job came from. The API shows a job from shown
-// on.
+// on, and in unanswered and ended it shows one that has ended.
 //
 // # What happens to a job
 //
 // Someone can wait for a job to go on: in asked who started it, in told and
-// told-ended who was refused because of it, and in cancelled who cancelled it.
-// The table says what they get. It also says what becomes of the name that a
-// create reserved, whether the policies queued for the workspace are tried, and
-// whether an alert is due.
+// told-ended who was refused because of it, and in cancelling, cancelled and
+// unanswered who cancelled it. The table says what they get, and what a manager
+// gets who asks something of the job. It also says what becomes of the name that a
+// create reserved, whether policies that the job was to apply stay queued, whether
+// the policies queued for the workspace are tried, and which alert is due. Each row
+// is decided in Controller.take, and nothing of it anywhere else.
 //
-//	What happens             In          Then        Who waits gets       The name  Policies  Alert
-//	refused                  asked       gone        the refusal          released  -         -
-//	started                  asked       asked       -                    kept      -         -
-//	started                  shown       shown       -                    kept      -         -
-//	started                  ended       ended       -                    kept      -         -
-//	cut                      asked       asked       -                    kept      -         -
-//	cut                      told        told        -                    kept      -         -
-//	cut                      told-ended  told-ended  -                    kept      -         -
-//	cut                      shown       shown       -                    kept      -         -
-//	cut                      cancelled   cancelled   -                    kept      -         -
-//	cut                      ended       ended       -                    kept      -         -
-//	returns with it          asked       asked       -                    kept      tried     -
-//	returns with it          told        told        -                    kept      tried     -
-//	returns with it          shown       shown       -                    kept      tried     -
-//	returns with it          cancelled   cancelled   -                    kept      tried     -
-//	returns with its end     asked       asked       -                    kept      tried     -
-//	returns with its end     told        told-ended  -                    kept      tried     -
-//	returns with its end     told-ended  told-ended  -                    kept      tried     -
-//	returns with its end     shown       shown       -                    kept      tried     -
-//	returns with its end     cancelled   cancelled   -                    kept      tried     -
-//	returns with its end     ended       ended       -                    kept      tried     -
-//	returns without it       asked       asked       -                    kept      tried     -
-//	restarts                 asked       ended       the failed job       kept      tried     failed
-//	restarts                 told        ended       the job's ID         kept      tried     failed
-//	restarts                 told-ended  gone        no ID                kept      tried     -
-//	restarts                 shown       ended       -                    kept      tried     failed
-//	restarts                 cancelled   ended       done                 released  tried     -
-//	restarts                 ended       ended       -                    kept      tried     -
-//	its first event          gone        shown       -                    kept      -         -
-//	its first event          asked       shown       the job              kept      -         -
-//	its first event          told        shown       the job's ID         kept      -         -
-//	its first event          told-ended  shown       the job's ID         kept      -         -
-//	its next event           shown       shown       -                    kept      -         -
-//	its next event           cancelled   cancelled   -                    kept      -         -
-//	its end                  shown       ended       -                    released  tried     -
-//	its end                  cancelled   ended       done                 released  tried     -
-//	its failure              shown       ended       -                    released  tried     failed
-//	its failure              cancelled   ended       not cancelled        released  tried     failed
-//	another event            gone        gone        -                    kept      -         -
-//	another event            asked       asked       -                    kept      -         -
-//	another event            told        told        -                    kept      -         -
-//	another event            told-ended  told-ended  -                    kept      -         -
-//	another event            shown       shown       -                    kept      -         -
-//	another event            cancelled   cancelled   -                    kept      -         -
-//	another event            ended       ended       -                    kept      -         -
-//	cancelled                shown       cancelled   -                    kept      -         -
-//	cancelled                ended       ended       -                    kept      -         -
-//	who waits leaves         asked       asked       -                    kept      -         -
-//	who waits leaves         told        told        -                    kept      -         -
-//	who waits leaves         told-ended  told-ended  -                    kept      -         -
-//	who waits leaves         cancelled   cancelled   -                    kept      -         -
-//	the controller stops     asked       gone        offline              kept      -         -
-//	the controller stops     told        gone        offline              kept      -         -
-//	the controller stops     told-ended  gone        offline              kept      -         -
-//	the controller stops     shown       gone        -                    kept      -         -
-//	the controller stops     cancelled   gone        offline              kept      -         -
-//	the controller stops     ended       gone        -                    kept      -         -
-//	starts, told of it       gone        told        -                    kept      -         -
-//	starts, told of its end  gone        told-ended  -                    kept      -         -
+//	What happens                   In          Then        Who waits gets  The name  Its policies  The queue  Alert
+//	is asked for                   gone        asked       -               kept      -             -          -
+//	is asked for, host away        gone        gone        offline         kept      stay          -          -
+//	cannot be prepared             gone        gone        the error       kept      -             -          -
+//	refused                        asked       gone        the refusal     released  done          -          -
+//	refused as busy                asked       gone        -               released  stay          -          -
+//	outdated                       asked       asked       -               kept      -             -          -
+//	started                        asked       asked       -               kept      -             -          -
+//	started                        shown       shown       -               kept      -             -          -
+//	started                        cancelling  cancelling  -               kept      -             -          -
+//	started                        cancelled   cancelled   -               kept      -             -          -
+//	started                        unanswered  unanswered  -               kept      -             -          -
+//	started                        ended       ended       -               kept      -             -          -
+//	cut                            asked       asked       -               kept      -             -          -
+//	cut                            told        told        -               kept      -             -          -
+//	cut                            told-ended  told-ended  -               kept      -             -          -
+//	cut                            shown       shown       -               kept      -             -          -
+//	cut                            cancelling  cancelling  -               kept      -             -          -
+//	cut                            cancelled   cancelled   -               kept      -             -          -
+//	cut                            unanswered  unanswered  -               kept      -             -          -
+//	cut                            ended       ended       -               kept      -             -          -
+//	returns with it                asked       asked       -               kept      -             tried      -
+//	returns with it                told        told        -               kept      -             tried      -
+//	returns with it                shown       shown       -               kept      -             tried      -
+//	returns with it                cancelling  cancelling  -               kept      -             tried      -
+//	returns with it                cancelled   cancelled   -               kept      -             tried      -
+//	returns with its end           asked       asked       -               kept      -             tried      -
+//	returns with its end           told        told-ended  -               kept      -             tried      -
+//	returns with its end           told-ended  told-ended  -               kept      -             tried      -
+//	returns with its end           shown       shown       -               kept      -             tried      -
+//	returns with its end           cancelling  cancelling  -               kept      -             tried      -
+//	returns with its end           cancelled   cancelled   -               kept      -             tried      -
+//	returns with its end           unanswered  unanswered  -               kept      -             tried      -
+//	returns with its end           ended       ended       -               kept      -             tried      -
+//	returns without it             asked       asked       -               kept      -             tried      -
+//	restarts                       asked       ended       the failed job  kept      done          tried      failed
+//	restarts                       told        ended       the job's ID    kept      -             tried      failed
+//	restarts                       told-ended  gone        no ID           kept      -             tried      -
+//	restarts                       shown       ended       -               kept      -             tried      failed
+//	restarts                       cancelling  ended       not waiting     kept      -             tried      failed
+//	restarts                       cancelled   ended       done            released  -             tried      -
+//	restarts                       unanswered  ended       not waiting     kept      -             tried      -
+//	restarts                       ended       ended       -               kept      -             tried      -
+//	its first event                gone        shown       -               kept      -             -          -
+//	its first event                asked       shown       the job         kept      done          -          -
+//	its first event                told        shown       the job's ID    kept      -             -          -
+//	its first event                told-ended  shown       the job's ID    kept      -             -          -
+//	its next event                 shown       shown       -               kept      -             -          -
+//	its next event                 cancelling  cancelling  -               kept      -             -          -
+//	its next event                 cancelled   cancelled   -               kept      -             -          -
+//	its end                        shown       ended       -               released  -             tried      -
+//	its end                        cancelling  unanswered  -               released  -             tried      -
+//	its end                        cancelled   ended       done            released  -             tried      -
+//	its success                    shown       ended       -               released  -             tried      -
+//	its success                    cancelling  ended       not waiting     released  -             tried      -
+//	its success                    cancelled   ended       not waiting     released  -             tried      -
+//	its failure                    shown       ended       -               released  -             tried      failed
+//	its failure                    cancelling  ended       not waiting     released  -             tried      failed
+//	its failure                    cancelled   ended       not waiting     released  -             tried      failed
+//	another event                  gone        gone        -               kept      -             -          -
+//	another event                  asked       asked       -               kept      -             -          -
+//	another event                  told        told        -               kept      -             -          -
+//	another event                  told-ended  told-ended  -               kept      -             -          -
+//	another event                  shown       shown       -               kept      -             -          -
+//	another event                  cancelling  cancelling  -               kept      -             -          -
+//	another event                  cancelled   cancelled   -               kept      -             -          -
+//	another event                  unanswered  unanswered  -               kept      -             -          -
+//	another event                  ended       ended       -               kept      -             -          -
+//	runs too long                  shown       shown       -               kept      -             -          long-running
+//	runs too long                  cancelling  cancelling  -               kept      -             -          long-running
+//	is to be answered              gone        gone        no job          kept      -             -          -
+//	is to be answered              asked       asked       no job          kept      -             -          -
+//	is to be answered              told        told        no job          kept      -             -          -
+//	is to be answered              told-ended  told-ended  no job          kept      -             -          -
+//	is to be answered              shown       shown       -               kept      -             -          -
+//	is to be answered              cancelling  cancelling  -               kept      -             -          -
+//	is to be answered              cancelled   cancelled   not waiting     kept      -             -          -
+//	is to be answered              unanswered  unanswered  not waiting     kept      -             -          -
+//	is to be answered              ended       ended       not waiting     kept      -             -          -
+//	is to be answered, host away   gone        gone        no job          kept      -             -          -
+//	is to be answered, host away   asked       asked       no job          kept      -             -          -
+//	is to be answered, host away   told        told        no job          kept      -             -          -
+//	is to be answered, host away   told-ended  told-ended  no job          kept      -             -          -
+//	is to be answered, host away   shown       shown       offline         kept      -             -          -
+//	is to be answered, host away   cancelling  cancelling  offline         kept      -             -          -
+//	is to be answered, host away   cancelled   cancelled   not waiting     kept      -             -          -
+//	is to be answered, host away   unanswered  unanswered  not waiting     kept      -             -          -
+//	is to be answered, host away   ended       ended       not waiting     kept      -             -          -
+//	is to be cancelled             gone        gone        no job          kept      -             -          -
+//	is to be cancelled             asked       asked       no job          kept      -             -          -
+//	is to be cancelled             told        told        no job          kept      -             -          -
+//	is to be cancelled             told-ended  told-ended  no job          kept      -             -          -
+//	is to be cancelled             shown       cancelling  -               kept      -             -          -
+//	is to be cancelled             cancelling  cancelling  not waiting     kept      -             -          -
+//	is to be cancelled             cancelled   cancelled   not waiting     kept      -             -          -
+//	is to be cancelled             unanswered  unanswered  not waiting     kept      -             -          -
+//	is to be cancelled             ended       ended       not waiting     kept      -             -          -
+//	is to be cancelled, host away  gone        gone        no job          kept      -             -          -
+//	is to be cancelled, host away  asked       asked       no job          kept      -             -          -
+//	is to be cancelled, host away  told        told        no job          kept      -             -          -
+//	is to be cancelled, host away  told-ended  told-ended  no job          kept      -             -          -
+//	is to be cancelled, host away  shown       shown       offline         kept      -             -          -
+//	is to be cancelled, host away  cancelling  cancelling  not waiting     kept      -             -          -
+//	is to be cancelled, host away  cancelled   cancelled   not waiting     kept      -             -          -
+//	is to be cancelled, host away  unanswered  unanswered  not waiting     kept      -             -          -
+//	is to be cancelled, host away  ended       ended       not waiting     kept      -             -          -
+//	cancelled                      cancelling  cancelled   -               kept      -             -          -
+//	cancelled                      unanswered  ended       done            kept      -             -          -
+//	cancelled                      ended       ended       -               kept      -             -          -
+//	not cancelled                  cancelling  shown       the refusal     kept      -             -          -
+//	not cancelled                  unanswered  ended       the refusal     kept      -             -          -
+//	not cancelled                  ended       ended       -               kept      -             -          -
+//	who waits leaves               asked       asked       -               kept      -             -          -
+//	who waits leaves               told        told        -               kept      -             -          -
+//	who waits leaves               told-ended  told-ended  -               kept      -             -          -
+//	who waits leaves               cancelling  cancelling  -               kept      -             -          -
+//	who waits leaves               cancelled   cancelled   -               kept      -             -          -
+//	who waits leaves               unanswered  unanswered  -               kept      -             -          -
+//	the controller stops           asked       gone        offline         kept      -             -          -
+//	the controller stops           told        gone        offline         kept      -             -          -
+//	the controller stops           told-ended  gone        offline         kept      -             -          -
+//	the controller stops           cancelling  gone        offline         kept      -             -          -
+//	the controller stops           cancelled   gone        offline         kept      -             -          -
+//	the controller stops           unanswered  gone        offline         kept      -             -          -
+//	the controller stops           shown       gone        -               kept      -             -          -
+//	the controller stops           ended       gone        -               kept      -             -          -
+//	starts, told of it             gone        told        -               kept      -             -          -
+//	starts, told of its end        gone        told-ended  -               kept      -             -          -
 //
-// What happens, in words: the agent refuses the command, or says that the job
-// started. The connection is cut. The agent's process returns, and its hello
-// names the job as running, or as ended, or does not name it. The agent restarts,
-// so another process of it connects. An event comes: the first, the one whose
-// number follows the last, which can be the result of a job that failed or did
-// not, or any other. The agent says that it cancelled the job. Who waits goes
-// away. The controller stops, or it starts again and an agent names the job.
+// What happens, in words: a manager asks for the job, while the host is there or
+// away, or the data refuses what the job needs. The agent refuses the command, for
+// good or because another job has the workspace, or its assignment is out of date,
+// or it says that the job started. The connection is cut. The agent's process
+// returns, and its hello names the job as running, or as ended, or does not name
+// it. The agent restarts, so another process of it connects. An event comes: the
+// first, the one whose number follows the last, which can be the result of a job
+// that ended as a cancelled one does, succeeded or failed, or any other. The job has
+// run for longer than someone wants to hear of. A manager answers the job's
+// interview or cancels it. The agent says that it cancelled the job, or that it did
+// not. Who waits goes away. The controller stops, or it starts again and an agent
+// names the job.
 //
 // While a job is asked, its command is sent again in each session of the process
-// it was first sent to. While the copy lacks events that a hello named, they are
-// asked for. An agent sends the events after the one the controller names, in
-// order, so what was left out as another event comes again.
+// it was first sent to, and again when its assignment was out of date. Each time it
+// has the workspace's assignment of that moment. While the copy lacks events that a
+// hello named, they are asked for. An agent sends the events after the one the
+// controller names, in order, so what was left out as another event comes again.
+//
+// A cancellation is done when two things are known: the agent says that it cancelled
+// the job, and the job has ended so. They come in either order. An answer to an
+// interview needs only the agent's reply, which says nothing of the job. For a
+// start the job's first event is enough: an agent that started a job never refuses
+// it.
 //
 // A job that restarts ends has failed as agent-restarted, unless its agent said
 // before that it had cancelled it: then it has ended, as it would have.
 //
+// # The database
+//
+// Nothing that happens to a job waits for the database, and a change or a look that
+// failed says neither that something is so nor that it is not. It is made again
+// until it succeeds.
+//
+//   - A name is released before what releases it happens: until then the job is as it
+//     was, and what comes meanwhile happens to it afterwards, in its order. Whoever
+//     sees the end can therefore use the name again.
+//   - A command waits until its assignment was read.
+//   - An alert waits until it is known whether its delivery was attempted before.
+//
 // # Who owns what
 //
 //   - A create reserves its workspace's name for its job's ID. Only the end of that
-//     job releases it, before anyone sees the end, and only while the job has not
-//     made the folder. Whoever sees the end can therefore use the name again. A
-//     create whose agent restarted keeps it, because its folder may be there: the
-//     inventory settles that.
+//     job releases it, and only while the job has not made the folder. A create whose
+//     agent restarted keeps it, because its folder may be there: the inventory
+//     settles that.
 //   - What a manager asked for belongs to the controller from the moment it was
 //     accepted: a command, an answer, a cancellation, the policies queued for a
 //     workspace. It goes on when the manager's request ends.
@@ -129,6 +227,8 @@
 //     has ended or gone, and when its host connects.
 //   - A refusal names the job that keeps a workspace busy only when the controller
 //     shows that job. It waits for the job's first event.
+//   - What the API says of a job is of one moment: its state, whether it is the
+//     workspace's unfinished one and the rest are read together.
 //
 // # Alerts
 //
@@ -137,7 +237,8 @@
 // agent knows the job, so that a controller that starts again and gets the job's
 // events again does not send it again. An alert that was dropped before any
 // attempt has no record and is sent then. A controller that stops between the
-// attempt and the record sends it twice.
+// attempt and the record sends it twice: when it stops, the record gets what is left
+// of the time that the alerts are given to be sent.
 //
 // # The time a job ran
 //

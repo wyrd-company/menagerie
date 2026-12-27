@@ -9,6 +9,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // TestAnEarlierCreateLeavesTheNameToALaterOne replays the end of a cancelled create
@@ -190,4 +191,204 @@ func TestAnAlertNobodyHeardIsSentAfterTheRestart(t *testing.T) {
 		r.connect()
 		r.hears("failed rebuild alpha operation-failed")
 	})
+}
+
+// repositories registers a backup repository for each name.
+func (r *rig) repositories(names ...string) (out []store.BackupRepository) {
+	r.Helper()
+	for _, name := range names {
+		b, err := r.data.RegisterBackupRepository(r.Context(), store.BackupRepository{Name: name, URL: "https://git.example.test/" + name + ".git"})
+		if err != nil {
+			r.Fatal(err)
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// TestARepeatedCommandHasThePresentAssignment loses a commit's first start-job, and
+// moves the workspace's backups before it is sent again.
+func TestARepeatedCommandHasThePresentAssignment(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		repositories := r.repositories("old", "new")
+		if err := r.data.SetWorkspaceBackupRepository(r.Context(), mine, repositories[0].ID); err != nil {
+			r.Fatal(err)
+		}
+		asked := r.ask("commit", mine)
+		first, _ := next[agentprotocol.StartJob](p)
+		p.cut()
+		if err := r.data.SwitchWorkspaceBackupRepository(r.Context(), mine, repositories[1].ID, repositories[1].URL); err != nil {
+			r.Fatal(err)
+		}
+		p.returns()
+		again, a := next[agentprotocol.StartJob](p)
+		if got := again.Assignment.BackupRepository; again.JobID != first.JobID || got == nil || got.ID != repositories[1].ID {
+			r.Errorf("the commit is sent again with %+v", got)
+		}
+		// This one was on its way when they moved back.
+		if err := r.data.SwitchWorkspaceBackupRepository(r.Context(), mine, repositories[0].ID, repositories[0].URL); err != nil {
+			r.Fatal(err)
+		}
+		a.with(nil, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
+		again, a = next[agentprotocol.StartJob](p)
+		if got := again.Assignment.BackupRepository; again.JobID != first.JobID || got == nil || got.ID != repositories[0].ID {
+			r.Errorf("the refused commit is sent again with %+v", got)
+		}
+		a.with(agentprotocol.StartJobResult{JobID: first.JobID}, nil)
+		p.tells(first.JobID, mine, "commit", 1, "state", running)
+		if s := r.result(asked); s.err != nil || s.job.ID() != first.JobID {
+			r.Errorf("the request got %v, %v", s.job, s.err)
+		}
+	})
+}
+
+// TestAnInterviewThatEndedByItselfIsNotCancelled has an interview end before the agent
+// refuses to cancel it.
+func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		id := agentprotocol.NewID()
+		p.tells(id, mine, "create", 1, "state", waiting)
+		cancelled := make(chan error, 1)
+		go func() { cancelled <- r.hosts.Cancel(r.Context(), id) }()
+		_, a := next[agentprotocol.CancelJob](p)
+		p.tells(id, mine, "create", 2, "result", result("ended", ""))
+		if len(cancelled) > 0 {
+			r.Fatalf("answered %v before the agent decided it", <-cancelled)
+		}
+		a.with(nil, &agentprotocol.Error{Kind: "job-not-waiting", Message: "the job is not waiting for answers"})
+		var refused *agentprotocol.Error
+		if err := <-cancelled; !errors.As(err, &refused) || refused.Kind != "job-not-waiting" {
+			r.Errorf("answered %v", err)
+		}
+	})
+}
+
+// TestTheActiveJobIsUnfinished looks at the workspace's job without a pause while its
+// jobs end.
+func TestTheActiveJobIsUnfinished(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		for range 50 {
+			id := agentprotocol.NewID()
+			p.tells(id, mine, "rebuild", 1, "state", running)
+			found := make(chan jobs.Snapshot, 4)
+			for range cap(found) {
+				go func() {
+					for {
+						snap, ok := r.hosts.Active(mine)
+						if !ok || snap.State.Terminal() {
+							found <- snap
+							return
+						}
+					}
+				}()
+			}
+			p.tells(id, mine, "rebuild", 2, "result", result("succeeded", ""))
+			for range cap(found) {
+				if snap := <-found; snap.JobID != "" {
+					r.Fatalf("the workspace's unfinished job is %s", text(snap))
+				}
+			}
+		}
+	})
+}
+
+// TestABusyDatabaseSendsNoAlertTwice restarts the controller after an alert was
+// recorded, and has the database busy as the alert's job is replayed.
+func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
+	const failed = "failed rebuild other k"
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		p.quiet = true
+		id := agentprotocol.NewID()
+		p.tells(id, mine, "rebuild", 1, "state", running)
+		p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
+		r.hears(failed)
+		r.stopController()
+		r.startController()
+		p.network.Reach(r.hosts)
+		p.returns(agentprotocol.Job{JobID: id, Workspace: mine, Operation: "rebuild", LastEventID: 2, Ended: true})
+		p.tells(id, mine, "rebuild", 1, "state", running)
+		over := r.locked()
+		p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
+		later := agentprotocol.NewID()
+		p.tells(later, mine, "rebuild", 1, "state", running)
+		p.tells(later, mine, "rebuild", 2, "result", result("failed", "later"))
+		time.Sleep(time.Minute)
+		r.hears(failed)
+		over()
+		r.hears(failed, "failed rebuild other later")
+	})
+}
+
+// TestARecordEndsWithTheTimeItIsGiven has the database busy while the service stops
+// after an alert was delivered. The next controller sends it once more, and no more.
+func TestARecordEndsWithTheTimeItIsGiven(t *testing.T) {
+	const failed = "failed rebuild other k"
+	for name, busy := range map[string]func(r *rig) func(){"busy": (*rig).locked, "slow": (*rig).occupied} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				p.quiet, r.unrecorded = true, true
+				id := agentprotocol.NewID()
+				p.tells(id, mine, "rebuild", 1, "state", running)
+				p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
+				r.hears(failed)
+				over := busy(r)
+				r.stopController()
+				r.unrecorded = false
+				drain, end := context.WithTimeout(r.Context(), 10*time.Second)
+				defer end()
+				began := time.Now()
+				r.attempts[0](drain)
+				if took := time.Since(began); took != 10*time.Second {
+					r.Errorf("the record took %s", took)
+				}
+				over()
+				for range 2 {
+					r.startController()
+					p.network.Reach(r.hosts)
+					p.returns(agentprotocol.Job{JobID: id, Workspace: mine, Operation: "rebuild", LastEventID: 2, Ended: true})
+					p.tells(id, mine, "rebuild", 1, "state", running)
+					p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
+					r.hears(failed, failed)
+					r.stopController()
+				}
+			})
+		})
+	}
+}
+
+// TestAnAlertThatFellDueAsTheControllerStopped has a job fail while the database is
+// slow, and the controller stop before it could look for the alert.
+func TestAnAlertThatFellDueAsTheControllerStopped(t *testing.T) {
+	for name, c := range map[string]struct {
+		busy time.Duration
+		want []string
+	}{
+		"and the database answers in time": {busy: 900 * time.Millisecond, want: []string{"failed rebuild other k"}},
+		"and the database answers later":   {busy: 3 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				p.quiet = true
+				id := agentprotocol.NewID()
+				p.tells(id, mine, "rebuild", 1, "state", running)
+				over := r.occupied()
+				p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
+				freed := make(chan struct{})
+				go func() { defer close(freed); time.Sleep(c.busy); over() }()
+				began := time.Now()
+				r.stopController()
+				if took := time.Since(began); took > time.Second {
+					r.Errorf("the controller stopped after %s", took)
+				}
+				<-freed
+				r.hears(c.want...)
+			})
+		})
+	}
 }

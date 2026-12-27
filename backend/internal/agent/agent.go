@@ -15,8 +15,13 @@
 //
 //   - A start-job runs once for each job ID. The first one that was decided, as
 //     started or as refused, decides how each repetition is answered, whatever
-//     changed since. A session that ends before the decision leaves nothing
-//     behind, so its repetition is decided anew.
+//     changed since, also when the repetition has another assignment. A session
+//     that ends before the decision leaves nothing behind, so its repetition is
+//     decided anew.
+//   - A job never works from an assignment that is older than what a job of the
+//     workspace changed before it took the workspace's slot. A start-job with an
+//     older one is refused as assignment-outdated. That decides nothing either: the
+//     controller sends the command again with the present one.
 //   - An answer-job is taken once for each answer ID, and a repetition gets the
 //     first one's reply, also when the interview has gone on since.
 //   - A cancel-job that ended its job is answered so again. One that was refused
@@ -62,6 +67,9 @@ type Options struct {
 	Host func() agentprotocol.Host
 	// Jobs runs every job of the host. The agent watches it.
 	Jobs *jobs.Manager
+	// Assigned is the newest assignment of a workspace that this host has, with
+	// what its jobs have changed.
+	Assigned func(ctx context.Context, workspace string) (agentprotocol.Assignment, error)
 	// Operations are what a start-job can name.
 	Operations Operations
 	Interviews Interviews
