@@ -17,6 +17,7 @@ JOBS = "backend/internal/jobs"
 API = "backend/internal/api"
 AGENT_JOBS = AGENT + "/jobs.go"
 ASSIGNMENT = AGENT + "/assignment.go"
+LOOKS = AGENT + "/looks.go"
 AGENT_EVENTS = AGENT + "/events.go"
 AGENT_MAIN = AGENT + "/agent.go"
 NAMES = CONTROLLER + "/names.go"
@@ -63,7 +64,7 @@ MUTANTS = [
     ("an-assignment-holds-as-the-slot-is-taken", ENGINE, "if after != nil && m.ended[workspace] != *after {", "if false && after != nil {", "TestAnAssignmentHoldsAsTheJobTakesTheSlot", AGENT),
     ("a-job-rests-on-what-its-caller-found", ENGINE, "if after != nil && m.ended[workspace] != *after {", "if false && after != nil {", "TestAJobRestsOnWhatItsCallerFound"),
     ("a-free-slot-is-taken", ENGINE, "\treturn m.start(nil, id,", "\tended := m.Ended(workspace)\n\treturn m.start(&ended, id,", "TestAFreeSlotIsTaken"),
-    ("an-assignment-that-cannot-be-read-decides-nothing", ASSIGNMENT, "\tif err := retry.Until(ctx, a.logged(\"reading the assignment of workspace \"+name), ", "\t_ = retry.Until\n\tif err := func(do func(context.Context) error) error { return do(ctx) }(", "TestAnAssignmentThatCannotBeReadDecidesNothing"),
+    ("an-assignment-that-cannot-be-read-decides-nothing", LOOKS, "\terr := retry.Until(ctx, l.a.logged(\"reading what the host holds for workspace \"+workspace), ", "\terr := func(do func(context.Context) error) error { return do(ctx) }(", "TestAnAssignmentThatCannotBeReadDecidesNothing"),
     ("busy-names-the-job", AGENT_JOBS, ", ActiveJobID: busy.ActiveJobID}", "}", "TestARepeatedStartIsAnsweredAsTheFirst"),
     # An answer is taken once.
     ("an-answer-is-taken-once", AGENT_JOBS, "\tgiven := a.answers[p.AnswerID]\n", "\tvar given *answer\n", "TestAnAnswerIsTakenOnce"),
