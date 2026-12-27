@@ -1,0 +1,281 @@
+// ---
+// relationships:
+//   implements: [controller-and-agents, menagerie, keep-menagerie-data-in-sqlite]
+//   references: menagerie-data-loss
+// ---
+
+// Package agentstore keeps an agent's own data in one SQLite database that only the
+// agent opens. It has two parts that never write over each other:
+//
+//   - The assignments: the last numbered document of the controller, as it came. The
+//     next one replaces it whole, and an older one that is still on its way changes
+//     nothing.
+//   - What this host holds: the container names bound and the Xolotl keys issued here,
+//     the folder a delete began to remove, the name of a workspace's key and the
+//     values its bindings read, once a job named them, the selection revision applied
+//     to its binding or that failed, and a repository that the controller is being
+//     asked to record. Only this host's jobs change it.
+//
+// A name of a key and a value never change once they are given. So what a job named is
+// known here at once, whatever assignment is stored or comes after it, and an
+// assignment that lacks it is older.
+//
+// Every change is one transaction, and foreign keys are enforced, so a container name
+// or a key belongs to one workspace of this host at a time. The database holds no
+// secret.
+package agentstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// DefaultPath is the database in Menagerie's data volume, beside the controller's when
+// one process has both roles.
+const DefaultPath = "/var/lib/menagerie/state/agent.db"
+
+// migrations bring the schema from the version of their index to the next. A later
+// task appends its own; none is ever changed once released.
+var migrations = []string{
+	// 1: the host's name and the assignments the controller sent; and what the host
+	// holds for each workspace.
+	`CREATE TABLE host (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		name TEXT CHECK (name != ''),
+		assignment_revision INTEGER NOT NULL DEFAULT 0
+	);
+	INSERT INTO host (id) VALUES (1);
+	CREATE TABLE assignments (
+		workspace TEXT PRIMARY KEY CHECK (workspace != ''),
+		document TEXT NOT NULL
+	);
+	CREATE TABLE workspaces (
+		name TEXT PRIMARY KEY CHECK (name != ''),
+		removing TEXT CHECK (removing != ''),
+		xolotl_key TEXT CHECK (xolotl_key != ''),
+		policy_values TEXT NOT NULL DEFAULT '{}',
+		applied_revision INTEGER,
+		apply_failure TEXT,
+		failed_revision INTEGER,
+		declared TEXT,
+		recording_job TEXT CHECK (recording_job != ''),
+		recording_process TEXT CHECK ((recording_process IS NULL) = (recording_job IS NULL)),
+		CHECK ((apply_failure IS NULL) = (failed_revision IS NULL))
+	);
+	CREATE TABLE container_names (
+		name TEXT PRIMARY KEY CHECK (name != ''),
+		workspace TEXT NOT NULL REFERENCES workspaces(name),
+		agent TEXT CHECK (agent != ''),
+		current INTEGER NOT NULL DEFAULT 0 CHECK (current IN (0, 1)),
+		binding_id TEXT CHECK (binding_id != '')
+	);
+	CREATE INDEX container_names_workspace ON container_names(workspace);
+	CREATE UNIQUE INDEX container_names_current ON container_names(workspace) WHERE current = 1;
+	CREATE TABLE xolotl_keys (
+		policy TEXT NOT NULL CHECK (policy != ''),
+		name TEXT NOT NULL CHECK (name != ''),
+		workspace TEXT NOT NULL REFERENCES workspaces(name),
+		PRIMARY KEY (policy, name)
+	);
+	CREATE INDEX xolotl_keys_workspace ON xolotl_keys(workspace);
+	CREATE TABLE imports (
+		id INTEGER PRIMARY KEY,
+		done_at TEXT NOT NULL
+	);`,
+}
+
+// SchemaVersion is the version of the schema this Menagerie reads and writes.
+var SchemaVersion = len(migrations)
+
+// ErrNewer means the database was written by a newer Menagerie.
+var ErrNewer = errors.New("the agent's data is newer than this Menagerie")
+
+// Store is an agent's data.
+type Store struct {
+	db   *sql.DB
+	path string
+}
+
+// Open opens the database at path, and creates it with its folder when there is none.
+// It upgrades an older schema in one transaction and refuses a newer one.
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("the agent's data: %w", err)
+	}
+	// One connection: every change is serialized, and foreign keys, which
+	// SQLite sets per connection, hold for all of them.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_txlock=immediate")
+	if err != nil {
+		return nil, fmt.Errorf("the agent's data %s: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, path: path}
+	if err := s.open(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("the agent's data %s: %w", path, err)
+	}
+	return s, nil
+}
+
+func (s *Store) open() error {
+	if err := s.migrate(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+		return err
+	}
+	return os.Chmod(s.path, 0o600)
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// Path is the database's file.
+func (s *Store) Path() string { return s.path }
+
+func (s *Store) migrate() error {
+	var version int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("read the schema version: %w", err)
+	}
+	if version > SchemaVersion {
+		return fmt.Errorf("%w: it has schema version %d, and this Menagerie reads up to %d; run the newer Menagerie, or restore the data volume from a backup this release wrote", ErrNewer, version, SchemaVersion)
+	}
+	if version == SchemaVersion {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for v := version; v < SchemaVersion; v++ {
+		if _, err := tx.Exec(migrations[v]); err != nil {
+			return fmt.Errorf("upgrade the schema to version %d: %w", v+1, err)
+		}
+	}
+	// PRAGMA takes no parameter; the version is this package's own number.
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Tx is one transaction on the data.
+type Tx struct {
+	ctx context.Context
+	tx  *sql.Tx
+}
+
+// Update runs fn in one transaction, which commits when fn returns nil and
+// changes nothing otherwise. fn must not call the Store: the transaction holds
+// its only connection.
+func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return failed(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(&Tx{ctx: ctx, tx: tx}); err != nil {
+		return err
+	}
+	return failed(tx.Commit())
+}
+
+// failed names the data in an error of the database.
+func failed(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("the agent's data: %w", err)
+}
+
+func (t *Tx) exec(query string, args ...any) (sql.Result, error) {
+	result, err := t.tx.ExecContext(t.ctx, query, args...)
+	return result, failed(err)
+}
+
+// row scans one row into dest, and says whether there was one.
+func (t *Tx) row(query string, args []any, dest ...any) (bool, error) {
+	err := t.tx.QueryRowContext(t.ctx, query, args...).Scan(dest...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, failed(err)
+}
+
+// rows calls scan for each row.
+func (t *Tx) rows(query string, args []any, scan func(*sql.Rows) error) error {
+	rows, err := t.tx.QueryContext(t.ctx, query, args...)
+	if err != nil {
+		return failed(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return failed(err)
+		}
+	}
+	return failed(errors.Join(rows.Err(), rows.Close()))
+}
+
+// Import runs fn and records the import's mark in one transaction, unless the
+// mark is already there. It says whether fn ran.
+func (s *Store) Import(ctx context.Context, id int, fn func(*Tx) error) (ran bool, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		var at string
+		if done, err := t.row(`SELECT done_at FROM imports WHERE id = ?`, []any{id}, &at); err != nil || done {
+			return err
+		}
+		if err := fn(t); err != nil {
+			return err
+		}
+		ran = true
+		return t.Imported(id)
+	})
+	return ran && err == nil, err
+}
+
+// Imported records an import's mark.
+func (t *Tx) Imported(id int) error {
+	_, err := t.exec(`INSERT INTO imports (id, done_at) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+// Name is the name that Docker last gave the host, "" while it gave none.
+func (s *Store) Name(ctx context.Context) (name string, err error) {
+	err = s.Update(ctx, func(t *Tx) error {
+		_, err := t.row(`SELECT coalesce(name, '') FROM host`, nil, &name)
+		return err
+	})
+	return name, err
+}
+
+// SetName records the name that Docker gives the host.
+func (s *Store) SetName(ctx context.Context, name string) error {
+	return s.Update(ctx, func(t *Tx) error {
+		_, err := t.exec(`UPDATE host SET name = ?`, name)
+		return err
+	})
+}
+
+// nullable stores "" as NULL.
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func encode(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	return string(raw), err
+}
