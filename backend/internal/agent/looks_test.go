@@ -415,22 +415,25 @@ func TestTheBindingIsReadForAControllerThatLacksTheSelection(t *testing.T) {
 }
 
 // TestASelectionThatNoBindingHasToHoldIsApplied is of a workspace without a current name:
-// a discovered one counts as applied once it is assigned, and a failed attempt does not.
+// a discovered one counts as applied once it is assigned. A failed attempt does not, nor
+// does a selection that the controller does not have yet.
 func TestASelectionThatNoBindingHasToHoldIsApplied(t *testing.T) {
 	inBubble(t, none, func(r *rig) {
 		r.session()
 		r.reports()
-		r.assign(assignment("found"), assignment("failed"), assignment("bound"))
+		lacking := assignment("lacking")
+		lacking.SelectionImported = false
+		r.assign(assignment("found"), assignment("failed"), assignment("bound"), lacking)
 		applied := map[string]*int64{}
 		for _, report := range r.reports() {
 			w := report.(agentprotocol.WorkspaceReport).Report
 			applied[w.Workspace] = w.AppliedRevision
 		}
-		if applied["found"] == nil || *applied["found"] != 1 || applied["failed"] != nil || applied["bound"] != nil {
+		if applied["found"] == nil || *applied["found"] != 1 || applied["failed"] != nil || applied["bound"] != nil || applied["lacking"] != nil {
 			r.Errorf("applied are %v", applied)
 		}
 	}, func(r *rig) {
-		r.makes("found", "failed", "bound")
+		r.makes("found", "failed", "bound", "lacking")
 		r.ok(r.data.HoldName(context.Background(), "bound", "bound", "a", true),
 			r.data.ApplyFailed(context.Background(), "failed", 1, agentstore.ApplyFailure{Kind: "policy-outside-grant"}))
 	})
