@@ -737,7 +737,7 @@ func TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody(t *testing.T) {
 				connects(r)
 				close(prepared)
 				if s := r.result(asked); !errors.Is(s.err, controller.ErrOffline) {
-					r.Errorf("who asked gets %+v", s)
+					r.Errorf("who asked gets %+v, %v", s, s.err)
 				}
 				if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists {
 					r.Errorf("its name is reserved: %v, %v", exists, err)

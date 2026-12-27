@@ -134,11 +134,16 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 	send := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {
 		s = on
 		start := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
-		if start.Assignment, err = c.present(job.workspace); err != nil {
-			return none, err
+		start.Assignment, err = c.present(job.workspace)
+		if err == nil && job.of != "" && job.of != start.Assignment.WorkspaceID {
+			err = fmt.Errorf("%w: %s, whose folder has gone; another of the name is there by now", workspace.ErrNotFound, job.workspace)
 		}
-		if job.of != "" && job.of != start.Assignment.WorkspaceID {
-			return none, fmt.Errorf("%w: %s, whose folder has gone; another of the name is there by now", workspace.ErrNotFound, job.workspace)
+		if now, _ := c.sessions.Session(job.host); errors.Is(err, workspace.ErrNotFound) && now != on {
+			// The host was away since, and what the agent reported when it was back ended it.
+			return none, agentsession.ErrNotSent
+		}
+		if err != nil {
+			return none, err
 		}
 		// The session calls this right before it writes, with no lock of its own. It
 		// takes the job's lock and then the controller's, which nobody holds while
