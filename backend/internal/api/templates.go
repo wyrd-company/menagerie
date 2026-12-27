@@ -10,11 +10,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -373,7 +375,11 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNoTemplate):
 		writeError(w, http.StatusNotFound, apiError{Kind: KindUnknownTemplate, Message: "no registered template has this id"})
 	case errors.As(err, &unavailable):
-		writeError(w, http.StatusServiceUnavailable, apiError{Kind: "template-service-unavailable", Message: "the template service could not be reached or failed the request; try again"})
+		message := "the template service could not be reached or failed the request; try again"
+		if errors.Is(unavailable, context.DeadlineExceeded) {
+			message = fmt.Sprintf("the template service did not answer within %s; try again", agentsession.TemplateCheckWait)
+		}
+		writeError(w, http.StatusServiceUnavailable, apiError{Kind: "template-service-unavailable", Message: message})
 	case errors.As(err, &remote):
 		writeHostError(w, remote)
 	default:

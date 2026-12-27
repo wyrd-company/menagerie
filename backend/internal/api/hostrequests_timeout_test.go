@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,6 +103,57 @@ func TestAbandonedHostChecksEndOnTheAgent(t *testing.T) {
 				default:
 					t.Fatal("agent kept running after its deadline")
 				}
+			})
+		})
+	}
+}
+
+type stalledRepositoryReads struct{ *templateService }
+
+func (s stalledRepositoryReads) ListVersions(ctx context.Context, _ string, _ *templates.Credential) (*templates.Versions, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (s stalledRepositoryReads) Check(ctx context.Context, _, _ string, _ *templates.Credential) (*templates.Checked, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestTemplateCheckDeadlinesNameTheWaitInTheHTTPRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, route, request string
+		service              registry.TemplateService
+	}{
+		{"parse", "/api/templates/addresses", `{"address":"` + kitAddress + `"}`, waitingTemplateChecks{wait: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}}},
+		{"registration listing", "/api/templates", `{"name":"Other","address":"` + kitAddress + `"}`, stalledRepositoryReads{&templateService{}}},
+		{"upgrade fetch", "/api/templates/kit/upgrades", `{"version":"1.1.0"}`, stalledRepositoryReads{&templateService{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				data, err := store.Open(filepath.Join(t.TempDir(), "db.sqlite"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = data.Close() })
+				if _, err := data.RegisterTemplate(t.Context(), store.Template{
+					Name: "Kit", Source: "earlier-source", Address: kitAddress, CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CheckedAt: time.Now(),
+					Versions: []store.Version{{Version: "1.1.0", Tag: "1.1.0", Commit: commitOf("1.1.0")}},
+				}, nil); err != nil {
+					t.Fatal(err)
+				}
+				c := hostController(t, &fixture{server: &Server{}}, nil, nil)
+				connectHost(t, c, "local", agent.HostRequests{Templates: registry.AgentChecks{Templates: tc.service}}, nil, nil, nil)
+				s := New(Options{Hosts: c, Registry: &registry.Registry{Data: data, Hosts: c}})
+				start := time.Now()
+				r := policyCall(s, http.MethodPost, tc.route, tc.request)
+				if elapsed := time.Since(start); elapsed != 2*time.Minute {
+					t.Fatalf("the request waited %s, want two minutes", elapsed)
+				}
+				assertRefusal(t, r.Code, r.Body.Bytes(), 503, "template-service-unavailable", "", "the template service did not answer within 2m0s; try again")
 			})
 		})
 	}
