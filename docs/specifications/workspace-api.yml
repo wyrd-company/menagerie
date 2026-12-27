@@ -151,7 +151,8 @@ description: >-
   422 `policy-choice-required` naming a previously valid group made invalid,
   and 422 `policy-outside-grant` naming newly added policies. Success is
   200 `{selectionRevision, jobId}`, with the apply job's ID or null while
-  queued behind the workspace's running job. Each edit increments its
+  queued behind the workspace's running job, or until the workspace's host
+  or its workspace root is back. Each edit increments its
   revision, and can remove its last policy. Marking a policy required
   queues an apply on each selection it changes. Failed applies are retried
   by a manager, start-up, a selection change or a provisioning job.
@@ -622,9 +623,10 @@ description: >-
 
   Create. The request writes the workspace's data, marked as
   being created, so the list keeps it while the interview waits and a second
-  create of the name is refused; the mark ends when the job creates the
-  folder, and the data of a create that is refused, or ends before it
-  created the folder, is removed. After the interview completes the service creates the workspace
+  create of the name is refused; the mark ends with the job, and the data
+  of a create that is refused, or ends without the folder that it created, is
+  removed. A folder of the name that someone else made is a discovered
+  workspace then, with none of the create's data. After the interview completes the service creates the workspace
   folder, refusing one that appeared meanwhile, and initializes in it a Git
   repository whose unborn HEAD names the branch called after the
   workspace. The template service then generates into it. Only `written`

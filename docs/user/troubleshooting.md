@@ -12,7 +12,7 @@ A failed job displays its stable error `kind` and descriptive message at the end
 | --- | --- |
 | `template-refused` | Toha could not fetch the template (`template-resolve-failed`), the template is no longer registered, the current tag moved, or an upgrade would not move the workspace forward. Check [Template credentials](#template-credentials) or update the moved tag on **Templates**. |
 | `template-service-unavailable` | The template service did not answer. Inspect the Menagerie container logs for `menagerie-template-service`. |
-| `workspace-exists` | Another job created the folder during the interview, or Menagerie still holds a record (`no-folder`) for a binding or key of that name. Delete the leftover row on **Workspaces** first. |
+| `workspace-exists` | Someone else made the folder during the interview, or Menagerie still holds a record (`no-folder`) for a binding or key of that name. Delete the leftover row on **Workspaces** first. |
 | `generation-failed` | Toha or a template hook failed while generating a new workspace. Check `hook:` console lines; if a hook lacked a program, configure a [runner image](configure-operations.md#configure-runner-images-and-local-environment-variables). |
 | `not-applied` | Toha reported writing nothing (`planned` or `needs-trust`). The workspace is unchanged. |
 | `upgrade-failed` | Toha or a hook failed during upgrade. Pre-upgrade state is preserved on the backup branch named in the message; upgrade hooks run in a candidate copy so failed hooks do not touch the workspace folder. |
@@ -180,7 +180,7 @@ If you replaced the folder on purpose, make an empty file `.menagerie-workspace-
 touch /srv/menagerie/workspaces/.menagerie-workspace-root
 ```
 
-Within seconds Menagerie accepts the folder as its workspace root and removes the file. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
+Within seconds Menagerie accepts the folder as its workspace root and removes the file. The file counts only when you make it after Menagerie last saw the right folder. When the message says that the file is older, remove it and make a new one. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
 
 You do not need the file to move your workspaces to another disk. Stop Menagerie, copy the whole folder with every `.git` folder in it, mount the new disk at the same path, and start Menagerie again. It knows the workspaces by their repositories. Only when none of your workspaces has a repository do you need the file: when you move them, at the upgrade from 0.6.2, and after a restart of the host that gives the disk another device number.
 

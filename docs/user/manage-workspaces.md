@@ -37,6 +37,8 @@ Once the interview completes, the console runs `initialize-repository`, `generat
 
 If a create fails after `generate`, fix the cause and choose **Start** on the workspace row to finish committing, backing up, and starting the container. If a branch with the workspace's name already exists in the backup repository from an earlier deleted workspace, `backup` copies it to `archive/<name>-<UTC-stamp>` first and names the copy in the console.
 
+If Menagerie stops just as a create makes its folder, or someone else makes a folder of that name while the create runs, the folder is listed as a workspace of its own, without a template and without a backup repository. When it is empty, choose **Delete** on its row and create the workspace again.
+
 ## Stop, start, and rebuild a workspace
 
 - Choose **Stop** to stop the workspace's devcontainer (and all Compose services if applicable).
