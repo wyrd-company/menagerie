@@ -327,7 +327,7 @@ func TestInitializeCommandWithoutARunnerImageFails(t *testing.T) {
 
 func TestImageNameMatchesDevcontainerBuilderDefault(t *testing.T) {
 	// Vector from devcontainer-builder pkg/cli/config_test.go.
-	if got := ImageName("/workspace"); got != "dcb-c52ddf65534b7b46:latest" {
+	if got := ImageName("/workspace"); got != "dcbuild-c52ddf65534b7b46:latest" {
 		t.Fatalf("got %s", got)
 	}
 }
