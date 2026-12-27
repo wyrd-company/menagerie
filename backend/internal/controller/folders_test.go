@@ -1,0 +1,238 @@
+package controller_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
+)
+
+// These tests have folders, and the root that they are in, come and go at a real agent, and
+// look at what the controller makes of it.
+
+// unmount puts an empty folder in the place of the workspace root, as a mount that is missing
+// leaves it, and returns what brings the root back.
+func (r *rig) unmount() (back func()) {
+	r.Helper()
+	root := r.root.Path()
+	if err := errors.Join(os.Rename(root, root+".away"), os.Mkdir(root, 0o755)); err != nil {
+		r.Fatal(err)
+	}
+	return func() {
+		r.Helper()
+		if err := errors.Join(os.Remove(root), os.Rename(root+".away", root)); err != nil {
+			r.Fatal(err)
+		}
+	}
+}
+
+func (r *rig) removes(workspace string) {
+	r.Helper()
+	if err := os.RemoveAll(filepath.Join(r.root.Path(), workspace)); err != nil {
+		r.Fatal(err)
+	}
+}
+
+// facts are all that the controller's data have of a workspace, but for what its host reports.
+func (r *rig) facts(name string) string {
+	r.Helper()
+	synctest.Wait()
+	var out []any
+	if err := r.data.Update(r.Context(), func(tx *store.Tx) error {
+		out = nil
+		id, err := tx.WorkspaceID(name)
+		if err != nil || id == "" {
+			return err
+		}
+		host, hostErr := tx.Host(name)
+		repository, _, repositoryErr := tx.WorkspaceBackupRepository(name)
+		selection, selectionErr := tx.Selection(name)
+		template, templateErr := tx.WorkspaceTemplate(name)
+		out = []any{id, host, repository.ID, selection, template}
+		return errors.Join(hostErr, repositoryErr, selectionErr, templateErr)
+	}); err != nil {
+		r.Fatal(err)
+	}
+	return text(out)
+}
+
+// TestAMissingMountTakesNothing has an empty folder in the place of the workspace root for a
+// while, as the agent runs, over a restart of it and over one of both sides. Each workspace
+// keeps all it had, one that holds a key without a folder too. A create meanwhile makes
+// nothing and leaves its name free.
+func TestAMissingMountTakesNothing(t *testing.T) {
+	for name, meanwhile := range map[string]func(r *rig){
+		"as the agent runs":             func(*rig) {},
+		"over a restart of the agent":   (*rig).restartAgent,
+		"over a cut":                    func(r *rig) { r.network.Cut(); r.connect() },
+		"over a restart of both":        func(r *rig) { r.stopController(); r.startController(); r.restartAgent() },
+		"over one of the controller":    func(r *rig) { r.stopController(); r.startController(); r.connect() },
+		"and the agent starts anew now": func(r *rig) { r.restartAgent(); r.restartAgent() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				r.has("alpha", "beta")
+				old := r.repositories("old")[0]
+				r.backsUp("alpha", old)
+				if err := r.own.HoldName(r.Context(), "beta", "container-beta", "", true); err != nil {
+					r.Fatal(err)
+				}
+				time.Sleep(3 * time.Second)
+				before := map[string]string{"alpha": r.facts("alpha"), "beta": r.facts("beta")}
+				back := r.unmount()
+				time.Sleep(5 * time.Second)
+				meanwhile(r)
+				time.Sleep(5 * time.Second)
+				for name, want := range before {
+					if got := r.facts(name); got != want {
+						r.Errorf("while its root is away %s has %s, not %s", name, got, want)
+					}
+				}
+				var problem string
+				if err := r.data.Update(r.Context(), func(tx *store.Tx) (err error) { problem, err = tx.RootProblem("host-a"); return err }); err != nil || !strings.Contains(problem, "make an empty folder named alpha in it") {
+					r.Errorf("the host's problem is %q, %v", problem, err)
+				}
+				for _, asks := range [][2]string{{"create", "new"}, {"commit", "alpha"}} {
+					var refused *agentprotocol.Error
+					if s := r.result(r.ask(asks[0], asks[1])); !errors.As(s.err, &refused) || refused.Kind != workspace.KindUnusable {
+						r.Errorf("%s: %v", asks[0], s.err)
+					}
+				}
+				if left, err := os.ReadDir(r.root.Path()); err != nil || len(left) != 0 || r.exists("new") {
+					r.Errorf("a create left %v and its name %v, %v", left, r.exists("new"), err)
+				}
+				back()
+				time.Sleep(5 * time.Second)
+				for name, want := range before {
+					if got := r.facts(name); got != want {
+						r.Errorf("with its root back %s has %s, not %s", name, got, want)
+					}
+				}
+				if a, err := r.own.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository.ID != old.ID {
+					r.Errorf("the host backs up to %+v, %v", a.BackupRepository, err)
+				}
+				r.start("rebuild", "alpha")
+			})
+		})
+	}
+}
+
+// TestAHostWithoutItsRootSaysNothingOfWhatItLeavesOut has a host leave its workspaces out of an
+// inventory that says that its workspace root cannot be used.
+func TestAHostWithoutItsRootSaysNothingOfWhatItLeavesOut(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		before := r.facts(mine)
+		host := p.hello.Host
+		host.WorkspaceRootProblem = &agentprotocol.WorkspaceRootProblem{Message: "it is away"}
+		p.sends(agentprotocol.Inventory{Host: host})
+		if got := r.facts(mine); got != before {
+			r.Errorf("the workspace has %s, not %s", got, before)
+		}
+		p.sends(agentprotocol.Inventory{Host: p.hello.Host})
+		if r.exists(mine) {
+			r.Error("a workspace that is gone stays")
+		}
+	})
+}
+
+// TestAFolderIsAnotherAfterItWasGone has a folder go and another of its name come while the
+// controller hears nothing, so that it only hears of the second: that is a new workspace,
+// which backs up nowhere, whose ID the agent then takes. The controller is told at any
+// moment, and by an agent that has restarted.
+func TestAFolderIsAnotherAfterItWasGone(t *testing.T) {
+	for name, tells := range map[string]func(r *rig, change func()){
+		"in one session":     func(_ *rig, change func()) { change() },
+		"during a cut":       func(r *rig, change func()) { r.network.Cut(); change(); r.connect() },
+		"before its restart": func(r *rig, change func()) { r.network.Cut(); change(); r.restartAgent() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				r.has("alpha")
+				old := r.repositories("old")[0]
+				r.backsUp("alpha", old)
+				time.Sleep(3 * time.Second)
+				before := r.facts("alpha")
+				tells(r, func() {
+					r.removes("alpha")
+					time.Sleep(3 * time.Second)
+					if err := os.Mkdir(filepath.Join(r.root.Path(), "alpha"), 0o755); err != nil {
+						r.Fatal(err)
+					}
+					time.Sleep(3 * time.Second)
+					synctest.Wait()
+					if a, err := r.own.BackedUp(r.Context(), "alpha"); err == nil && a.BackupRepository != nil {
+						r.Errorf("the next folder backs up to %+v", a.BackupRepository)
+					}
+				})
+				time.Sleep(3 * time.Second)
+				after := r.facts("alpha")
+				if after == before || strings.Contains(after, `"old"`) {
+					r.Errorf("the next workspace has %s, and the one before had %s", after, before)
+				}
+				a, err := r.own.Assignment(r.Context(), "alpha")
+				if err != nil || !strings.Contains(after, a.WorkspaceID) {
+					r.Errorf("the agent takes the folder for %s, %v", a.WorkspaceID, err)
+				}
+				// It can be used as any other.
+				r.start("rebuild", "alpha")
+			})
+		})
+	}
+}
+
+// TestACreateOfANameWhoseCreateFailedEnds has a create name a key and fail before it issues
+// it. Once its folder is removed the name is free, and nothing of the key is left that a
+// later create could be out of date with.
+func TestACreateOfANameWhoseCreateFailedEnds(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		r.start("create", "alpha")
+		r.do("alpha", func(run *jobs.Run) {
+			r.makes("alpha")
+			if _, err := r.own.NameFor(r.context, agentprotocol.Assignment{Workspace: "alpha"}, []string{"team"}, "workspaces/alpha"); err != nil {
+				r.Error(err)
+			}
+		})
+		r.end("alpha", errors.New("Xolotl does not answer"))
+		time.Sleep(3 * time.Second)
+		r.removes("alpha")
+		time.Sleep(3 * time.Second)
+		if r.exists("alpha") {
+			r.Fatal("the name is not free")
+		}
+		before := len(r.network.Sent(agentprotocol.Controller, `"method":"start-job"`))
+		if s := r.result(r.ask("create", "alpha")); s.err != nil {
+			r.Errorf("the create came to %v", s.err)
+		}
+		if sent := len(r.network.Sent(agentprotocol.Controller, `"method":"start-job"`)) - before; sent != 1 {
+			r.Errorf("%d commands were sent", sent)
+		}
+	})
+}
+
+// TestACommandIsForTheWorkspaceThatItWasAskedFor has the workspace of a delete be replaced by
+// another of its name before the agent takes the command.
+func TestACommandIsForTheWorkspaceThatItWasAskedFor(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		asked := r.ask("commit", mine)
+		start, a := next[agentprotocol.StartJob](p)
+		p.sends(agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: mine, State: "stopped", EndedWorkspaceID: &start.Assignment.WorkspaceID}})
+		a.with(nil, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "this host has a newer folder"})
+		time.Sleep(time.Second)
+		p.idle()
+		if s := r.result(asked); !errors.Is(s.err, workspace.ErrNotFound) {
+			r.Errorf("who asked gets %v", s.err)
+		}
+	})
+}

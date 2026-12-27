@@ -231,8 +231,9 @@
 //
 // # Whose a name is
 //
-// A workspace's data is under its name, so one workspace on one host has the name. It is
-// in one of these states:
+// A workspace's data is under its name, so one workspace on one host has the name. The
+// workspace itself has an ID, which it gets with its data and which no later workspace of
+// the name has. The name is in one of these states:
 //
 //   - free: no host has it.
 //   - creating: a create has it, on its host and for the process of the agent there that
@@ -240,8 +241,10 @@
 //   - held: a workspace on a host has it.
 //
 // What a host has of a name is what it last reported: nothing; something, which is a
-// folder, or a container name or a key that it still holds for one that has gone; or
-// unsaid, which is a folder of which Docker Engine does not say what container it has.
+// folder, or a container name or a key that it still holds for one that has gone; another,
+// which is a folder that came there after the host had found the one of this workspace
+// gone, and says so by its ID; or unsaid, which is a folder of which the host cannot say
+// more, because Docker Engine, the folder or the workspace root does not answer.
 // The table says what becomes of the name and of the workspace's data. Each row is
 // decided in settle, in the transaction that records what happened, but for the first
 // four, which Tx.BeginCreate decides.
@@ -253,19 +256,24 @@
 //	a create is asked for    held      -             held      stays
 //	its create never began   creating  nothing       free      goes
 //	its create never began   creating  something     held      is found
+//	its create never began   creating  another       held      is found
 //	its create never began   creating  unsaid        free      goes
 //	its create ended         creating  nothing       free      goes
 //	its create ended         creating  something     held      stays
+//	its create ended         creating  another       held      is found
 //	its create ended         creating  unsaid        held      stays
 //	its host reports         creating  -             creating  stays
 //	its host reports         held      nothing       free      goes
 //	its host reports         held      something     held      stays
+//	its host reports         held      another       held      is found
 //	its host reports         held      unsaid        held      stays
 //	a later process reports  creating  nothing       free      goes
 //	a later process reports  creating  something     held      stays
+//	a later process reports  creating  another       held      is found
 //	a later process reports  creating  unsaid        held      stays
 //	a later process reports  held      nothing       free      goes
 //	a later process reports  held      something     held      stays
+//	a later process reports  held      another       held      is found
 //	a later process reports  held      unsaid        held      stays
 //	another host reports     creating  -             creating  stays
 //	another host reports     held      -             held      stays
@@ -279,6 +287,10 @@
 // the first host in name order when there are several. Until then it is a folder whose
 // name another host has. No assignment of its host names it, so that nothing there
 // commits it, backs it up or applies policies to it.
+//
+// A folder that is reported with no ID is not another: its host has not heard which
+// workspace it is, as of one that was just discovered. Only the ID that has ended says that
+// the data are of a workspace that is no longer there.
 //
 // A create never began when its agent refused the command, when the command was not sent,
 // or when it ended because someone else had made the folder. It also never began when an
@@ -298,6 +310,12 @@
 // same transaction: the template and version of the applied record, the key and the values
 // that the agent named, and, while the selection is not imported, what the binding holds.
 //
+// Of two that a host sends, the later says what the host found later, an inventory too. So the
+// inventory of a session never takes back what the report of a job in it said, and what a
+// host leaves out of it is gone. A host whose workspace root cannot be used says so in its
+// inventory. What it leaves out then is not gone, and the state of each workspace is as it
+// last was.
+//
 // # The assignments of a host
 //
 // A session's agent is sent the assignments of its host before anything else, and again
@@ -316,6 +334,10 @@
 // however it ends. What is recorded is the registration that the job verified: when that was
 // removed, or its URL is another's by now, the record is refused, and so is each
 // repetition.
+//
+// An assignment names its workspace by the ID that its data have. A command is of the
+// workspace that it was asked for: when another has the name by the time that it is sent, it
+// is refused as one for a workspace that is not there.
 //
 // # The database
 //

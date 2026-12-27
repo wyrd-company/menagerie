@@ -170,15 +170,17 @@ var migrations = []string{
 	);`,
 	// 10: what the agent of the host holds goes to its own database, which is written
 	// before this commits. The hosts, of which own is that of the agent in this
-	// process; each workspace's host, the applied record its applied version was read
-	// from, and the agent's process that its create was for; what each host last
+	// process, with why its workspace root cannot be used; each workspace's ID, which no
+	// later workspace of its name has, its host, the applied record its applied version
+	// was read from, and the agent's process that its create was for; what each host last
 	// reported of a workspace; and what became of the jobs that asked for another
 	// backup repository. A host's name is changed in one place. It runs with foreign
 	// keys off, because it replaces a table that others refer to.
 	`CREATE TABLE hosts (
 		name TEXT PRIMARY KEY CHECK (name != ''),
 		own INTEGER NOT NULL DEFAULT 0 CHECK (own IN (0, 1)),
-		assignment_revision INTEGER NOT NULL DEFAULT 0
+		assignment_revision INTEGER NOT NULL DEFAULT 0,
+		root_problem TEXT CHECK (root_problem != '')
 	);
 	CREATE UNIQUE INDEX hosts_own ON hosts(own) WHERE own = 1;
 	INSERT INTO hosts (name, own) SELECT 'local', 1 WHERE EXISTS (SELECT 1 FROM workspaces);
@@ -187,6 +189,7 @@ var migrations = []string{
 	DROP TRIGGER workspace_required_policies;
 	CREATE TABLE divided_workspaces (
 		name TEXT PRIMARY KEY CHECK (name != ''),
+		id TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
 		host TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE,
 		creating INTEGER NOT NULL DEFAULT 0 CHECK (creating IN (0, 1)),
 		created_by TEXT CHECK (created_by != ''),

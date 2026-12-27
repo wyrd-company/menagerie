@@ -322,6 +322,9 @@ func (s *Server) start(ctx context.Context, req jobRequest) (*controller.Job, er
 	}
 	return s.opts.Hosts.Start(ctx, controller.Command{Workspace: req.Workspace, Operation: req.Operation,
 		Prepare: func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
+			if err := rootUsable(tx, asked.Host); err != nil {
+				return nil, err
+			}
 			req.asked = asked
 			return operations[req.Operation](tx, req)
 		}})

@@ -137,13 +137,30 @@ func (r *rig) has(workspaces ...string) {
 			r.Fatal(err)
 		}
 	}
+	// The hosts have their assignments by then.
+	synctest.Wait()
 }
 
-// makes makes the folder of a workspace on the agent's host.
+// makes makes the folder of a workspace on the agent's host, as its create does while it runs.
 func (r *rig) makes(workspace string) {
 	r.Helper()
 	if err := os.MkdirAll(filepath.Join(r.root.Path(), workspace), 0o755); err != nil {
 		r.Fatal(err)
+	}
+	var id string
+	var creating bool
+	if err := r.data.Update(context.Background(), func(tx *store.Tx) (err error) {
+		if _, creating, err = tx.Creating(workspace); err == nil {
+			id, err = tx.WorkspaceID(workspace)
+		}
+		return err
+	}); err != nil {
+		r.Fatal(err)
+	}
+	if creating {
+		if err := r.own.Made(context.Background(), workspace, id); err != nil {
+			r.Fatal(err)
+		}
 	}
 }
 
@@ -444,8 +461,13 @@ type started struct {
 	err error
 }
 
-// ask starts a job beside the test, as a request does.
+// ask starts a job beside the test, as a request does. A workspace that no create makes is
+// there by then.
 func (r *rig) ask(operation, workspace string) <-chan started {
+	r.Helper()
+	if operation != "create" && !r.exists(workspace) {
+		r.has(workspace)
+	}
 	out := make(chan started, 1)
 	hosts := r.hosts
 	go func() {

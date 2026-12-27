@@ -460,6 +460,9 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 			held, err := w.own.Held(ctx, name)
 			return !held.Empty(), err
 		},
+		Made: func(ctx context.Context, a agentprotocol.Assignment) error {
+			return w.own.Made(ctx, a.Workspace, a.WorkspaceID)
+		},
 		Record:    records.BackupRepository,
 		Templates: w.tmpl,
 		Remotes:   fixedRemote{w.backups},

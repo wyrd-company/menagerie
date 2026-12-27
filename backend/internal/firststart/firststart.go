@@ -250,7 +250,8 @@ func keep(ctx context.Context, part store.Divided, path string) error {
 	}
 	err = held.Update(ctx, func(tx *agentstore.Tx) error {
 		for _, h := range part.Holdings {
-			if err := tx.Add(kept(h)); err != nil {
+			// Whether its folder is there, the first look says.
+			if err := errors.Join(tx.HasFolder(h.Workspace), tx.Add(kept(h))); err != nil {
 				return err
 			}
 		}

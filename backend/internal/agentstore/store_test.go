@@ -56,13 +56,14 @@ func TestOpenCreatesAPrivateDatabaseAndRefusesANewerOne(t *testing.T) {
 }
 
 func assigned(workspace, repository string) agentprotocol.Assignment {
-	return agentprotocol.Assignment{Workspace: workspace, Role: agentprotocol.RoleActive, SelectionImported: true, SelectionRevision: 1,
+	return agentprotocol.Assignment{Workspace: workspace, WorkspaceID: "first-" + workspace, Role: agentprotocol.RoleActive, SelectionImported: true, SelectionRevision: 1,
 		Policies: []string{"ssh"}, Values: map[string]string{}, BackupRepository: &agentprotocol.BackupRepository{ID: repository, URL: "https://git.example.invalid/" + repository + ".git"}}
 }
 
 // A document replaces the one before, and one that is not newer changes nothing.
 func TestTheNewestAssignmentsReplaceTheOnesBefore(t *testing.T) {
 	s, ctx := open(t), t.Context()
+	must(t, s.Found(ctx, "alpha"), s.Found(ctx, "beta"), s.Found(ctx, "gamma"))
 	for _, c := range []struct {
 		revision    int64
 		assignments []agentprotocol.Assignment
@@ -98,6 +99,7 @@ func TestTheNewestAssignmentsReplaceTheOnesBefore(t *testing.T) {
 // workspace goes. The controller's own key and values win.
 func TestWhatAJobNamesOutlivesTheAssignments(t *testing.T) {
 	s, ctx := open(t), t.Context()
+	must(t, s.Found(ctx, "alpha"))
 	command := assigned("alpha", "one")
 	command.Values = map[string]string{"team": "crew"}
 	named, err := s.NameFor(ctx, command, []string{"team", "account"}, "workspaces/alpha")
@@ -159,6 +161,7 @@ func TestAnUnansweredRecordKeepsTheRepositoryUnknown(t *testing.T) {
 			t.Fatalf("the repository is %+v, %v", a.BackupRepository, err)
 		}
 	}
+	must(t, s.Found(ctx, "alpha"))
 	assign(1, "first", "one")
 	unknown(false)
 	must(t, s.Recording(ctx, "alpha", "job", "first"))
@@ -275,7 +278,8 @@ func TestAHoldingIsAllThatTheHostHas(t *testing.T) {
 	if names, err := s.Holders(ctx); err != nil || !slices.Equal(names, []string{"alpha"}) {
 		t.Errorf("holders %v, %v", names, err)
 	}
-	if _, _, err := s.Assign(ctx, 1, []agentprotocol.Assignment{{Workspace: "alpha"}, assigned("beta", "one")}, "process"); err != nil {
+	must(t, s.Found(ctx, "alpha"), s.Found(ctx, "beta"))
+	if _, _, err := s.Assign(ctx, 1, []agentprotocol.Assignment{{Workspace: "alpha", WorkspaceID: "first-alpha"}, assigned("beta", "one")}, "process"); err != nil {
 		t.Fatal(err)
 	}
 	for name, imported := range map[string]bool{"alpha": false, "beta": true} {

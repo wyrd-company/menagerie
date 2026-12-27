@@ -138,8 +138,9 @@ func (s *Sockets) handler(name string) http.Handler {
 			// A folder that is no workspace of this host has no backup to make.
 			refuse(w, http.StatusNotFound, Error{Kind: KindWorkspaceMissing})
 			return
-		case errors.Is(err, agentstore.ErrUndecided):
-			// It has a repository again once the controller has said which.
+		case errors.Is(err, agentstore.ErrUndecided), errors.As(err, new(*workspace.Unusable)):
+			// It has a repository again once the controller has said which, or its folder
+			// once the workspace root is back.
 			refuse(w, http.StatusConflict, Error{Kind: KindWorkspaceBusy})
 			return
 		case err != nil:

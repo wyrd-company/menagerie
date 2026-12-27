@@ -168,7 +168,7 @@ func TestCommitsAreBackedUpWithoutTheController(t *testing.T) {
 	if err := os.WriteFile(client, []byte("sample client"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sockets, err := workspaceSockets(ctx, &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: folder}}, root, own, client, &devcontainer.Options{})
+	sockets, err := workspaceSockets(ctx, &config.Config{WorkspaceSocket: &config.WorkspaceSocket{Folder: folder}}, root, nil, own, client, &devcontainer.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

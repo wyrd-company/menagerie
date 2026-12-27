@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -18,6 +19,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // ErrNoJob means that no job has that ID.
@@ -110,7 +112,10 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 	job.process, job.session, job.parameters = s.Hello().ProcessID, s, agentprotocol.NoParameters{}
 	if command.Prepare != nil {
 		if err := c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
-			job.parameters, err = command.Prepare(tx, store.Create{Workspace: job.workspace, Host: host, Job: job.id, Process: job.process})
+			if job.parameters, err = command.Prepare(tx, store.Create{Workspace: job.workspace, Host: host, Job: job.id, Process: job.process}); err != nil {
+				return err
+			}
+			job.of, err = tx.WorkspaceID(job.workspace)
 			return err
 		}); err != nil {
 			c.happen(job, happened{h: cannotBeSent, refusal: err})
@@ -131,6 +136,9 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 		start := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
 		if start.Assignment, err = c.present(job.workspace); err != nil {
 			return none, err
+		}
+		if job.of != "" && job.of != start.Assignment.WorkspaceID {
+			return none, fmt.Errorf("%w: %s, whose folder has gone; another of the name is there by now", workspace.ErrNotFound, job.workspace)
 		}
 		// The session calls this right before it writes, with no lock of its own. It
 		// takes the job's lock and then the controller's, which nobody holds while
@@ -160,13 +168,19 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 	}
 }
 
-// present is the workspace's assignment as it is now.
-func (c *Controller) present(workspace string) (out agentprotocol.Assignment, err error) {
-	err = retry.Until(c.ctx, c.logged("reading the assignment of workspace "+workspace), func(ctx context.Context) error {
-		out, err = Assignment(ctx, c.opts.Data, workspace)
+// present is the workspace's assignment as it is now, or workspace.ErrNotFound when no host
+// has the workspace any more.
+func (c *Controller) present(name string) (out agentprotocol.Assignment, err error) {
+	var gone error
+	if err := retry.Until(c.ctx, c.logged("reading the assignment of workspace "+name), func(ctx context.Context) (err error) {
+		if out, err = Assignment(ctx, c.opts.Data, name); errors.Is(err, workspace.ErrNotFound) {
+			gone, err = err, nil
+		}
 		return err
-	})
-	return out, err
+	}); err != nil {
+		return out, err
+	}
+	return out, gone
 }
 
 // openable returns the refusal of a job once the job it names can be opened, and

@@ -52,6 +52,21 @@ func said(reports []agentprotocol.Report) string {
 	return strings.Join(out, ", ")
 }
 
+// rootProblem is why the host cannot use its workspace root, by the last inventory of reports.
+func rootProblem(t *testing.T, reports []agentprotocol.Report) string {
+	t.Helper()
+	for _, report := range slices.Backward(reports) {
+		if m, ok := report.(agentprotocol.Inventory); ok {
+			if m.Host.WorkspaceRootProblem == nil {
+				return ""
+			}
+			return m.Host.WorkspaceRootProblem.Message
+		}
+	}
+	t.Fatal("no inventory came")
+	return ""
+}
+
 func (r *rig) wants(what, want string) {
 	r.Helper()
 	if got := said(r.reports()); got != want {
@@ -185,9 +200,9 @@ func TestNothingIsConcludedWhileTheHostDoesNotAnswer(t *testing.T) {
 		r.ok(os.Rename(r.root.Path(), away))
 		time.Sleep(time.Minute)
 		r.containers <- "alpha"
-		r.wants("the workspace root is away", "alpha=unknown")
+		r.wants("the workspace root is away", "[alpha=unknown]")
 		r.again()
-		r.wants("a session meanwhile", "")
+		r.wants("a session meanwhile", "[alpha=unknown]")
 		r.ok(os.Rename(away, r.root.Path()))
 		time.Sleep(3 * time.Second)
 		r.wants("the workspace root is back", "[alpha=running]")

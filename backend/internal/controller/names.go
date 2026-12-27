@@ -43,16 +43,23 @@ const (
 	nothing presenceOf = "nothing"
 	// something is a folder, or a name or a key that is still held for one.
 	something presenceOf = "something"
+	// another is the folder of another workspace: the host has found the folder of the one
+	// that has the name gone, and then this one.
+	another presenceOf = "another"
 	// unsaid is a folder whose container Docker Engine says nothing of.
 	unsaid presenceOf = "a folder, Docker away"
 )
 
-func has(r store.Report, found bool) presenceOf {
+// has is what a report says of the name of a workspace, which is known by its ID, "" for a
+// name that is free.
+func has(r store.Report, found bool, id string) presenceOf {
 	switch {
 	case !found:
 		return nothing
 	case r.Silent:
 		return unsaid
+	case id != "" && r.Ended == id && r.HasFolder():
+		return another
 	}
 	return something
 }
@@ -64,7 +71,7 @@ func (s nameState) after(h nameHappening, there presenceOf) nameState {
 	case s == creating && h == createNeverBegan:
 		return free
 	case s == creating && (h == createEnded || h == isReportedLater), s == held && (h == isReported || h == isReportedLater):
-		if there == nothing {
+		if there == nothing || there == another {
 			return free
 		}
 		return held
@@ -131,7 +138,11 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 		if err != nil {
 			return out, err
 		}
-		switch to := from.after(x.of(on, create), has(report, found)); {
+		id, err := tx.WorkspaceID(name)
+		if err != nil {
+			return out, err
+		}
+		switch to := from.after(x.of(on, create), has(report, found, id)); {
 		case to == free:
 			if err := tx.RemoveWorkspace(name); err != nil {
 				return out, err
@@ -156,7 +167,7 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 	if err != nil {
 		return out, err
 	}
-	i := slices.IndexFunc(reports, func(r store.HostReport) bool { return has(r.Report, true) == something })
+	i := slices.IndexFunc(reports, func(r store.HostReport) bool { return has(r.Report, true, "") == something })
 	if i < 0 {
 		return out, nil
 	}
@@ -198,7 +209,7 @@ func take(tx *store.Tx, name string, r store.Report) (taken bool, err error) {
 // reported is a report as the data keep it. While Docker Engine does not answer, the
 // container's state is what it said before.
 func reported(r agentprotocol.ReportedWorkspace, before store.Report) store.Report {
-	out := store.Report{State: r.State, ContainerID: value(r.ContainerID), BoundNames: r.BoundNames, XolotlKey: value(r.XolotlKey), Values: maps.Clone(r.Values),
+	out := store.Report{WorkspaceID: value(r.WorkspaceID), Ended: value(r.EndedWorkspaceID), State: r.State, ContainerID: value(r.ContainerID), BoundNames: r.BoundNames, XolotlKey: value(r.XolotlKey), Values: maps.Clone(r.Values),
 		AppliedRevision: r.AppliedRevision, FailedRevision: r.FailedRevision, Removing: r.Removing, HeldFor: value(r.HeldFor)}
 	if r.State == agentprotocol.StateUnknown {
 		out.State, out.ContainerID, out.Silent = "", "", true
@@ -245,9 +256,17 @@ func recordGone(tx *store.Tx, host, process, workspace string) (settled, error) 
 	return settle(tx, workspace, nameEvent{host: host, process: process})
 }
 
-// recordAll records the whole inventory of a host. What it leaves out is not there.
-func recordAll(tx *store.Tx, host, process string, inventory []agentprotocol.ReportedWorkspace) (map[string]settled, error) {
+// recordAll records the whole inventory of a host. What it leaves out is not there, unless
+// the host cannot use its workspace root: then nothing is concluded from that.
+func recordAll(tx *store.Tx, host, process string, inventory agentprotocol.Inventory) (map[string]settled, error) {
 	out := map[string]settled{}
+	problem := inventory.Host.WorkspaceRootProblem
+	if problem == nil {
+		problem = &agentprotocol.WorkspaceRootProblem{}
+	}
+	if err := tx.SetRootProblem(host, problem.Message); err != nil {
+		return nil, err
+	}
 	missing := map[string]bool{}
 	names, err := tx.WorkspacesOf(host)
 	if err != nil {
@@ -263,11 +282,14 @@ func recordAll(tx *store.Tx, host, process string, inventory []agentprotocol.Rep
 	for _, r := range before {
 		missing[r.Workspace] = true
 	}
-	for _, r := range inventory {
+	for _, r := range inventory.Workspaces {
 		delete(missing, r.Workspace)
 		if out[r.Workspace], err = record(tx, host, process, r); err != nil {
 			return nil, err
 		}
+	}
+	if problem.Message != "" {
+		return out, nil
 	}
 	for _, name := range slices.Sorted(maps.Keys(missing)) {
 		if out[name], err = recordGone(tx, host, process, name); err != nil {

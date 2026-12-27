@@ -2,7 +2,9 @@ package agent_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,6 +38,7 @@ type rig struct {
 	// makes of them. Each is made in the bubble, which could not wait on another.
 	release   chan struct{}
 	steps     chan string
+	steps2    chan struct{}
 	run       chan *jobs.Run
 	cancelled chan struct{}
 	// containers is told of a container that changed, as Docker Engine tells it.
@@ -98,7 +101,7 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 	synctest.Test(t, func(t *testing.T) {
 		process, end := context.WithCancel(context.Background())
 		r := &rig{T: t, jobs: jobs.NewManager(process, jobs.Options{}), interviews: &interviews{release: make(chan struct{})},
-			release: make(chan struct{}), steps: make(chan string, 1), run: make(chan *jobs.Run, 1), cancelled: make(chan struct{}), containers: make(chan string),
+			release: make(chan struct{}), steps: make(chan string, 1), steps2: make(chan struct{}), run: make(chan *jobs.Run, 1), cancelled: make(chan struct{}), containers: make(chan string),
 			records: agent.NewRecords(), states: map[string]string{}, bindings: map[string]agentprotocol.Binding{}}
 		dir := t.TempDir()
 		var err error
@@ -208,6 +211,15 @@ func (r *rig) assigned(assignments ...agentprotocol.Assignment) {
 	r.ok(err)
 }
 
+// there has the folder of each workspace be there with its assignment.
+func (r *rig) there(assignments ...agentprotocol.Assignment) {
+	r.Helper()
+	for _, a := range assignments {
+		r.makes(a.Workspace)
+	}
+	r.assigned(assignments...)
+}
+
 // assign sends assignments as the controller does.
 func (r *rig) assign(assignments ...agentprotocol.Assignment) {
 	r.Helper()
@@ -217,8 +229,14 @@ func (r *rig) assign(assignments ...agentprotocol.Assignment) {
 	}
 }
 
+// idOf is the workspace that the controller first gives a name.
+func idOf(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:16])
+}
+
 func assignment(name string) agentprotocol.Assignment {
-	return agentprotocol.Assignment{Workspace: name, Role: agentprotocol.RoleActive, SelectionImported: true, SelectionRevision: 1, Policies: []string{}, Values: map[string]string{}}
+	return agentprotocol.Assignment{Workspace: name, WorkspaceID: idOf(name), Role: agentprotocol.RoleActive, SelectionImported: true, SelectionRevision: 1, Policies: []string{}, Values: map[string]string{}}
 }
 
 func (r *rig) got() []agentprotocol.JobEvent {

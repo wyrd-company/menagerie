@@ -21,6 +21,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // Options compose a Server.
@@ -188,20 +189,41 @@ type workspaceRow struct {
 	ActiveJob    *activeJob `json:"activeJob"`
 }
 
-// errDockerUnavailable says that a host's Docker Engine, or its workspace root, does not
-// answer its agent, so that the state of its workspaces is not known.
+// errDockerUnavailable says that a host's Docker Engine does not answer its agent, so that
+// the state of its workspaces is not known.
 func errDockerUnavailable(host string) error {
-	return refuse(http.StatusServiceUnavailable, "docker-unavailable", "Docker Engine or the workspace root of host %s does not answer", host)
+	return refuse(http.StatusServiceUnavailable, "docker-unavailable", "Docker Engine of host %s does not answer", host)
+}
+
+// rootUsable refuses what needs a host's workspace root while the host says that it cannot
+// be used.
+func rootUsable(tx *store.Tx, host string) error {
+	problem, err := tx.RootProblem(host)
+	if err == nil && problem != "" {
+		return refuse(http.StatusInternalServerError, workspace.KindUnusable, "%s", problem)
+	}
+	return err
 }
 
 // listWorkspaces lists each workspace as its host last reported it: those with a
 // folder, joined to their container, and those whose folder is gone and for which the host
 // still holds a name or a key, as no-folder. A create that made no folder yet is not
-// one of them.
+// one of them. While the only host cannot say, because its workspace root cannot be used or
+// Docker Engine does not answer, neither can the list. One of several does not keep the
+// others from being listed: its workspaces are as it last said.
 func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	rows := []workspaceRow{}
 	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
 		rows = rows[:0]
+		hosts, err := tx.Hosts()
+		if err != nil {
+			return err
+		}
+		if len(hosts) == 1 {
+			if err := rootUsable(tx, hosts[0]); err != nil {
+				return err
+			}
+		}
 		names, err := tx.Workspaces()
 		if err != nil {
 			return err
@@ -211,7 +233,7 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, name := range names {
-			row, there, err := rowOf(tx, name, settings)
+			row, there, err := rowOf(tx, name, settings, len(hosts) == 1)
 			if err != nil {
 				return err
 			}
@@ -230,8 +252,9 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]workspaceRow{"workspaces": rows})
 }
 
-// rowOf is a workspace of the list. It is false for one that its host has nothing of.
-func rowOf(tx *store.Tx, name string, settings store.PolicySettings) (row workspaceRow, there bool, err error) {
+// rowOf is a workspace of the list. It is false for one that its host has nothing of. alone
+// says that there is no other host.
+func rowOf(tx *store.Tx, name string, settings store.PolicySettings, alone bool) (row workspaceRow, there bool, err error) {
 	host, err := tx.Host(name)
 	if err != nil {
 		return row, false, err
@@ -240,8 +263,11 @@ func rowOf(tx *store.Tx, name string, settings store.PolicySettings) (row worksp
 	if err != nil || !there {
 		return row, false, err
 	}
-	if report.Silent {
+	if report.Silent && alone {
 		return row, false, errDockerUnavailable(host)
+	}
+	if report.State == "" {
+		return row, false, nil // Its host has never said.
 	}
 	row = workspaceRow{Name: name, State: report.State, ContainerID: optional(report.ContainerID)}
 	last, err := tx.AppliedVersion(name)

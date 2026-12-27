@@ -73,6 +73,17 @@ func (t *Tx) NextRevision(host string, above int64) (revision int64, err error) 
 	return revision, nil
 }
 
+// RootProblem is why a host's workspace root cannot be used, "" while it can.
+func (t *Tx) RootProblem(host string) (string, error) {
+	return t.holder(`SELECT coalesce(root_problem, '') FROM hosts WHERE name = ?`, host)
+}
+
+// SetRootProblem records why a host's workspace root cannot be used, "" when it can.
+func (t *Tx) SetRootProblem(host, problem string) error {
+	_, err := t.exec(`UPDATE hosts SET root_problem = ? WHERE name = ?`, nullable(problem), host)
+	return err
+}
+
 // The states of a workspace's container, and of a workspace whose folder is gone.
 const (
 	StateRunning     = "running"
@@ -83,6 +94,11 @@ const (
 
 // Report is what a host last reported of a workspace.
 type Report struct {
+	// WorkspaceID is the workspace that the host says the folder is, "" while it does not
+	// know, and Ended the one that its assignments give the name and whose folder it has
+	// found gone.
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	Ended       string `json:"endedWorkspaceId,omitempty"`
 	// State is that of its container, or StateNoFolder. It is "" while Docker Engine
 	// has not said it yet.
 	State       string `json:"state"`

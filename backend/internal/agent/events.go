@@ -54,7 +54,7 @@ func (a *Agent) ended(*agentsession.Session, error) {
 // started sends what the host has, and what each job does from here on. The controller
 // asks for what it lacks of what came before.
 func (a *Agent) started(ctx context.Context, s *agentsession.Session) {
-	go a.looks.inventory(ctx, s)
+	a.looks.started(ctx)
 	if a.opts.Records != nil {
 		a.opts.Records.started(s)
 	}

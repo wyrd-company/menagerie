@@ -216,6 +216,26 @@
           "minimum": 0,
           "description": "Free space of the workspace root's filesystem."
         },
+        "workspaceRootProblem": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the host's workspace root cannot be used now, null while it can: it cannot be listed, or it is another folder than before that has none of the host's workspaces. The state of every workspace is `unknown` then."
+        },
         "xolotlKeyPolicy": {
           "anyOf": [
             {
@@ -240,6 +260,7 @@
         "freeBytes",
         "menagerieVersion",
         "workspaceRoot",
+        "workspaceRootProblem",
         "xolotlKeyPolicy"
       ]
     },
@@ -278,6 +299,10 @@
       "properties": {
         "workspace": {
           "$ref": "#/$defs/workspaceName"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/id",
+          "description": "The workspace itself, where `workspace` is a name that another can have later. The controller makes it with the workspace's data. What the assignment gives is for the folder of this workspace and for no other of its name."
         },
         "role": {
           "type": "string",
@@ -456,6 +481,7 @@
         "template",
         "values",
         "workspace",
+        "workspaceId",
         "xolotlKey"
       ]
     },
@@ -466,6 +492,28 @@
         "workspace": {
           "$ref": "#/$defs/workspaceName"
         },
+        "workspaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace that the folder is, null for a folder of which the host does not know it, as one that is discovered, and when there is no folder."
+        },
+        "endedWorkspaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace that the host's assignments give this name, when the host has found the folder of that one gone. A folder that is there then is of another workspace."
+        },
         "state": {
           "type": "string",
           "enum": [
@@ -475,7 +523,7 @@
             "no-folder",
             "unknown"
           ],
-          "description": "`no-folder` is a workspace whose folder is gone. It is no longer on the host when the report names nothing it holds. `unknown` is one whose folder is there while Docker Engine does not answer. Nothing is concluded from it."
+          "description": "`no-folder` is a workspace whose folder is gone. It is no longer on the host when the report names nothing it holds. `unknown` is one of which the host cannot say more: Docker Engine or the folder does not answer, or the workspace root cannot be used. Nothing is concluded from it."
         },
         "containerId": {
           "anyOf": [
@@ -630,12 +678,14 @@
         "binding",
         "boundNames",
         "containerId",
+        "endedWorkspaceId",
         "failedRevision",
         "heldFor",
         "removing",
         "state",
         "values",
         "workspace",
+        "workspaceId",
         "xolotlKey"
       ]
     },
@@ -2785,6 +2835,7 @@
         "architecture": "arm64",
         "workspaceRoot": "/srv/menagerie/workspaces",
         "freeBytes": 900000000000,
+        "workspaceRootProblem": null,
         "xolotlKeyPolicy": "workspaces",
         "credentials": [
           {
@@ -2820,6 +2871,7 @@
         "architecture": "arm64",
         "workspaceRoot": "/srv/menagerie/workspaces",
         "freeBytes": 900000000000,
+        "workspaceRootProblem": null,
         "xolotlKeyPolicy": "workspaces",
         "credentials": [
           {
@@ -2830,6 +2882,8 @@
       "workspaces": [
         {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+          "endedWorkspaceId": null,
           "state": "running",
           "containerId": "4f1d",
           "appliedRecord": {
@@ -2857,6 +2911,8 @@
       "type": "workspace-report",
       "report": {
         "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+        "endedWorkspaceId": null,
         "state": "running",
         "containerId": "4f1d",
         "appliedRecord": {
@@ -2883,6 +2939,8 @@
       "type": "workspace-report",
       "report": {
         "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+        "endedWorkspaceId": null,
         "state": "stopped",
         "containerId": "4f1d",
         "appliedRecord": {
@@ -2912,6 +2970,8 @@
       "type": "workspace-report",
       "report": {
         "workspace": "sample",
+        "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+        "endedWorkspaceId": null,
         "state": "unknown",
         "containerId": null,
         "appliedRecord": {
@@ -2945,6 +3005,8 @@
       "type": "workspace-report",
       "report": {
         "workspace": "sample",
+        "workspaceId": null,
+        "endedWorkspaceId": null,
         "state": "no-folder",
         "containerId": null,
         "appliedRecord": null,
@@ -2988,6 +3050,7 @@
         "operation": "start",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3060,6 +3123,7 @@
         "assignments": [
           {
             "workspace": "sample",
+            "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
             "role": "active",
             "template": {
               "id": "template",
@@ -3104,6 +3168,7 @@
         "assignments": [
           {
             "workspace": "sample",
+            "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
             "role": "active",
             "template": {
               "id": "template",
@@ -3209,6 +3274,7 @@
         "side": "destination",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3318,6 +3384,7 @@
           {
             "assignment": {
               "workspace": "sample",
+              "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
               "role": "active",
               "template": {
                 "id": "template",
@@ -3366,6 +3433,7 @@
         "operation": "create",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3416,6 +3484,7 @@
         "operation": "upgrade",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3467,6 +3536,7 @@
         "operation": "commit",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3513,6 +3583,7 @@
         "operation": "apply-branch",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3570,6 +3641,7 @@
         "operation": "move-backup",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3623,6 +3695,7 @@
         "operation": "move-copy",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3674,6 +3747,7 @@
         "operation": "move-start",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",
@@ -3719,6 +3793,7 @@
         "operation": "remove-copy",
         "assignment": {
           "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
           "role": "active",
           "template": {
             "id": "template",

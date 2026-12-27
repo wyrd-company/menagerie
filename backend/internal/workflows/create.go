@@ -64,6 +64,11 @@ func (c *creation) run(ctx context.Context, run *jobs.Run) error {
 		}
 		return fmt.Errorf("create workspace folder: %w", err)
 	}
+	// Also when the job is cancelled by now: without it the folder is not known to be that of
+	// the workspace.
+	if err := c.w.opts.Made(context.WithoutCancel(ctx), c.assignment); err != nil {
+		return fmt.Errorf("%w; %s", err, c.recovery("is empty"))
+	}
 	if err := backup.Init(c.folder, c.name); err != nil {
 		return fmt.Errorf("%w; %s", err, c.recovery("holds what the repository initialization left"))
 	}

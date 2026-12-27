@@ -205,6 +205,7 @@ func TestARestartedControllerGetsTheJobsBack(t *testing.T) {
 
 func TestAJobTheAgentStartedIsShownLikeAnyOther(t *testing.T) {
 	inBubble(t, func(r *rig) {
+		r.has("alpha")
 		runner, _ := r.operation(r.Context(), agentprotocol.StartJob{Assignment: agentprotocol.Assignment{Workspace: "alpha"}})
 		own, err := r.jobs.Start("alpha", "commit", runner)
 		if err != nil {
@@ -627,6 +628,7 @@ func TestAStoppedControllerAnswersWhoWaits(t *testing.T) {
 	} {
 		t.Run(method, func(t *testing.T) {
 			inBubble(t, func(r *rig) {
+				r.has("beta")
 				job := r.start("create", "alpha")
 				r.question("alpha")
 				r.lose(agentprotocol.Controller, method)
@@ -735,6 +737,7 @@ func TestTheNameOfACreateIsReleased(t *testing.T) {
 // waits for the connection.
 func TestARequestThatEndsLeavesItsCommand(t *testing.T) {
 	inBubble(t, func(r *rig) {
+		r.has("alpha")
 		r.lose(agentprotocol.Controller, "start-job")
 		ctx, leave := context.WithCancel(r.Context())
 		gone := make(chan error, 1)
@@ -808,12 +811,16 @@ func TestAQueuedSelectionIsAppliedOnce(t *testing.T) {
 	}
 	queue := func(r *rig) {
 		r.Helper()
+		if !r.exists("alpha") {
+			r.has("alpha")
+		}
 		if job, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); err != nil || job != nil {
 			r.Errorf("applied %v, %v", job, err)
 		}
 	}
 	t.Run("at once", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
+			r.has("alpha")
 			job, err := r.hosts.ApplyPolicies(r.Context(), "alpha")
 			if err != nil || job == nil || job.Operation() != "apply-policies" {
 				r.Fatalf("applied %v, %v", job, err)
@@ -908,6 +915,7 @@ func TestAQueuedSelectionIsAppliedOnce(t *testing.T) {
 	})
 	t.Run("refused", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
+			r.has("alpha")
 			r.refuse(&agentprotocol.Error{Kind: "workspace-not-found", Message: "workspace not found: alpha"})
 			var refused *agentprotocol.Error
 			if _, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); !errors.As(err, &refused) || refused.Kind != "workspace-not-found" {
@@ -1144,6 +1152,7 @@ func TestAWorkspacesHostIsLookedUpUntilItIsFound(t *testing.T) {
 	})
 	t.Run("of queued policies", func(t *testing.T) {
 		inBubble(t, func(r *rig) {
+			r.has("alpha")
 			r.network.Cut()
 			synctest.Wait()
 			if job, err := r.hosts.ApplyPolicies(r.Context(), "alpha"); job != nil || err != nil {

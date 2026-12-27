@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -22,6 +21,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 const (
@@ -41,6 +41,10 @@ const (
 // looks is what the agent found as it last looked at each workspace of its host, and what
 // of it the controller was told in this session.
 //
+// A folder is gone only when it is not in the host's workspace root. A root that cannot be
+// listed, or in which none of the host's workspaces are, as when a mount is missing, says
+// nothing: each workspace is unknown then, and the host reports the problem.
+//
 // A workspace is looked at by one goroutine at a time, and the root is listed by one. A
 // look that is asked for while one runs begins after it, so whoever waits for a look
 // sees all that was there when it asked. A folder that never answers thereby holds one
@@ -49,23 +53,30 @@ type looks struct {
 	a *Agent
 
 	mu sync.Mutex
-	// flights are the looks at each workspace that run, "" for the listing of the root.
+	// flights are the looks at each workspace that run, "" for the listing of the root and
+	// inventories for what a session is told of the whole host.
 	flights map[string]*flight
-	// folders are those of the last listing that succeeded. listed says that the last
-	// one did, and unlisted that it failed.
-	folders          map[string]bool
-	listed, unlisted bool
+	// root is the identity of the workspace root as it was last seen to be the host's, ""
+	// before that. problem is why it cannot be used now, "" while it can. listing is when
+	// the listing that runs began, zero while none does.
+	root, problem string
+	listing       time.Time
+	// listed are the workspaces of the last listing.
+	listed []string
 	// latest is what the last look at each workspace found. One that is no longer on the
 	// host is not in it.
 	latest map[string]agentprotocol.ReportedWorkspace
 	// unread are the workspaces whose binding Wyrwood could not say.
 	unread map[string]bool
 
-	// session is that of the connection, nil while there is none. sent is what it was
-	// told, and whole says that this was the inventory: from then on each change is sent.
-	session *agentsession.Session
-	sent    map[string]agentprotocol.ReportedWorkspace
-	whole   bool
+	// session is that of the connection, and ctx its context, nil while there is none. sent
+	// is what it was told, and whole says that this was the inventory, with sentProblem:
+	// from then on each change is sent.
+	session     *agentsession.Session
+	ctx         context.Context
+	sent        map[string]agentprotocol.ReportedWorkspace
+	sentProblem string
+	whole       bool
 
 	// looking is called as a look begins, and told once after a look that was awaited: a
 	// test's hooks, nil otherwise.
@@ -82,8 +93,11 @@ type flight struct {
 	answered bool
 }
 
+// inventories is a key of the flights that no workspace has.
+const inventories = "/"
+
 func newLooks(a *Agent) *looks {
-	return &looks{a: a, flights: map[string]*flight{}, folders: map[string]bool{}, latest: map[string]agentprotocol.ReportedWorkspace{},
+	return &looks{a: a, flights: map[string]*flight{}, latest: map[string]agentprotocol.ReportedWorkspace{},
 		unread: map[string]bool{}, sent: map[string]agentprotocol.ReportedWorkspace{}}
 }
 
@@ -151,43 +165,99 @@ func (l *looks) await(workspace string) {
 	}
 }
 
-// list has the workspace root listed, and each workspace looked at whose folder has
-// appeared or gone since.
+// list has the workspace root listed, and each workspace looked at that was last found with a
+// folder and has none in it, or the other way round, whatever that look was for.
 func (l *looks) list() *flight {
 	return l.fly("", func(*flight) {
-		names, err := l.a.opts.HostRequests.Root.Names()
+		l.mu.Lock()
+		l.listing = time.Now()
+		l.mu.Unlock()
+		seen, err := l.see(l.a.ctx)
+		l.mu.Lock()
+		l.listing = time.Time{}
+		l.mu.Unlock()
 		if err != nil {
-			l.mu.Lock()
-			known := l.unlisted
-			l.listed, l.unlisted = false, true
-			l.mu.Unlock()
-			if !known {
-				l.a.opts.Logf("menagerie: listing the workspace root, which is tried again: %v", err)
-			}
+			l.trouble(err)
 			return
 		}
-		now := map[string]bool{}
-		for _, name := range names {
-			now[name] = true
+		l.trouble(nil)
+		there := map[string]bool{}
+		for _, name := range seen.Names {
+			there[name] = true
 		}
-		l.mu.Lock()
 		var changed []string
-		for name := range now {
-			if !l.folders[name] {
+		l.mu.Lock()
+		l.listed = seen.Names
+		for name := range there {
+			if last, found := l.latest[name]; !found || last.State == agentprotocol.StateNoFolder {
 				changed = append(changed, name)
 			}
 		}
-		for name := range l.folders {
-			if !now[name] {
+		for name, last := range l.latest {
+			if !there[name] && last.State != agentprotocol.StateNoFolder {
 				changed = append(changed, name)
 			}
 		}
-		l.folders, l.listed, l.unlisted = now, true, false
 		l.mu.Unlock()
 		for _, name := range changed {
 			l.at(name)
 		}
 	})
+}
+
+// see lists the workspace root. Its error is a *workspace.Unusable, or that this process ends.
+func (l *looks) see(ctx context.Context) (seen workspace.Sight, err error) {
+	l.mu.Lock()
+	is := l.root
+	l.mu.Unlock()
+	if seen, err = l.a.opts.HostRequests.Root.See(); err == nil && is != "" && seen.Identity == is {
+		return seen, nil
+	}
+	unusable := (*workspace.Unusable)(nil)
+	if err = retry.Until(ctx, l.a.logged("reading which folders the workspace root had"), func(ctx context.Context) (err error) {
+		if seen, err = l.a.opts.Data.See(ctx, l.a.opts.HostRequests.Root); errors.As(err, &unusable) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return seen, err
+	}
+	if unusable != nil {
+		return seen, unusable
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.root = seen.Identity
+	return seen, nil
+}
+
+// trouble takes why the workspace root cannot be used, nil when it can. When that has
+// changed, the session is told of the whole host again.
+func (l *looks) trouble(why error) {
+	var unusable *workspace.Unusable
+	if why != nil && !errors.As(why, &unusable) {
+		return // This process ends.
+	}
+	problem := ""
+	if unusable != nil {
+		problem = unusable.Message
+	}
+	l.mu.Lock()
+	before := l.problem
+	if l.problem = problem; before != problem {
+		// It is told with the inventory that says why.
+		l.whole = false
+	}
+	l.mu.Unlock()
+	switch {
+	case before == problem:
+		return
+	case problem != "":
+		l.a.opts.Logf("menagerie: %s", problem)
+	default:
+		l.a.opts.Logf("menagerie: the workspace root can be used again")
+	}
+	l.tell()
 }
 
 // everything has each workspace looked at that has a folder or that the host holds
@@ -200,8 +270,11 @@ func (l *looks) everything(ctx context.Context) map[string]*flight {
 	}); err != nil {
 		return nil
 	}
+	names := map[string]bool{}
 	l.mu.Lock()
-	names := maps.Clone(l.folders)
+	for _, name := range l.listed {
+		names[name] = true
+	}
 	for name := range l.latest {
 		names[name] = true
 	}
@@ -238,6 +311,12 @@ func (l *looks) keep(ctx context.Context) {
 		case <-lists.C:
 			// While a listing hangs, this asks for one more at most.
 			l.list()
+			l.mu.Lock()
+			hangs := !l.listing.IsZero() && time.Since(l.listing) >= lookWait
+			l.mu.Unlock()
+			if hangs {
+				l.trouble(noAnswer)
+			}
 		case <-again.C:
 			l.again()
 		case <-ctx.Done():
@@ -252,8 +331,8 @@ func (l *looks) keep(ctx context.Context) {
 func (l *looks) again() {
 	l.mu.Lock()
 	names := maps.Clone(l.unread)
-	for name := range l.folders {
-		if l.latest[name].AppliedRecord == nil {
+	for name, last := range l.latest {
+		if last.State != agentprotocol.StateNoFolder && last.AppliedRecord == nil {
 			names[name] = true
 		}
 	}
@@ -267,35 +346,57 @@ func (l *looks) again() {
 func (l *looks) starting(s *agentsession.Session) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.session, l.sent, l.whole = s, map[string]agentprotocol.ReportedWorkspace{}, false
+	l.session, l.ctx, l.sent, l.whole = s, nil, map[string]agentprotocol.ReportedWorkspace{}, false
+}
+
+// started has the session told of the whole host. ctx is that of the session.
+func (l *looks) started(ctx context.Context) {
+	l.mu.Lock()
+	l.ctx = ctx
+	l.mu.Unlock()
+	l.tell()
 }
 
 func (l *looks) ended() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.session, l.whole = nil, false
+	l.session, l.ctx, l.whole = nil, nil, false
 }
 
-// inventory sends a session everything that is on the host, once all of it has been
-// looked at in this session. A workspace root that cannot be listed says nothing of what
-// is on it, so there is no inventory until it can.
-func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
-	for listed := false; !listed; {
-		select {
-		case <-l.list().done:
-		case <-ctx.Done():
-			return
-		}
+// tell has the session told of the whole host, after what it is being told now.
+func (l *looks) tell() {
+	l.fly(inventories, func(*flight) {
 		l.mu.Lock()
-		listed = l.listed
+		ctx, s := l.ctx, l.session
 		l.mu.Unlock()
-		if !listed {
-			select {
-			case <-time.After(listEvery):
-			case <-ctx.Done():
-				return
-			}
+		if s != nil && ctx != nil {
+			l.inventory(ctx, s)
 		}
+	})
+}
+
+func problem(message string) *agentprotocol.WorkspaceRootProblem {
+	if message == "" {
+		return nil
+	}
+	return &agentprotocol.WorkspaceRootProblem{Message: message}
+}
+
+// noAnswer is why a workspace root cannot be used whose listing hangs.
+var noAnswer = &workspace.Unusable{Message: "read workspace root: it does not answer"}
+
+// inventory sends a session everything that is on the host, once all of it has been
+// looked at in this session. While the workspace root cannot be used, each workspace is
+// unknown in it, and it says why.
+func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
+	listed := time.NewTimer(lookWait)
+	defer listed.Stop()
+	select {
+	case <-l.list().done:
+	case <-listed.C:
+		l.trouble(noAnswer)
+	case <-ctx.Done():
+		return
 	}
 	timer := time.NewTimer(lookWait)
 	defer timer.Stop()
@@ -319,6 +420,11 @@ func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
 	if l.session != s {
 		return
 	}
+	// It can have changed since the host was described.
+	host.WorkspaceRootProblem = problem(l.problem)
+	if l.whole && l.sentProblem == l.problem && reflect.DeepEqual(l.sent, l.latest) {
+		return
+	}
 	all := agentprotocol.Inventory{Host: host}
 	for _, name := range slices.Sorted(maps.Keys(l.latest)) {
 		all.Workspaces = append(all.Workspaces, l.latest[name])
@@ -327,7 +433,7 @@ func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
 		l.unsent(err)
 		return
 	}
-	l.sent, l.whole = maps.Clone(l.latest), true
+	l.sent, l.sentProblem, l.whole = maps.Clone(l.latest), l.problem, true
 }
 
 // without takes what is known of a workspace without the look f, unless that has answered
@@ -408,75 +514,129 @@ func (l *looks) look(workspace string) (out agentprotocol.ReportedWorkspace, ok 
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(l.a.ctx), lookWait)
 	defer cancel()
-	state, folder := l.folder(workspace)
-	holding, ok := l.holding(workspace)
+	state, folder, holding, ok := l.folder(l.a.ctx, workspace)
 	if !ok {
 		return out, false
 	}
-	out = entry(workspace, holding, state != agentprotocol.StateNoFolder)
-	out.State = state
-	if state == agentprotocol.StateNoFolder {
+	switch state {
+	case agentprotocol.StateNoFolder:
+		out = entry(workspace, holding, false)
+		out.State = state
 		return out, true
+	case agentprotocol.StateUnknown:
+		return l.unknown(workspace, holding), true
 	}
-	if state == "" {
-		status, err := l.a.opts.HostRequests.Status.Status(ctx, folder)
-		if out.State = status.State; err != nil {
-			out.State = agentprotocol.StateUnknown
-		} else if status.ContainerID != "" {
-			out.ContainerID = &status.ContainerID
+	out = entry(workspace, holding, true)
+	status, err := l.a.opts.HostRequests.Status.Status(ctx, folder)
+	if out.State = status.State; err != nil {
+		out.State = agentprotocol.StateUnknown
+	} else if status.ContainerID != "" {
+		out.ContainerID = &status.ContainerID
+	}
+	if record, err := applied.Read(folder); err == nil {
+		out.AppliedRecord = &agentprotocol.AppliedRecord{Source: record.Source, Commit: record.Commit}
+		if record.Ref != "" {
+			out.AppliedRecord.Ref = &record.Ref
 		}
-		if record, err := applied.Read(folder); err == nil {
-			out.AppliedRecord = &agentprotocol.AppliedRecord{Source: record.Source, Commit: record.Commit}
-			if record.Ref != "" {
-				out.AppliedRecord.Ref = &record.Ref
-			}
-		}
-		if revision, ok := l.nameless(ctx, workspace, holding); ok {
-			out.AppliedRevision = &revision
-		}
+	}
+	if revision, ok := l.nameless(ctx, workspace, holding); ok {
+		out.AppliedRevision = &revision
 	}
 	out.Binding = l.binding(ctx, workspace, holding)
 	return out, true
 }
 
 // folder says whether a workspace's folder is there: with the state no-folder when it is
-// not, unknown when the workspace root cannot say so, and "" with its path when it is.
-func (l *looks) folder(workspace string) (state, folder string) {
-	root := l.a.opts.HostRequests.Root
-	folder, err := root.FolderPath(workspace)
-	if err != nil {
-		return agentprotocol.StateNoFolder, ""
+// not, unknown when the workspace root cannot say so, and "" with its path when it is. The
+// data have it by then, and holding is what they say. It is false when they cannot be read
+// any more, because this process ends.
+func (l *looks) folder(ctx context.Context, name string) (state, path string, holding agentstore.Holding, ok bool) {
+	for {
+		// What the data say before the look decides whether a create has made the folder
+		// since.
+		if holding, ok = l.holding(ctx, name); !ok {
+			return "", "", holding, false
+		}
+		there, known := l.there(ctx, name)
+		if !known {
+			return agentprotocol.StateUnknown, "", holding, true
+		}
+		recorded := true
+		if err := retry.Until(ctx, l.a.logged("recording whether workspace "+name+" has its folder"), func(ctx context.Context) (err error) {
+			if ctx = l.atTheEnd(ctx); there {
+				return l.a.opts.Data.Found(ctx, name)
+			}
+			recorded, err = l.a.opts.Data.Gone(ctx, name, holding.Folder)
+			return err
+		}); err != nil {
+			return "", "", holding, false
+		}
+		if !recorded {
+			continue
+		}
+		if holding, ok = l.holding(ctx, name); !ok || !there {
+			return agentprotocol.StateNoFolder, "", holding, ok
+		}
+		path, _ = l.a.opts.HostRequests.Root.FolderPath(name)
+		return "", path, holding, true
 	}
-	info, err := os.Lstat(folder)
-	switch {
-	case err == nil && info.IsDir():
-		return "", folder
-	case err == nil:
-		return agentprotocol.StateNoFolder, ""
-	case !errors.Is(err, os.ErrNotExist):
-		return agentprotocol.StateUnknown, ""
-	}
-	// A root that is away has no folders, and says nothing of them.
-	if info, err := os.Stat(root.Path()); err != nil || !info.IsDir() {
-		return agentprotocol.StateUnknown, ""
-	}
-	return agentprotocol.StateNoFolder, ""
 }
 
-// holding reads what the host's data say of a workspace, also once more as this process
-// ends, for what its last jobs left.
-func (l *looks) holding(workspace string) (out agentstore.Holding, ok bool) {
-	err := retry.Until(l.a.ctx, l.a.logged("reading what the host holds for workspace "+workspace), func(ctx context.Context) (err error) {
-		out, err = l.a.opts.Data.Holding(context.WithoutCancel(ctx), workspace)
+// there says whether a workspace's folder is in the host's workspace root, and is not known
+// while that cannot be used.
+func (l *looks) there(ctx context.Context, name string) (there, known bool) {
+	root := l.a.opts.HostRequests.Root
+	if workspace.ValidName(name) != nil {
+		return false, true
+	}
+	for range 2 {
+		l.mu.Lock()
+		is, problem := l.root, l.problem
+		l.mu.Unlock()
+		if problem != "" {
+			return false, false
+		}
+		there, in, err := root.SeeFolder(name)
+		if err == nil && in == is {
+			return there, true
+		}
+		// It is another folder than the one that was last seen to be the root, or none.
+		if _, err := l.see(ctx); err != nil {
+			l.trouble(err)
+			return false, false
+		}
+	}
+	return false, false
+}
+
+// holding reads what the host's data say of a workspace.
+func (l *looks) holding(ctx context.Context, workspace string) (out agentstore.Holding, ok bool) {
+	err := retry.Until(ctx, l.a.logged("reading what the host holds for workspace "+workspace), func(ctx context.Context) (err error) {
+		out, err = l.a.opts.Data.Holding(l.atTheEnd(ctx), workspace)
 		return err
 	})
 	return out, err == nil
+}
+
+// atTheEnd is a context for the data that does not end with this process, whose last jobs
+// leave something to be read and recorded. That of a session or a request ends as it does.
+func (l *looks) atTheEnd(ctx context.Context) context.Context {
+	if ctx.Done() == l.a.ctx.Done() {
+		return context.WithoutCancel(ctx)
+	}
+	return ctx
 }
 
 // entry is what the host's data say of a workspace.
 func entry(workspace string, h agentstore.Holding, folder bool) agentprotocol.ReportedWorkspace {
 	out := agentprotocol.ReportedWorkspace{Workspace: workspace, State: agentprotocol.StateUnknown, Values: h.Named.Values,
 		AppliedRevision: h.AppliedRevision, FailedRevision: h.FailedRevision, Removing: h.Removing}
+	if h.Folder.ID != "" {
+		out.WorkspaceID = &h.Folder.ID
+	}
+	if h.Ended != "" {
+		out.EndedWorkspaceID = &h.Ended
+	}
 	for _, n := range h.Held.Names {
 		out.BoundNames = append(out.BoundNames, n.Name)
 	}
@@ -495,15 +655,21 @@ func entry(workspace string, h agentstore.Holding, folder bool) agentprotocol.Re
 
 // unanswered is what is known of a workspace whose folder does not answer.
 func (l *looks) unanswered(workspace string) (out agentprotocol.ReportedWorkspace, ok bool) {
-	holding, ok := l.holding(workspace)
+	holding, ok := l.holding(l.a.ctx, workspace)
 	if !ok {
 		return out, false
 	}
-	out = entry(workspace, holding, true)
+	return l.unknown(workspace, holding), true
+}
+
+// unknown is what the data say of a workspace whose folder nobody can look at, with the
+// applied record that it had.
+func (l *looks) unknown(workspace string, holding agentstore.Holding) agentprotocol.ReportedWorkspace {
+	out := entry(workspace, holding, true)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out.AppliedRecord = l.latest[workspace].AppliedRecord
-	return out, true
+	return out
 }
 
 // nameless records a selection as applied that no binding has to hold: the workspace has
@@ -546,6 +712,15 @@ func (l *looks) binding(ctx context.Context, workspace string, h agentstore.Hold
 		delete(l.unread, workspace)
 	}
 	return out
+}
+
+// usable refuses what needs the workspace root while that cannot be used: a job or a commit
+// would write below a mount that is missing. It looks at the root itself, which can be
+// away since it was last listed.
+func (l *looks) usable(ctx context.Context) error {
+	_, err := l.see(ctx)
+	l.trouble(err)
+	return err
 }
 
 // hasBinding says that the last look at a workspace read what its binding holds.

@@ -47,12 +47,32 @@
 //
 //   - What a job left is reported before the job gives back its workspace's slot, and in
 //     each session before its end is sent, also when the inventory still waits for
-//     another workspace.
-//   - A report says only what the host answered. A workspace root that cannot be listed
-//     gives no inventory, and a folder or a Docker Engine that does not answer gives the
-//     state unknown.
+//     another workspace. Without a session the job goes on.
+//   - The inventory says what was last found of each workspace as it is sent, and a report
+//     and an inventory are sent one at a time. One workspace is looked at by one look after
+//     another. So what is sent later says what was found later: an inventory that waited has
+//     the report of a job that ended meanwhile, and takes nothing of it back.
+//   - A report says only what the host answered. A folder or a Docker Engine that does not
+//     answer gives the state unknown.
+//   - A folder is gone only when it is not in the host's workspace root. The agent stores
+//     which folder the root is, by its device and inode, and which workspaces were in it.
+//     Another folder is the root when it has one of them, as after a reboot that numbered
+//     the devices anew, or when there were none. One that has none of them is not: a mount
+//     is missing, or somebody replaced it. Then, and while the root cannot be listed, every
+//     workspace is unknown, the inventory says why, and no command and no commit is begun.
 //   - A look that hangs holds up nothing but the looks at the same workspace, of which
 //     there is one at a time.
+//
+// # Which workspace a folder is
+//
+// An assignment and a command are of one workspace, by an ID that no later one of its name
+// has. A folder is that workspace once an assignment, a command or the create that made it
+// says so. When it is found gone the workspace has ended here, which is stored before it is
+// reported: from then on nothing that names the ID gives a folder of the name its backup
+// repository, its key or its values. A folder that comes there later is reported without an
+// ID, and with the one that has ended while the assignments still name it, so that the
+// controller makes it another workspace. An ID that the host has not heard of is taken: the
+// controller, or this host, has lost its data.
 //
 // # What the controller decides
 //
@@ -206,6 +226,9 @@ func (a *Agent) hello() agentprotocol.Hello {
 // describe is what the host is, with the GitHub Apps it has.
 func (a *Agent) describe() agentprotocol.Host {
 	host := a.opts.Host()
+	a.looks.mu.Lock()
+	host.WorkspaceRootProblem = problem(a.looks.problem)
+	a.looks.mu.Unlock()
 	if source := a.opts.HostRequests.Credentials; source != nil {
 		for _, app := range source.AppChoices() {
 			host.Credentials = append(host.Credentials, agentprotocol.Credential{GitHubApp: app.Name})

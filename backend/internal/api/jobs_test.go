@@ -56,9 +56,9 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 	const (
 		template = `"template":{"id":"sample","source":"github.com/example-org/sample","address":"gh:example-org/sample","runnerImage":"runner:sample","credential":{"githubApp":"example-org"}}`
 		backups  = `"backupRepository":{"id":"backups","name":"Backups","url":"https://github.com/example-org/backups.git","credential":{"sshKey":"ssh-ed25519 AAAA"}}`
-		alpha    = `{"workspace":"alpha","role":"active",` + template + `,` + backups + `,"policies":["ssh"],"selectionImported":true,"selectionRevision":1,"values":{"team":"alpha"},"xolotlKey":"workspaces/alpha","applied":{"version":"0.9.0","commit":"9999999999999999999999999999999999999999"}}`
-		created  = `{"workspace":"new","role":"active",` + template + `,"backupRepository":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null},"policies":[],"selectionImported":true,"selectionRevision":1,"values":{},"xolotlKey":null,"applied":null}`
-		bare     = `{"workspace":"beta","role":"active","template":null,"backupRepository":null,"policies":[],"selectionImported":true,"selectionRevision":0,"values":{},"xolotlKey":null,"applied":null}`
+		alpha    = `{"workspace":"alpha","workspaceId":"","role":"active",` + template + `,` + backups + `,"policies":["ssh"],"selectionImported":true,"selectionRevision":1,"values":{"team":"alpha"},"xolotlKey":"workspaces/alpha","applied":{"version":"0.9.0","commit":"9999999999999999999999999999999999999999"}}`
+		created  = `{"workspace":"new","workspaceId":"","role":"active",` + template + `,"backupRepository":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null},"policies":[],"selectionImported":true,"selectionRevision":1,"values":{},"xolotlKey":null,"applied":null}`
+		bare     = `{"workspace":"beta","workspaceId":"","role":"active","template":null,"backupRepository":null,"policies":[],"selectionImported":true,"selectionRevision":0,"values":{},"xolotlKey":null,"applied":null}`
 		current  = `{"version":"1.0.0","tag":"1.0.0","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
 		found    = `[` + current + `,{"version":"1.1.0","tag":"v1.1.0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`
 	)
@@ -86,6 +86,16 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		if snap := decode[jobs.Snapshot](t, data); command.JobID != snap.JobID || command.Operation != snap.Operation || command.MoveID != "" {
 			t.Errorf("%s: the host is told %s of %s, and the browser %s of %s", c.request, command.Operation, command.JobID, snap.Operation, snap.JobID)
 		}
+		if err := f.data.Update(t.Context(), func(tx *store.Tx) error {
+			id, err := tx.WorkspaceID(command.Assignment.Workspace)
+			if id == "" || id != command.Assignment.WorkspaceID {
+				t.Errorf("%s: the host is told of the workspace %q, not %q", c.request, command.Assignment.WorkspaceID, id)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		command.Assignment.WorkspaceID = ""
 		assignment, _ := json.Marshal(command.Assignment)
 		parameters, _ := json.Marshal(command.Parameters)
 		if string(assignment) != c.assignment || string(parameters) != c.parameters {
@@ -165,10 +175,10 @@ func TestAJobOnAWorkspaceThatIsBeingCreatedIsForItsHostToRefuse(t *testing.T) {
 	f := newFixture(t, nil)
 	f.register(t)
 	makes, made, ends := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	f.operations["create"] = func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+	f.operations["create"] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
 		return func(ctx context.Context, _ *jobs.Run) error {
 			<-makes
-			err := os.Mkdir(filepath.Join(f.root, "new"), 0o755)
+			err := errors.Join(os.Mkdir(filepath.Join(f.root, "new"), 0o755), f.own.Made(ctx, "new", command.Assignment.WorkspaceID))
 			close(made)
 			select {
 			case <-ends:

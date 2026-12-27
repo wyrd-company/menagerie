@@ -37,7 +37,10 @@ var statusOf = map[string]int{
 	"job-not-found":          http.StatusNotFound,
 	"workspace-exists":       http.StatusConflict,
 	"workspace-busy":         http.StatusConflict,
-	"job-not-waiting":        http.StatusConflict,
+	// The host and the controller do not agree on the workspace, also once the command was
+	// made anew. It reaches a manager only then.
+	agentprotocol.KindAssignmentOutdated: http.StatusConflict,
+	"job-not-waiting":                    http.StatusConflict,
 
 	"template-service-unavailable": http.StatusServiceUnavailable,
 
@@ -111,6 +114,7 @@ var statusOf = map[string]int{
 	"record-failed":                http.StatusInternalServerError,
 	"record-not-written":           http.StatusInternalServerError,
 	"workspace-root-unavailable":   http.StatusInternalServerError,
+	workspace.KindUnusable:         http.StatusInternalServerError,
 	"internal-error":               http.StatusInternalServerError,
 }
 

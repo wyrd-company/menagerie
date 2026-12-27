@@ -99,7 +99,7 @@ func TestAMoveKeepsItsSlotUntilItIsRecorded(t *testing.T) {
 				if a, err := r.data.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository.ID != "new" {
 					r.Errorf("the host backs up to %+v, %v", a.BackupRepository, err)
 				}
-			}, func(r *rig) { r.assigned(at("alpha", "old")) })
+			}, func(r *rig) { r.there(at("alpha", "old")) })
 		})
 	}
 }
@@ -132,7 +132,7 @@ func TestAMoveWaitsForTheConnection(t *testing.T) {
 		if snap := job.Snapshot(); snap.State != jobs.Succeeded || c.recorded != 1 {
 			r.Errorf("the job is %+v %+v", snap, snap.Error)
 		}
-	}, func(r *rig) { r.assigned(at("alpha", "old")) })
+	}, func(r *rig) { r.there(at("alpha", "old")) })
 }
 
 // TestARefusedMoveLeavesTheRepository has the controller refuse the record: the job gets the
@@ -149,7 +149,7 @@ func TestARefusedMoveLeavesTheRepository(t *testing.T) {
 		if a, err := r.data.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository.ID != "old" {
 			r.Errorf("the host backs up to %+v, %v", a.BackupRepository, err)
 		}
-	}, func(r *rig) { r.assigned(at("alpha", "old")) })
+	}, func(r *rig) { r.there(at("alpha", "old")) })
 }
 
 // TestAControllerThatFailsAtARecordIsAskedAgain has the controller answer that it failed,
@@ -168,7 +168,7 @@ func TestAControllerThatFailsAtARecordIsAskedAgain(t *testing.T) {
 		if err := r.records.BackupRepository(r.Context(), jobA, "alpha", newBackups); err != nil || c.recorded != 1 {
 			r.Errorf("answered %v, recorded %d times", err, c.recorded)
 		}
-	}, func(r *rig) { r.assigned(at("alpha", "old")) })
+	}, func(r *rig) { r.there(at("alpha", "old")) })
 }
 
 // TestAProcessThatStopsWhileItWaitsLeavesTheRepositoryUnknown stops the agent between its
@@ -194,7 +194,7 @@ func TestAProcessThatStopsWhileItWaitsLeavesTheRepositoryUnknown(t *testing.T) {
 			r.Errorf("a command after them: %v", err)
 		}
 	}, func(r *rig) {
-		r.assigned(at("alpha", "old"))
+		r.there(at("alpha", "old"))
 		// An earlier process of the agent: its context ends while it waits for a session.
 		ctx, stop := context.WithCancel(context.Background())
 		records := agent.NewRecords()

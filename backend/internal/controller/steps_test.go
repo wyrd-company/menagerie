@@ -30,6 +30,9 @@ func inside(t *testing.T, process string) *Controller {
 	if err := data.AddHost(t.Context(), "host-a"); err != nil {
 		t.Fatal(err)
 	}
+	if err := data.Update(t.Context(), func(tx *store.Tx) error { return tx.AddWorkspace("alpha", "host-a") }); err != nil {
+		t.Fatal(err)
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	c, err := New(ctx, Options{Version: "1.0.0", Data: data})
 	if err != nil {

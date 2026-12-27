@@ -82,6 +82,8 @@ type Options struct {
 	// Holds says whether this host holds a container name or a key for a workspace,
 	// which a delete then removes also when the folder is gone.
 	Holds func(ctx context.Context, workspace string) (bool, error)
+	// Made stores that a create made the folder of the workspace that its assignment is of.
+	Made func(ctx context.Context, assignment agentprotocol.Assignment) error
 	// Record has the controller record the backup repository that a job moved a
 	// workspace's backups to, and returns once this host knows that it has. A refusal is
 	// an *agentprotocol.Error.

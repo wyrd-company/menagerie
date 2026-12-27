@@ -30,6 +30,12 @@ func (t *Tx) Host(name string) (string, error) {
 	return t.holder(`SELECT host FROM workspaces WHERE name = ?`, name)
 }
 
+// WorkspaceID is what a workspace is known by, also where another gets its name later, ""
+// for a name that no host has.
+func (t *Tx) WorkspaceID(name string) (string, error) {
+	return t.holder(`SELECT id FROM workspaces WHERE name = ?`, name)
+}
+
 func (t *Tx) holder(query string, args ...any) (string, error) {
 	var holder string
 	err := t.tx.QueryRowContext(t.ctx, query, args...).Scan(&holder)

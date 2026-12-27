@@ -7,6 +7,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,7 +81,13 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, refuse(http.StatusBadRequest, KindInvalidWorkspaceName, "%v", err))
 		return
 	}
-	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return hasFolder(tx, name) }); err != nil {
+	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
+		host, err := tx.Host(name)
+		if err != nil {
+			return err
+		}
+		return cmp.Or(rootUsable(tx, host), hasFolder(tx, name))
+	}); err != nil {
 		s.writeRequestError(w, err)
 		return
 	}

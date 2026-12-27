@@ -49,7 +49,7 @@ func nameTable(t *testing.T) []nameRow {
 
 var (
 	nameStates = []string{"free", "creating", "held"}
-	presences  = []string{"nothing", "something", "unsaid"}
+	presences  = []string{"nothing", "something", "another", "unsaid"}
 )
 
 // TestTheTableOfNamesSaysWhatHappensInEachState holds the table to every pair of what can
@@ -86,6 +86,9 @@ func TestTheTableOfNamesSaysWhatHappensInEachState(t *testing.T) {
 				if state == "free" && has == "something" && happens == "a create is asked for" {
 					want = 0 // A host that has something has found it.
 				}
+				if state == "free" && has == "another" {
+					want = 0 // It is another than the workspace that has the name.
+				}
 				if key := strings.Join([]string{happens, state, has}, "/"); covered[key] != want {
 					t.Errorf("%s: %d rows, not %d", key, covered[key], want)
 				}
@@ -111,6 +114,8 @@ type account struct {
 	state, on   string
 	whole       bool
 	discoveries int
+	// workspaces are how many had the name, the present one included.
+	workspaces int
 }
 
 // naming is a name and the agents of two hosts that say what the test has them say.
@@ -125,6 +130,9 @@ type naming struct {
 	shown  bool
 	// happened is what each step was for the table, in its order.
 	happened []happening
+	// told is the workspace that the hosts' assignments name while the data is away, by its
+	// number.
+	told int
 }
 
 type happening struct {
@@ -146,7 +154,8 @@ func (n *naming) happens(host string, to func(a *account)) {
 // connects takes a new session of a host and its inventory.
 func (n *naming) connects(host, has string, later bool) {
 	n.Helper()
-	to := func(a *account) { a.reports(host, has, later) }
+	named := n.named()
+	to := func(a *account) { a.reports(host, has, later, named) }
 	n.happened = append(n.happened, happening{host, to, has, later})
 	to(n.account)
 }
@@ -169,8 +178,14 @@ func (a *account) follows(happens, there string) {
 	switch row.data {
 	case "begins":
 		a.on, a.whole = controllertest.Host, true
+		a.workspaces++
 	case "goes", "is found":
 		a.on, a.whole = "", false
+		for host, has := range a.have {
+			if has == "another" {
+				a.have[host] = "something" // The one that had the name is no more.
+			}
+		}
 	}
 	if a.on != "" {
 		return
@@ -180,6 +195,7 @@ func (a *account) follows(happens, there string) {
 		if a.have[host] == "something" {
 			a.state, a.on = "held", host
 			a.discoveries++
+			a.workspaces++
 			break
 		}
 	}
@@ -188,9 +204,38 @@ func (a *account) follows(happens, there string) {
 	}
 }
 
+// named is the workspace that the hosts' assignments name, by its number.
+func (n *naming) named() int {
+	if n.away {
+		return n.told
+	}
+	return n.workspaces
+}
+
+// assignedTo is the workspace that a host's assignments give the name, "" for none.
+func (p *peer) assignedTo() string {
+	synctest.Wait()
+	for _, a := range p.assigned.Assignments {
+		if a.Workspace == sample {
+			return a.WorkspaceID
+		}
+	}
+	return ""
+}
+
+// can says whether a host can say that it has this. Another workspace than the one that its
+// assignments name is there only when they name one.
+func (p *peer) can(has string) bool { return has != "another" || p.assignedTo() != "" }
+
 // reported is what a host says of the name.
-func reported(has string) agentprotocol.ReportedWorkspace {
-	return agentprotocol.ReportedWorkspace{Workspace: sample, State: map[string]string{"nothing": "no-folder", "something": "stopped", "unsaid": "unknown"}[has]}
+func (p *peer) reported(has string) agentprotocol.ReportedWorkspace {
+	p.Helper()
+	out := agentprotocol.ReportedWorkspace{Workspace: sample, State: map[string]string{"nothing": "no-folder", "something": "stopped", "another": "stopped", "unsaid": "unknown"}[has]}
+	if has == "another" {
+		id := p.assignedTo()
+		out.EndedWorkspaceID = &id
+	}
+	return out
 }
 
 func (p *peer) sends(report agentprotocol.Report) {
@@ -207,14 +252,18 @@ func (p *peer) inventories(has string) {
 	p.Helper()
 	all := agentprotocol.Inventory{Host: p.hello.Host, Workspaces: []agentprotocol.ReportedWorkspace{}}
 	if has != "nothing" {
-		all.Workspaces = append(all.Workspaces, reported(has))
+		all.Workspaces = append(all.Workspaces, p.reported(has))
 	}
 	p.sends(all)
 }
 
-// reports takes what the table says of a host's report.
-func (a *account) reports(host, has string, later bool) {
+// reports takes what the table says of a host's report, whose assignments named the
+// workspace with this number.
+func (a *account) reports(host, has string, later bool, named int) {
 	a.t.Helper()
+	if has == "another" && (a.state == "free" || a.on != host || a.workspaces != named) {
+		has = "something" // The one that it says has ended has the name no more.
+	}
 	a.have[host] = has
 	switch {
 	case a.state == "free":
@@ -352,8 +401,11 @@ func steps() []step {
 	}
 	for _, has := range presences {
 		out = append(out, step{"the controller and " + controllertest.Host + ", which has " + has + ", start again", controllertest.Host, true, func(n *naming) bool {
-			n.starts()
 			p := n.peers[controllertest.Host]
+			if !p.can(has) {
+				return false
+			}
+			n.starts()
 			p.restarts()
 			p.inventories(has)
 			n.connects(controllertest.Host, has, true)
@@ -376,17 +428,27 @@ func steps() []step {
 				return jobs
 			}
 			out = append(out, step{host + " reports " + has, host, false, func(n *naming) bool {
-				n.peers[host].sends(agentprotocol.WorkspaceReport{Report: reported(has)})
-				n.happens(host, func(a *account) { a.reports(host, has, false) })
+				p, named := n.peers[host], n.named()
+				if !p.can(has) {
+					return false
+				}
+				p.sends(agentprotocol.WorkspaceReport{Report: p.reported(has)})
+				n.happens(host, func(a *account) { a.reports(host, has, false, named) })
 				return true
 			}}, step{host + " connects again and has " + has, host, false, func(n *naming) bool {
 				p := n.peers[host]
+				if !p.can(has) {
+					return false
+				}
 				p.returns(named(n)...)
 				p.inventories(has)
 				n.connects(host, has, false)
 				return true
 			}}, step{host + " restarts and has " + has, host, false, func(n *naming) bool {
 				p := n.peers[host]
+				if !p.can(has) {
+					return false
+				}
 				p.restarts()
 				p.inventories(has)
 				n.connects(host, has, true)
@@ -567,7 +629,7 @@ func (n *naming) orders(before account) []*account {
 		second.to(&before)
 		first.to(&before)
 	case first.inventory != "" && second.inventory != "":
-		before.reports(second.host, second.inventory, first.later || second.later)
+		before.reports(second.host, second.inventory, first.later || second.later, before.workspaces)
 	default:
 		return out
 	}
@@ -601,7 +663,7 @@ func TestWhatHappensToAName(t *testing.T) {
 						t.Run(strings.Join([]string{origin.name, first.name, cmp.Or(second.name, "nothing more"), database}, "/"), func(t *testing.T) {
 							inNaming(t, origin.bring, func(n *naming) {
 								before := *n.account
-								before.have, n.happened, n.away = maps.Clone(n.have), nil, database != ""
+								before.have, n.happened, n.away, n.told = maps.Clone(n.have), nil, database != "", n.workspaces
 								over := begins(n.rig)
 								defer over()
 								if !first.does(n) {
@@ -665,7 +727,7 @@ func TestAWorkspaceThatIsFoundWhenItsNameGetsFreeBacksUpNowhere(t *testing.T) {
 		if got := n.is(); got != describe(controllertest.Host, false, true) {
 			n.Fatalf("the name is %s", got)
 		}
-		n.peers[controllertest.Host].sends(agentprotocol.WorkspaceReport{Report: reported("nothing")})
+		n.peers[controllertest.Host].sends(agentprotocol.WorkspaceReport{Report: n.peers[controllertest.Host].reported("nothing")})
 		synctest.Wait()
 		if got := n.is(); got != describe(otherHost, false, false) {
 			n.Errorf("the name is %s", got)

@@ -395,7 +395,7 @@ func TestAWrongLineEndsTheSession(t *testing.T) {
 		"a line over the limit":          {long, long, agentprotocol.ErrTooLarge},
 		"no JSON":                        {`hello`, `welcome`, nil},
 		"a message only this side sends": {welcomeText, `{"type":"job-event","jobId":"` + jobA + `","workspace":"sample","operation":"rebuild","event":{"id":1,"at":"2026-01-01T00:00:00Z","type":"log","data":{}}}`, nil},
-		"a request only this side makes": {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","url":"u"}}`, nil},
+		"a request only this side makes": {`{"type":"request","id":"` + jobA + `","method":"policies","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"record-backup-repository","params":{"jobId":"` + jobA + `","workspace":"sample","repositoryId":"backups","url":"u"}}`, nil},
 		"a reply to no request":          {reply(jobA, "cancel-job"), reply(jobA, "record-backup-repository"), nil},
 		"the first message, once more":   {helloText, welcomeText, nil},
 		"a request of an unknown method": {`{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, `{"type":"request","id":"` + jobA + `","method":"format-disk","params":{}}`, nil},
@@ -955,7 +955,7 @@ type repeatedChange struct {
 	result agentprotocol.Result
 }
 
-var testAssignment = agentprotocol.Assignment{Workspace: "sample", Role: agentprotocol.RoleActive}
+var testAssignment = agentprotocol.Assignment{Workspace: "sample", WorkspaceID: strings.Repeat("5", 32), Role: agentprotocol.RoleActive}
 
 var repeatedChanges = []repeatedChange{
 	{agentprotocol.StartJob{JobID: jobA, Operation: "start", Assignment: testAssignment, Parameters: agentprotocol.NoParameters{}}, agentprotocol.StartJobResult{JobID: jobA}},

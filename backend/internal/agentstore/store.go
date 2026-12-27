@@ -5,11 +5,13 @@
 // ---
 
 // Package agentstore keeps an agent's own data in one SQLite database that only the
-// agent opens. It has two parts that never write over each other:
+// agent opens. It has three parts that never write over each other:
 //
 //   - The assignments: the last numbered document of the controller, as it came. The
 //     next one replaces it whole, and an older one that is still on its way changes
 //     nothing.
+//   - The workspace root as it was last seen: which folder it is, the workspaces whose
+//     folders are in it, and which workspace each of them is.
 //   - What this host holds: the container names bound and the Xolotl keys issued here,
 //     the folder a delete began to remove, the name of a workspace's key and the
 //     values its bindings read, once a job named them, the selection revision applied
@@ -19,6 +21,13 @@
 // A name of a key and a value never change once they are given. So what a job named is
 // known here at once, whatever assignment is stored or comes after it, and an
 // assignment that lacks it is older.
+//
+// What an assignment gives is for one workspace, which it names by an ID, and not for
+// whatever folder has the name. A folder is a workspace from the moment an assignment, a
+// command or the create that made it says which. When the folder is found gone, that
+// workspace has ended here: this is remembered, so that no assignment gives anything to a
+// folder that comes there later, however late it is. What a job named goes with the
+// workspace. What the host holds for it stays until it is released.
 //
 // Every change is one transaction, and foreign keys are enforced, so a container name
 // or a key belongs to one workspace of this host at a time. The database holds no
@@ -45,17 +54,28 @@ const DefaultPath = "/var/lib/menagerie/state/agent.db"
 // migrations bring the schema from the version of their index to the next. A later
 // task appends its own; none is ever changed once released.
 var migrations = []string{
-	// 1: the host's name and the assignments the controller sent; and what the host
-	// holds for each workspace.
+	// 1: the host's name, its workspace root and the assignments the controller sent; the
+	// folders that are there, each with the workspace that it is, and the workspaces whose
+	// folder has gone; and what the host holds for each workspace.
 	`CREATE TABLE host (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		name TEXT CHECK (name != ''),
+		root_identity TEXT CHECK (root_identity != ''),
 		assignment_revision INTEGER NOT NULL DEFAULT 0
 	);
 	INSERT INTO host (id) VALUES (1);
 	CREATE TABLE assignments (
 		workspace TEXT PRIMARY KEY CHECK (workspace != ''),
+		workspace_id TEXT NOT NULL,
 		document TEXT NOT NULL
+	);
+	CREATE TABLE folders (
+		name TEXT PRIMARY KEY CHECK (name != ''),
+		workspace_id TEXT UNIQUE CHECK (workspace_id != '')
+	);
+	CREATE TABLE ended_workspaces (
+		id TEXT PRIMARY KEY CHECK (id != ''),
+		name TEXT NOT NULL
 	);
 	CREATE TABLE workspaces (
 		name TEXT PRIMARY KEY CHECK (name != ''),

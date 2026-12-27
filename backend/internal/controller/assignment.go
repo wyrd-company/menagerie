@@ -8,13 +8,15 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // Assignment is what the agent of a workspace's host needs to know about it, as it
-// is in the data now.
+// is in the data now, or workspace.ErrNotFound for a name that no host has.
 func Assignment(ctx context.Context, data *store.Store, workspace string) (out agentprotocol.Assignment, err error) {
 	err = data.Update(ctx, func(tx *store.Tx) error {
 		out, err = assignment(tx, workspace)
@@ -49,16 +51,19 @@ func assignments(tx *store.Tx, host string) ([]agentprotocol.Assignment, error) 
 	return out, nil
 }
 
-// assignment is what the agent of a workspace's host needs to know about it. A
-// workspace with no data has a name alone.
-func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error) {
-	out := agentprotocol.Assignment{Workspace: workspace, Role: agentprotocol.RoleActive}
-	exists, err := tx.Exists(workspace)
-	if err != nil || !exists {
+// assignment is what the agent of a workspace's host needs to know about it, or
+// workspace.ErrNotFound for a name that no host has.
+func assignment(tx *store.Tx, name string) (agentprotocol.Assignment, error) {
+	out := agentprotocol.Assignment{Workspace: name, Role: agentprotocol.RoleActive}
+	id, err := tx.WorkspaceID(name)
+	if err != nil {
 		return out, err
 	}
-	id, err := tx.WorkspaceTemplate(workspace)
-	if err != nil {
+	if id == "" {
+		return out, fmt.Errorf("%w: %s", workspace.ErrNotFound, name)
+	}
+	out.WorkspaceID = id
+	if id, err = tx.WorkspaceTemplate(name); err != nil {
 		return out, err
 	}
 	if id != "" {
@@ -69,7 +74,7 @@ func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error
 		out.Template = &agentprotocol.Template{ID: template.ID, Source: template.Source, Address: template.Address,
 			RunnerImage: optional(template.RunnerImage), Credential: credential(template.Credential)}
 	}
-	repository, ok, err := tx.WorkspaceBackupRepository(workspace)
+	repository, ok, err := tx.WorkspaceBackupRepository(name)
 	if err != nil {
 		return out, err
 	}
@@ -77,7 +82,7 @@ func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error
 		backups := BackupRepository(repository)
 		out.BackupRepository = &backups
 	}
-	selection, err := tx.Selection(workspace)
+	selection, err := tx.Selection(name)
 	if err != nil {
 		return out, err
 	}
@@ -86,7 +91,7 @@ func assignment(tx *store.Tx, workspace string) (agentprotocol.Assignment, error
 		out.Policies = selection.Policies
 	}
 	out.XolotlKey = optional(selection.Key)
-	applied, err := tx.AppliedVersion(workspace)
+	applied, err := tx.AppliedVersion(name)
 	if err != nil {
 		return out, err
 	}

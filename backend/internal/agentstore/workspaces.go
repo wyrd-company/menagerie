@@ -279,15 +279,19 @@ func (s *Store) Removing(ctx context.Context, workspace string) (folder string, 
 	return folder, err
 }
 
-// RemoveWorkspace removes all this host has for a workspace, its assignment included,
-// so that a later one of its name takes nothing over. It refuses while the workspace
-// holds a container name or a key, because the foreign keys do.
+// RemoveWorkspace removes all this host has for a workspace whose folder a delete has
+// removed, so that a later one of its name takes nothing over. It refuses while the
+// workspace holds a container name or a key, because the foreign keys do.
 func (s *Store) RemoveWorkspace(ctx context.Context, name string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		if _, err := t.exec(`DELETE FROM assignments WHERE workspace = ?`, name); err != nil {
+		folder, err := t.Folder(name)
+		if err != nil {
 			return err
 		}
-		_, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name)
+		if err := t.gone(name, folder); err != nil {
+			return err
+		}
+		_, err = t.exec(`DELETE FROM workspaces WHERE name = ?`, name)
 		return err
 	})
 }
@@ -376,8 +380,12 @@ type Declared struct {
 
 // Holding is what this host has of its own for a workspace, as a report has it.
 type Holding struct {
-	Held  Held
-	Named Named
+	// Folder is the folder as this host last found it, and Ended the workspace that the
+	// assignments give the name when that one has ended here, "" otherwise.
+	Folder Folder
+	Ended  string
+	Held   Held
+	Named  Named
 	// Removing says that a delete began to remove the folder.
 	Removing bool
 	// AppliedRevision is the selection revision the binding has, nil for none known,
@@ -396,6 +404,17 @@ type Holding struct {
 func (s *Store) Holding(ctx context.Context, workspace string) (out Holding, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		out = Holding{}
+		if out.Folder, err = t.Folder(workspace); err != nil {
+			return err
+		}
+		if out.Ended, err = t.AssignedID(workspace); err != nil {
+			return err
+		}
+		if ended, err := t.Ended(out.Ended); err != nil {
+			return err
+		} else if !ended {
+			out.Ended = ""
+		}
 		if out.Held, err = t.Held(workspace); err != nil {
 			return err
 		}
@@ -435,11 +454,12 @@ func (s *Store) Holding(ctx context.Context, workspace string) (out Holding, err
 	return out, err
 }
 
-// Holders lists the workspaces that hold a container name or a key, in name order.
+// Holders lists the workspaces whose folder was there when it was last looked for, and those
+// that hold a container name or a key, in name order.
 func (s *Store) Holders(ctx context.Context) (names []string, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		names = nil
-		return t.rows(`SELECT workspace FROM container_names UNION SELECT workspace FROM xolotl_keys ORDER BY 1`, nil, func(r *sql.Rows) error {
+		return t.rows(`SELECT name FROM folders UNION SELECT workspace FROM container_names UNION SELECT workspace FROM xolotl_keys ORDER BY 1`, nil, func(r *sql.Rows) error {
 			var name string
 			err := r.Scan(&name)
 			names = append(names, name)

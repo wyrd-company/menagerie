@@ -124,7 +124,7 @@ func (r *reports) received(host, process string, message agentprotocol.Report) {
 		var out map[string]settled
 		r.put(host, &report{
 			what:   "recording the inventory of host " + host,
-			record: func(tx *store.Tx) (err error) { out, err = recordAll(tx, host, process, m.Workspaces); return err },
+			record: func(tx *store.Tx) (err error) { out, err = recordAll(tx, host, process, m); return err },
 			then: func() {
 				r.c.followed(out)
 				r.first(host, out)

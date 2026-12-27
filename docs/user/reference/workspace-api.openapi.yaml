@@ -1521,6 +1521,8 @@ components:
                 - template-service-unavailable
                 - not-found
                 - docker-unavailable
+                - workspace-root-unreadable
+                - assignment-outdated
                 - host-offline
                 - host-unavailable
                 - internal-error

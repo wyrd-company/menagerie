@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -142,7 +143,11 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	sockets, err := workspaceSockets(ctx, cfg, root, commitJobs, client, &opts)
+	known, err := held.Known(ctx)
+	if err != nil {
+		return err
+	}
+	sockets, err := workspaceSockets(ctx, cfg, root, known.Folders, commitJobs, client, &opts)
 	if err != nil {
 		return err
 	}
@@ -255,10 +260,11 @@ func checkVersions(ctx context.Context, cfg *config.Config, versions *registry.R
 
 // workspaceSockets opens the socket folder, when one is configured, with
 // the client at the path client, gives the devcontainer runtime its mount,
-// and creates the socket of every workspace under root. A workspace whose
+// and creates the socket of every workspace under root, and of those known, whose folders
+// can be away with a mount while their containers run. A workspace whose
 // socket fails is logged; it gets its socket, or fails, at its next start
 // or rebuild.
-func workspaceSockets(ctx context.Context, cfg *config.Config, root *workspace.Root, starter workspacesocket.Starter, client string, opts *devcontainer.Options) (*workspacesocket.Sockets, error) {
+func workspaceSockets(ctx context.Context, cfg *config.Config, root *workspace.Root, known []string, starter workspacesocket.Starter, client string, opts *devcontainer.Options) (*workspacesocket.Sockets, error) {
 	c := cfg.WorkspaceSocket
 	if c == nil {
 		return nil, nil
@@ -293,7 +299,9 @@ func workspaceSockets(ctx context.Context, cfg *config.Config, root *workspace.R
 		sockets.Close()
 		return nil, err
 	}
-	for _, name := range names {
+	names = slices.Concat(names, known)
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
 		if _, err := sockets.Ensure(name); err != nil {
 			log.Printf("menagerie: %v", err)
 		}
@@ -403,9 +411,16 @@ func signedIn(server *api.Server, c config.OIDC) (http.Handler, error) {
 }
 
 // newCommits composes the commit operation. A commit that the agent starts itself is
-// backed up by the assignment in held, so it needs no controller.
+// backed up by the assignment in held, so it needs no controller. None is made while the
+// workspace root cannot be used.
 func newCommits(root *workspace.Root, held *agentstore.Store, repositories *backups.Repositories, manager *jobs.Manager) *commits.Commits {
-	return commits.New(commits.Options{Root: root, Assigned: held.BackedUp, Jobs: manager,
+	assigned := func(ctx context.Context, workspace string) (agentprotocol.Assignment, error) {
+		if _, err := held.See(ctx, root); err != nil {
+			return agentprotocol.Assignment{}, err
+		}
+		return held.BackedUp(ctx, workspace)
+	}
+	return commits.New(commits.Options{Root: root, Assigned: assigned, Jobs: manager,
 		Remote: func(a agentprotocol.Assignment) commits.Remote { return repositories.For(a) }})
 }
 
@@ -421,6 +436,9 @@ func hostOperations(cfg *config.Config, root *workspace.Root, held *agentstore.S
 		Holds: func(ctx context.Context, workspace string) (bool, error) {
 			h, err := held.Held(ctx, workspace)
 			return !h.Empty(), err
+		},
+		Made: func(ctx context.Context, a agentprotocol.Assignment) error {
+			return held.Made(ctx, a.Workspace, a.WorkspaceID)
 		},
 		Record:    records.BackupRepository,
 		Templates: templates.New(cfg.TemplateService.Socket),

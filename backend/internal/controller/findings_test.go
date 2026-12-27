@@ -135,6 +135,7 @@ func TestACancelIsAnsweredAsItsJobEnds(t *testing.T) {
 // command waits for the connection, and the agent then refuse it as busy.
 func TestASelectionStaysQueuedWithoutItsManager(t *testing.T) {
 	inBubble(t, func(r *rig) {
+		r.has("alpha")
 		runner, _ := r.operation(r.Context(), agentprotocol.StartJob{Assignment: agentprotocol.Assignment{Workspace: "alpha"}})
 		if _, err := r.jobs.Start("alpha", "commit", runner); err != nil {
 			r.Fatal(err)
@@ -519,6 +520,7 @@ func TestQueuedPoliciesAreAppliedByTheLastOfThreeAgents(t *testing.T) {
 				amongPeers(t, func(r *rig) {
 					p := r.peerOn(otherHost)
 					p.quiet = true
+					r.has(mine, second)
 					for _, workspace := range []string{mine, second} {
 						if job, err := r.hosts.ApplyPolicies(r.Context(), workspace); job != nil || err != nil {
 							r.Fatalf("the policies of %s are not queued: %v, %v", workspace, job, err)
@@ -643,6 +645,9 @@ func TestACommandThatWasNeverSentGoesWithItsSession(t *testing.T) {
 				t.Run(strings.Join([]string{name, last, when}, "/"), func(t *testing.T) {
 					amongPeers(t, func(r *rig) {
 						p := r.peerOn(otherHost)
+						if !strings.HasPrefix(name, "a create") {
+							r.has(mine)
+						}
 						got, want, over := begins(r, p)
 						over = sync.OnceFunc(over)
 						p.idle()
@@ -814,6 +819,9 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/restarts %v", name, when, restarts), func(t *testing.T) {
 					amongPeers(t, func(r *rig) {
 						p := r.peerOn(otherHost)
+						if name == "start-job" || name == "apply-policies" {
+							r.has(mine)
+						}
 						for _, job := range c.knows {
 							p.tells(job.JobID, mine, job.Operation, 1, "state", waiting)
 						}
@@ -841,7 +849,7 @@ func TestACommandOnASessionThatEndsIsNotLost(t *testing.T) {
 				if at := got(); at != c.ending {
 					r.Errorf("it gets %q, not %q", at, c.ending)
 				}
-				if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists {
+				if exists, err := r.data.Exists(r.Context(), mine); err != nil || exists && strings.Contains(name, "create") {
 					r.Errorf("its name is reserved: %v, %v", exists, err)
 				}
 				if left := r.hosts.List(); len(left) != len(c.knows) {

@@ -94,8 +94,8 @@ func TestEncodeRefusesWhatTheOtherSideWould(t *testing.T) {
 		m    Message
 	}{
 		"an ID that is none":            {Agent, JobEvent{JobID: "7", Workspace: "sample", Event: Event{ID: 1, Type: "log"}}},
-		"another operation's":           {Controller, Request{testID, StartJob{JobID: testID, Operation: "commit", Assignment: Assignment{Workspace: "sample", Role: RoleActive}, Parameters: NoParameters{}}}},
-		"no parameters":                 {Controller, Request{testID, StartJob{JobID: testID, Operation: "start", Assignment: Assignment{Workspace: "sample", Role: RoleActive}}}},
+		"another operation's":           {Controller, Request{testID, StartJob{JobID: testID, Operation: "commit", Assignment: Assignment{Workspace: "sample", WorkspaceID: testID, Role: RoleActive}, Parameters: NoParameters{}}}},
+		"no parameters":                 {Controller, Request{testID, StartJob{JobID: testID, Operation: "start", Assignment: Assignment{Workspace: "sample", WorkspaceID: testID, Role: RoleActive}}}},
 		"opaque text that is not JSON":  {Agent, jobEvent(Event{ID: 1, Type: "log", Data: json.RawMessage(`{`)})},
 		"a request the other side asks": {Agent, Request{testID, CancelJob{testID}}},
 		"a reply the other side gives":  {Controller, Reply{ID: testID, Method: "cancel-job", Result: CancelJobResult{}}},
@@ -116,7 +116,7 @@ func TestEncodeKeepsWhatItCarries(t *testing.T) {
 	if want := `{"type":"job-event","jobId":"` + testID + `",` + ofJob + `"event":{"id":1,"at":"0001-01-01T00:00:00Z","type":"interview","data":{"n":1.50,"t":"<\u003c\/"}}}` + "\n"; err != nil || string(line) != want {
 		t.Errorf("%s (%v), not %s", line, err, want)
 	}
-	line, err = Encode(Controller, Request{testID, Assign{Revision: 1, Assignments: []Assignment{{Workspace: "sample", Role: RoleActive}}}})
+	line, err = Encode(Controller, Request{testID, Assign{Revision: 1, Assignments: []Assignment{{Workspace: "sample", WorkspaceID: testID, Role: RoleActive}}}})
 	if err != nil || !strings.Contains(string(line), `"policies":[]`) || !strings.Contains(string(line), `"values":{}`) {
 		t.Errorf("%s (%v)", line, err)
 	}
@@ -252,7 +252,7 @@ func TestAWorkspaceKeepsItsName(t *testing.T) {
 			from Side
 			m    Message
 		}{
-			{Controller, Request{testID, StartJob{JobID: testID, Operation: "stop", Assignment: Assignment{Workspace: name, Role: RoleActive}, Parameters: NoParameters{}}}},
+			{Controller, Request{testID, StartJob{JobID: testID, Operation: "stop", Assignment: Assignment{Workspace: name, WorkspaceID: testID, Role: RoleActive}, Parameters: NoParameters{}}}},
 			{Controller, Request{testID, PairingToken{Workspace: name}}},
 			{Agent, Request{testID, RecordBackupRepository{JobID: testID, Workspace: name}}},
 			{Agent, JobEvent{JobID: testID, Workspace: name, Event: Event{ID: 1, Type: "log"}}},

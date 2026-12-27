@@ -65,7 +65,7 @@ func TestAnAssignIsStoredOnce(t *testing.T) {
 		if _, err := r.data.Assignment(r.Context(), "alpha"); !errors.Is(err, agentstore.ErrNotAssigned) {
 			r.Errorf("a workspace that is no longer assigned: %v", err)
 		}
-	})
+	}, func(r *rig) { r.makes("alpha") })
 }
 
 // TestAnOutdatedAssignmentDecidesNothing sends a start-job with what a workspace had
@@ -209,7 +209,7 @@ func TestAnAssignmentHoldsAsTheJobTakesTheSlot(t *testing.T) {
 		if all := r.jobs.All(); len(all) != 1 {
 			r.Errorf("%d jobs ran", len(all))
 		}
-	}, func(r *rig) { r.assigned(at("alpha", "old")) })
+	}, func(r *rig) { r.there(at("alpha", "old")) })
 }
 
 // TestAnAssignmentThatCannotBeReadDecidesNothing has the host's data in use as a command

@@ -36,21 +36,22 @@ func (t *Tx) revision() (revision int64, err error) {
 }
 
 // Assign stores a document of the controller in place of the one before, and returns
-// the workspaces that it assigns for the first time. A revision that is not above the
-// stored one changes nothing. process is this process of the agent: what an earlier
-// one asked the controller to record is decided by a document that comes after it,
-// and what this one asks is decided by the answer.
+// the workspaces to look at again: those that it assigns for the first time, and those
+// whose folder is another workspace now, or not the one it says. A revision that is not
+// above the stored one changes nothing. process is this process of the agent: what an
+// earlier one asked the controller to record is decided by a document that comes after
+// it, and what this one asks is decided by the answer.
 func (s *Store) Assign(ctx context.Context, revision int64, assignments []agentprotocol.Assignment, process string) (stored int64, added []string, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		added = nil
 		if stored, err = t.revision(); err != nil || revision <= stored {
 			return err
 		}
-		before := map[string]bool{}
-		if err := t.rows(`SELECT workspace FROM assignments`, nil, func(r *sql.Rows) error {
-			var name string
-			err := r.Scan(&name)
-			before[name] = true
+		before := map[string]string{}
+		if err := t.rows(`SELECT workspace, workspace_id FROM assignments`, nil, func(r *sql.Rows) error {
+			var name, id string
+			err := r.Scan(&name, &id)
+			before[name] = id
 			return err
 		}); err != nil {
 			return err
@@ -63,10 +64,14 @@ func (s *Store) Assign(ctx context.Context, revision int64, assignments []agentp
 			if err != nil {
 				return err
 			}
-			if _, err := t.exec(`INSERT INTO assignments (workspace, document) VALUES (?, ?)`, a.Workspace, raw); err != nil {
+			if _, err := t.exec(`INSERT INTO assignments (workspace, workspace_id, document) VALUES (?, ?, ?)`, a.Workspace, a.WorkspaceID, raw); err != nil {
 				return err
 			}
-			if !before[a.Workspace] {
+			taken, err := t.Take(a.Workspace, a.WorkspaceID)
+			if err != nil {
+				return err
+			}
+			if taken || before[a.Workspace] != a.WorkspaceID {
 				added = append(added, a.Workspace)
 			}
 		}
@@ -82,7 +87,8 @@ func (s *Store) Assign(ctx context.Context, revision int64, assignments []agentp
 
 // Assignment is what this host knows of a workspace that the controller assigned to
 // it: the stored assignment, with the key and the values that a job here has named
-// since. It is ErrNotAssigned for another one.
+// since. It is ErrNotAssigned for another one, and for a folder that is not the workspace
+// that the assignment is of.
 func (s *Store) Assignment(ctx context.Context, workspace string) (out agentprotocol.Assignment, err error) {
 	err = s.Update(ctx, func(t *Tx) error { out, err = t.Assignment(workspace); return err })
 	return out, err
@@ -90,12 +96,16 @@ func (s *Store) Assignment(ctx context.Context, workspace string) (out agentprot
 
 // Assignment is what this host knows of a workspace; see Store.Assignment.
 func (t *Tx) Assignment(workspace string) (out agentprotocol.Assignment, err error) {
-	var raw string
-	found, err := t.row(`SELECT document FROM assignments WHERE workspace = ?`, []any{workspace}, &raw)
+	var id, raw string
+	found, err := t.row(`SELECT workspace_id, document FROM assignments WHERE workspace = ?`, []any{workspace}, &id, &raw)
 	if err != nil {
 		return out, err
 	}
-	if !found {
+	folder, err := t.Folder(workspace)
+	if err != nil {
+		return out, err
+	}
+	if !found || folder.ID == "" || folder.ID != id {
 		return out, ErrNotAssigned
 	}
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {

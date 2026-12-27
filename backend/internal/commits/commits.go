@@ -43,7 +43,8 @@ type Remote interface {
 }
 
 // ErrNotBackedUp means that a workspace is not committed now: this host does not know
-// where its backups go, or knows that they are not this folder's.
+// where its backups go, knows that they are not this folder's, or cannot use its workspace
+// root.
 var ErrNotBackedUp = errors.New("the workspace has no known place for its backups, so it is not committed")
 
 // Options compose the commit operation.
@@ -104,10 +105,6 @@ func (c *Commits) Operation() agent.Operation {
 // it has the workspace's slot, so the repository it finds is the workspace's until it
 // ends.
 func (c *Commits) Start(name, message string) (*jobs.Job, *Outcome, error) {
-	folder, err := c.opts.Root.Folder(name)
-	if err != nil {
-		return nil, nil, err
-	}
 	assigned := func(ctx context.Context) (Remote, error) {
 		assignment, err := c.opts.Assigned(ctx, name)
 		if err != nil {
@@ -116,6 +113,10 @@ func (c *Commits) Start(name, message string) (*jobs.Job, *Outcome, error) {
 		return c.opts.Remote(assignment), nil
 	}
 	if _, err := assigned(context.Background()); err != nil {
+		return nil, nil, err
+	}
+	folder, err := c.opts.Root.Folder(name)
+	if err != nil {
 		return nil, nil, err
 	}
 	outcome := &Outcome{}

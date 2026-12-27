@@ -147,9 +147,18 @@ type Host struct {
 	Architecture     string `json:"architecture"`
 	WorkspaceRoot    string `json:"workspaceRoot"`
 	// FreeBytes is the free space of the workspace root's filesystem.
-	FreeBytes       int64        `json:"freeBytes"`
-	XolotlKeyPolicy *string      `json:"xolotlKeyPolicy"`
-	Credentials     []Credential `json:"credentials"`
+	FreeBytes int64 `json:"freeBytes"`
+	// WorkspaceRootProblem is why the workspace root cannot be used now, nil while it
+	// can. The state of every workspace is StateUnknown then.
+	WorkspaceRootProblem *WorkspaceRootProblem `json:"workspaceRootProblem"`
+	XolotlKeyPolicy      *string               `json:"xolotlKeyPolicy"`
+	Credentials          []Credential          `json:"credentials"`
+}
+
+// WorkspaceRootProblem says that a workspace root cannot be listed, or that it is another
+// folder than before that has none of the host's workspaces.
+type WorkspaceRootProblem struct {
+	Message string `json:"message"`
 }
 
 // Job is a job the agent's process knows, with its last event.
@@ -182,7 +191,10 @@ const (
 
 // Assignment is what an agent needs to know about one workspace on its host.
 type Assignment struct {
-	Workspace        string            `json:"workspace"`
+	Workspace string `json:"workspace"`
+	// WorkspaceID is the workspace itself, where Workspace is a name that another can
+	// have later. What the assignment gives is for the folder of this one alone.
+	WorkspaceID      string            `json:"workspaceId"`
 	Role             string            `json:"role"`
 	Template         *Template         `json:"template"`
 	BackupRepository *BackupRepository `json:"backupRepository"`
@@ -240,18 +252,26 @@ const (
 	// StateNoFolder is that of a workspace whose folder is gone. It is no longer on
 	// the host when the report names nothing that it holds.
 	StateNoFolder = "no-folder"
-	// StateUnknown is that of a workspace whose folder is there while Docker Engine
-	// does not answer. Nothing is concluded from it.
+	// StateUnknown is that of a workspace of which the host cannot say more: Docker Engine
+	// or the folder does not answer, or the workspace root cannot be used. Nothing is
+	// concluded from it.
 	StateUnknown = "unknown"
 )
 
 // ReportedWorkspace is what a host holds for one workspace.
 type ReportedWorkspace struct {
-	Workspace     string         `json:"workspace"`
-	State         string         `json:"state"`
-	ContainerID   *string        `json:"containerId"`
-	AppliedRecord *AppliedRecord `json:"appliedRecord"`
-	BoundNames    []string       `json:"boundNames"`
+	Workspace string `json:"workspace"`
+	// WorkspaceID is the workspace that the folder is, nil for a folder of which the host
+	// does not know it, as one that is discovered, and when there is no folder.
+	WorkspaceID *string `json:"workspaceId"`
+	// EndedWorkspaceID is the workspace that the host's assignments give this name, when
+	// the host has found the folder of that one gone. A folder that is there then is of
+	// another workspace.
+	EndedWorkspaceID *string        `json:"endedWorkspaceId"`
+	State            string         `json:"state"`
+	ContainerID      *string        `json:"containerId"`
+	AppliedRecord    *AppliedRecord `json:"appliedRecord"`
+	BoundNames       []string       `json:"boundNames"`
 	// XolotlKey is the name of the workspace's key, or, of a no-folder, that of one
 	// it still holds.
 	XolotlKey *string `json:"xolotlKey"`

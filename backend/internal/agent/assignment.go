@@ -47,17 +47,26 @@ func (a *Agent) assign(ctx context.Context, _ *agentsession.Session, p agentprot
 // the data that fails says neither, so it is made again until the session ends.
 func (a *Agent) current(ctx context.Context, operation string, given agentprotocol.Assignment) error {
 	name := given.Workspace
+	// The folder can have gone, or another can be there, since it was last looked at.
+	if _, _, _, ok := a.looks.folder(ctx, name); !ok {
+		return ctx.Err()
+	}
 	var stored *agentprotocol.Assignment
 	var named agentstore.Named
-	var undecided bool
+	var undecided, another bool
 	if err := retry.Until(ctx, a.logged("reading the assignment of workspace "+name), func(ctx context.Context) error {
 		return a.opts.Data.Update(ctx, func(tx *agentstore.Tx) (err error) {
-			stored = nil
+			stored, another = nil, false
+			if operation != agentprotocol.OperationCreate {
+				if another, err = isAnother(tx, given); err != nil || another {
+					return err
+				}
+			}
 			assignment, err := tx.Assignment(name)
 			switch {
-			case err == nil:
+			case err == nil && assignment.WorkspaceID == given.WorkspaceID:
 				stored = &assignment
-			case !errors.Is(err, agentstore.ErrNotAssigned):
+			case err != nil && !errors.Is(err, agentstore.ErrNotAssigned):
 				return err
 			}
 			if named, err = tx.Named(name); err != nil {
@@ -70,6 +79,9 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 		return err
 	}
 	part := outdated(given, stored, named, a.record(name))
+	if another {
+		part = "folder"
+	}
 	switch {
 	case part != "":
 		a.looks.await(name)
@@ -86,6 +98,21 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 	}
 	return fmt.Errorf("%w: %w", errOutdated, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated,
 		Message: fmt.Sprintf("this host has a newer %s of workspace %s than this command", part, name)})
+}
+
+// isAnother says that the folder that is there is not the workspace that a command is of,
+// whose own has gone. The folder is that workspace otherwise, also when this host has not
+// heard so before.
+func isAnother(tx *agentstore.Tx, given agentprotocol.Assignment) (bool, error) {
+	folder, err := tx.Folder(given.Workspace)
+	if err != nil || !folder.There {
+		return false, err
+	}
+	if ended, err := tx.Ended(given.WorkspaceID); err != nil || ended {
+		return ended, err
+	}
+	_, err = tx.Take(given.Workspace, given.WorkspaceID)
+	return false, err
 }
 
 // changesBinding are the operations that can change a workspace's binding, for which

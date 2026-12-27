@@ -9,6 +9,7 @@ package controllertest
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -160,8 +161,17 @@ func unassigned(t testing.TB, data *store.Store, host string, own *agentstore.St
 	}
 	for _, name := range names {
 		present, err := controller.Assignment(t.Context(), data, name)
+		if errors.Is(err, workspace.ErrNotFound) {
+			lacks = append(lacks, name) // It has gone since.
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		if holding, err := own.Holding(t.Context(), name); err != nil {
+			t.Fatal(err)
+		} else if !holding.Folder.There {
+			continue // An assignment gives nothing without the folder.
 		}
 		if stored, err := own.Assignment(t.Context(), name); err != nil || document(stored) != document(present) {
 			lacks = append(lacks, name)
