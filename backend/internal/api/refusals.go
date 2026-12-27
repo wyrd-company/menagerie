@@ -12,6 +12,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // RequestError refuses a request.
@@ -39,6 +40,17 @@ var statusOf = map[string]int{
 	"job-not-waiting":        http.StatusConflict,
 
 	"template-service-unavailable": http.StatusServiceUnavailable,
+
+	KindInvalidRequest:         http.StatusBadRequest,
+	"workspace-not-running":    http.StatusConflict,
+	"t3-code-not-installed":    http.StatusConflict,
+	"provisioning-unavailable": http.StatusConflict,
+	KindBackupCheckFailed:      http.StatusUnprocessableEntity,
+	"template-check-failed":    http.StatusUnprocessableEntity,
+	"pairing-token-failed":     http.StatusBadGateway,
+	"host-unavailable":         http.StatusServiceUnavailable,
+	"docker-unavailable":       http.StatusServiceUnavailable,
+	"wyrwood-unavailable":      http.StatusServiceUnavailable,
 
 	"malformed-request":            http.StatusBadRequest,
 	"malformed-session":            http.StatusBadRequest,
@@ -105,18 +117,28 @@ var statusOf = map[string]int{
 // writeRequestError answers a request that failed with err.
 func (s *Server) writeRequestError(w http.ResponseWriter, err error) {
 	var refused *RequestError
+	if errors.As(err, &refused) {
+		writeError(w, refused.Status, apiError{Kind: refused.Kind, Message: refused.Message})
+		return
+	}
+	writeHostError(w, err)
+}
+
+// writeHostError answers a request that a workspace's host was asked for and that
+// failed with err.
+func writeHostError(w http.ResponseWriter, err error) {
 	var byAgent *agentprotocol.Error
 	switch {
-	case errors.As(err, &refused):
-		writeError(w, refused.Status, apiError{Kind: refused.Kind, Message: refused.Message})
 	case errors.As(err, &byAgent):
 		status, ok := statusOf[byAgent.Kind]
 		if !ok {
 			status = http.StatusInternalServerError
 		}
-		writeError(w, status, apiError{Kind: byAgent.Kind, Message: byAgent.Message, ActiveJobID: byAgent.ActiveJobID})
+		writeError(w, status, apiError{Kind: byAgent.Kind, Message: byAgent.Message, Check: byAgent.Check, ActiveJobID: byAgent.ActiveJobID})
 	case errors.Is(err, controller.ErrOffline):
 		writeError(w, http.StatusServiceUnavailable, apiError{Kind: KindHostOffline, Message: err.Error()})
+	case errors.Is(err, workspace.ErrNotFound):
+		writeError(w, http.StatusNotFound, apiError{Kind: KindWorkspaceNotFound, Message: err.Error()})
 	case errors.Is(err, controller.ErrNoJob):
 		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: err.Error()})
 	case errors.Is(err, controller.ErrNotWaiting):
