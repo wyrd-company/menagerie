@@ -490,13 +490,20 @@ func TestWithoutADeclarationEachJobRunsAsTheRuntimeDoes(t *testing.T) {
 	}
 }
 
-func TestADefinitionThatCannotBeReadIsReportedByTheStart(t *testing.T) {
+// TestADefinitionThatCannotBeReadDeclaresNothing has a job fail with what the reading came to,
+// before it starts or releases anything: that a definition cannot be read does not say that it
+// no longer declares the name and the key which the workspace holds.
+func TestADefinitionThatCannotBeReadDeclaresNothing(t *testing.T) {
 	h := newHost(t)
 	h.definedErr = errors.New("unreadable")
-	h.failOn["plain-start"] = errors.New("the start reports it")
+	h.provisioned()
 	err := h.steps().Start(context.Background(), folder, h)
-	if err == nil || err.Error() != "the start reports it" {
+	if err == nil || err.Error() != "unreadable" {
 		t.Fatalf("%v", err)
+	}
+	h.wantCalls(t)
+	if held := h.held("sample"); len(held.Names) != 1 || len(held.Keys) != 1 {
+		t.Errorf("the host holds %+v", held)
 	}
 }
 

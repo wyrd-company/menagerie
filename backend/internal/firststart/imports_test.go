@@ -134,15 +134,18 @@ func TestTheConfiguredRepositoryIsImportedOnceForEveryFolder(t *testing.T) {
 
 // A definition's selection is taken once, at the first start. One whose container name is
 // the workspace's current one waits for its agent to read the binding, with what the
-// definition declared for the case that there is none.
+// definition declared for the case that there is none. So does a workspace with a current name
+// whose definition cannot be read, which does not say that it declares nothing.
 func TestADeclaredSelectionIsTakenOrWaitsForTheBinding(t *testing.T) {
 	const block = `{"wyrwood":{"accessGroup":1000,"policies":["old"],"values":{"account":"legacy"}},"xolotl":{"keyPolicy":"legacy","keyName":"key"}}`
-	h := newHost(t, "bound", "renamed", "plain")
+	h := newHost(t, "bound", "renamed", "plain", "unread")
+	h.unreadable[h.folder("unread")] = true
 	h.define("bound", "container-bound", block)
 	h.define("renamed", "container-new", block)
 	h.undivided(func(tx store.UndividedTx) error {
-		err := errors.Join(tx.AddWorkspace("bound"), tx.AddWorkspace("renamed"), tx.AddWorkspace("plain"),
-			tx.HoldName("bound", "container-bound", sampleAgent, true), tx.HoldName("renamed", "container-old", sampleAgent, true))
+		err := errors.Join(tx.AddWorkspace("bound"), tx.AddWorkspace("renamed"), tx.AddWorkspace("plain"), tx.AddWorkspace("unread"),
+			tx.HoldName("bound", "container-bound", sampleAgent, true), tx.HoldName("renamed", "container-old", sampleAgent, true),
+			tx.HoldName("unread", "container-unread", sampleAgent, true))
 		return err
 	})
 	u, err := store.OpenUndivided(h.controller())
@@ -163,6 +166,7 @@ func TestADeclaredSelectionIsTakenOrWaitsForTheBinding(t *testing.T) {
 		"bound":   {Policies: []string{"workspace"}, Key: "legacy/key"},
 		"renamed": {Policies: []string{"old", "workspace"}, Imported: true, Key: "legacy/key"},
 		"plain":   {Policies: []string{"workspace"}, Imported: true},
+		"unread":  {Policies: []string{"workspace"}},
 	} {
 		got, err := d.decided.Selection(t.Context(), name)
 		if err != nil || !slices.Equal(got.Policies, want.Policies) || got.Imported != want.Imported || got.Key != want.Key {

@@ -671,7 +671,7 @@ func (o Options) importSelections(ctx context.Context, data *store.Undivided, st
 			if err != nil {
 				return err
 			}
-			def, _ := o.Runtime.Definition(folder)
+			def, unread := o.Runtime.Definition(folder)
 			if err := still(); err != nil {
 				return err
 			}
@@ -685,8 +685,11 @@ func (o Options) importSelections(ctx context.Context, data *store.Undivided, st
 			if key != nil {
 				declared.Key = (*store.HeldKey)(key)
 			}
-			bound := def.Block != nil && def.ContainerName != "" &&
-				slices.ContainsFunc(holding.Names, func(n store.HeldName) bool { return n.Current && n.Name == def.ContainerName })
+			// A definition that cannot be read does not say that it declares nothing, so what
+			// the binding holds is asked for then too.
+			bound := slices.ContainsFunc(holding.Names, func(n store.HeldName) bool {
+				return n.Current && (unread != nil || def.Block != nil && n.Name == def.ContainerName)
+			})
 			if err := tx.ImportSelection(name, declared, bound); err != nil {
 				return err
 			}

@@ -82,6 +82,7 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | --- | --- | --- |
 | A workspace's folder | It is not in the one opened root that is the host's. | The data end the workspace. A delete skips the backup and the removal. |
 | The host's root in a folder | It is not the folder that the data know, and no known workspace in it has `.git/HEAD` as a regular file. Docker makes folders for missing bind mounts, never files. | Nothing is concluded from it and no job runs. |
+| A declaration in the definition | The definition was read whole, and has no `customizations.menagerie`. One that is missing or cannot be read fails the job with the reader's error. | A start unbinds the names and revokes the keys that the workspace no longer declares. |
 | The mounts of a Compose project | Nothing. A project that does not load may still need a file that `initializeCommand` makes. | The check of the host leaves its mounts out, and Docker decides. Nothing is unbound or revoked. |
 | The applied record, before a delete | The file is not there. Any other error fails the delete before it removes something. | The delete makes no backup. |
 | The applied record, elsewhere | Nothing. It is reported as not known. | The controller keeps the applied version that it has. |

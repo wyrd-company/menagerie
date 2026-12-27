@@ -207,16 +207,21 @@ func (s *Steps) Create(ctx context.Context, folder string, p devcontainer.Progre
 type bringKind struct {
 	rebuild bool
 	save    func(context.Context) error
+	// unread is why the definition cannot be read. The job then starts nothing: a
+	// definition that cannot be read declares nothing that a job may act on, and a later look
+	// at it could find one whose names and keys would be taken for retired.
+	unread error
 }
 
 func (s *Steps) run(ctx context.Context, folder string, p devcontainer.Progress, kind bringKind) error {
 	if err := s.refuseRemoving(ctx, folder, p); err != nil {
 		return err
 	}
-	declaration, err := s.declaration(folder, p)
+	declaration, unread, err := s.declaration(folder, p)
 	if err != nil {
 		return err
 	}
+	kind.unread = unread
 	// A job without a declaration can retire the current binding too. Neither path
 	// may write or unbind anything before the controller has its selection.
 	if err := s.imported(ctx, filepath.Base(folder)); err != nil {
@@ -265,30 +270,30 @@ func (e *AfterStartError) Error() string {
 }
 func (e *AfterStartError) Unwrap() error { return e.Err }
 
-// declaration reads a workspace's declaration. A definition that cannot be
-// read has none here, and the runtime's start reports it.
-func (s *Steps) declaration(folder string, p devcontainer.Progress) (*Declaration, error) {
+// declaration reads a workspace's declaration, nil for a definition that has none. unread is
+// why the definition cannot be read, which says nothing of what it declares.
+func (s *Steps) declaration(folder string, p devcontainer.Progress) (declaration *Declaration, unread, err error) {
 	if err := p.Here(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	def, unread := s.opts.Runtime.Definition(folder)
 	if err := p.Here(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if unread != nil || def.Block == nil {
-		return nil, nil
+		return nil, unread, nil
 	}
 	if err := p.Phase("read-definition"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	declaration, err := Parse(def)
+	declaration, err = Parse(def)
 	if err != nil {
-		return nil, &jobs.Failure{Kind: KindInvalid, Err: err}
+		return nil, nil, &jobs.Failure{Kind: KindInvalid, Err: err}
 	}
 	for _, name := range declaration.Ignored {
 		fmt.Fprintln(p.Log(""), "ignoring legacy customizations.menagerie."+name+"; Menagerie supplies the workspace policies, values and key")
 	}
-	return declaration, nil
+	return declaration, nil, nil
 }
 
 func (s *Steps) plain(ctx context.Context, folder string, p devcontainer.Progress, kind bringKind) error {
@@ -299,6 +304,12 @@ func (s *Steps) plain(ctx context.Context, folder string, p devcontainer.Progres
 		if err := kind.save(ctx); err != nil {
 			return err
 		}
+	}
+	if kind.unread != nil {
+		if err := p.Phase("read-definition"); err != nil {
+			return err
+		}
+		return kind.unread
 	}
 	if !kind.rebuild {
 		retired, err := s.retiredContainer(ctx, folder)
