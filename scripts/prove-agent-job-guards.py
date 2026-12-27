@@ -24,6 +24,7 @@ NAMES = CONTROLLER + "/names.go"
 REPORTS = CONTROLLER + "/reports.go"
 ALERTS = "backend/internal/alerts"
 LIFE = CONTROLLER + "/life.go"
+ASSIGNER = CONTROLLER + "/assigner.go"
 COPY = CONTROLLER + "/job.go"
 CLOCK = CONTROLLER + "/clock.go"
 ALERTING = CONTROLLER + "/alerts.go"
@@ -174,6 +175,7 @@ MUTANTS = [
     ("alone", QUEUE, "q != nil && q.rootless {", "q != nil {", RETURNED),
     ("also-when-it-is-back-before-the-refusal", QUEUE, "q.rootless && q.back {", "false && q.back {", RETURNED),
     ("and-one-whose-job-lost-the-root", LIFE, "x.lostRoot() {\n", "false && x.lostRoot() {\n", RETURNED),
+    ("nothing-starts-by-itself-before-the-first-assignments", COMMANDS, "command.Queued && p != nil {", "false && p != nil {", "TestPoliciesWaitForTheFirstAssignments"),
     ("who-waits-for-an-unsent-job-hears-of-the-host", LIFE, "\t\tif from.unsent(x.h) {\n\t\t\tjob.refusal = ErrOffline\n\t\t}\n", "", TABLE),
     ("an-outdated-command-is-unsent-again", LIFE, "\t\tif s == sent {\n\t\t\treturn chosen\n\t\t}\n", "", TABLE),
     ("nothing-is-sent-for-an-ended-job", LIFE, "\tif x.h == isSent && from.over() {\n\t\treturn false\n\t}\n", "", "TestACommandOfAJobThatEndedIsNotSentAgain"),
@@ -202,10 +204,12 @@ MUTANTS = [
     ("a-delivery-does-not-wait-for-a-record", WEBHOOK, "recording.Go(func() { a.attempted(w.stop) })", "a.attempted(w.stop)", "TestABusyDatabaseSendsNoAlertTwice", CONTROLLER),
     ("a-dropped-alert-was-not-attempted", WEBHOOK, "\t\tif w.stop.Err() == nil {\n", "\t\tif true {\n", "TestAnAlertSaysOnceItsDeliveryWasTried"),
     ("the-queue-is-bounded", WEBHOOK, "make(chan queued, QueueSize)", "make(chan queued, 10*QueueSize)", "TestAlertsThatFoundTheQueueFullAreSentByTheNextController", CONTROLLER),
-    ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), ids)", "c.opts.Data.KeepJobs(ctx, s.Host(), nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
-    ("records-go-with-the-agents-process", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), ids)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
-    ("a-late-record-goes-with-the-next-process", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), ids)", "error(nil)", "TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext"),
-    ("an-alert-is-remembered-while-the-controller-runs", SESSIONS, "\tif err := c.opts.Data.KeepJobs(ctx, s.Host(), ids); err", "\tc.mu.Lock()\n\tclear(c.raised)\n\tc.mu.Unlock()\n\tif err := c.opts.Data.KeepJobs(ctx, s.Host(), ids); err", "TestAReplacedAgentsHeldResultSendsNoAlertTwice"),
+    ("alerts-are-kept-while-the-agent-knows-the-job", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID)", "c.opts.Data.KeepJobs(ctx, s.Host(), \"\")", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("records-go-with-the-agents-process", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID)", "error(nil)", "TestAnAlertIsRecordedOnceItWasAttempted"),
+    ("a-late-record-goes-with-the-next-process", SESSIONS, "c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID)", "error(nil)", "TestARecordThatComesAfterItsAgentWasReplacedIsPrunedByTheNext"),
+    ("an-alert-is-remembered-while-the-controller-runs", SESSIONS, "\tif err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID); err", "\tc.mu.Lock()\n\tclear(c.raised)\n\tc.mu.Unlock()\n\tif err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID); err", "TestAReplacedAgentsHeldResultSendsNoAlertTwice"),
+    ("what-a-session-records-as-it-starts-is-of-its-process", LIFE, "c.alert(job.host, job.process, a)", "c.alert(job.host, \"\", a)", "TestWhatIsRecordedAsASessionStartsStays"),
+    ("so-is-what-became-of-a-request", ASSIGNER, "Process: process, ", "", "TestWhatIsRecordedAsASessionStartsStays"),
     ("only-a-failure-is-alerted", COPY, "if data.State == jobs.Failed {", "if true {", "TestAnAlertIsSentOnceForAJob"),
     # The time a job ran.
     ("the-start-is-the-first-events", COPY, "\t\tj.created = event.At\n", "\t\tj.created = time.Now()\n", "TestARestartedControllerGetsTheJobsBack"),

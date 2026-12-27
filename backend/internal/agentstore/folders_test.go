@@ -354,7 +354,7 @@ func TestAnOperatorAcceptsAnotherRoot(t *testing.T) {
 		r.looks("the disk", false)
 		r.is("mountpoint")
 		r.looks("the folder below the disk, once more", true)
-		if _, err := r.s.See(t.Context(), r.root); !strings.Contains(err.Error(), "older than the last look at the right folder") {
+		if _, err := r.s.See(t.Context(), r.root); err == nil || !strings.Contains(err.Error(), "older than the last look at the right folder") {
 			t.Errorf("the error is %v", err)
 		}
 		must(t, os.Remove(filepath.Join(r.path, file)), os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
