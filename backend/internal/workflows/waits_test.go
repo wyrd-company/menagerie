@@ -85,6 +85,8 @@ type waiting struct {
 	// declares says that the template's definition declares a name and a key.
 	declares bool
 	docker   *sampleDocker
+	// place is that of the last job.
+	place jobs.Place
 }
 
 // block is the declaration of a workspace that has one.
@@ -98,7 +100,13 @@ func newWaiting(t *testing.T, declares bool) *waiting {
 		places := opts.Place
 		opts.Place = func(ctx context.Context, name, operation string) (jobs.Place, error) {
 			w.pass("its turn")
-			return places(ctx, name, operation)
+			place, err := places(ctx, name, operation)
+			if err == nil {
+				w.waits.mu.Lock()
+				defer w.waits.mu.Unlock()
+				w.place = place
+			}
+			return place, err
 		}
 		wyrwood := &sampleWyrwood{waits: w.waits, docker: w.docker, bound: map[string]operator.Binding{}}
 		steps := provisioning.New(provisioning.Options{
@@ -541,8 +549,10 @@ func (w *waiting) goes() {
 }
 func (w *waiting) comes() {
 	w.t.Helper()
-	// The path is looked at meanwhile.
-	time.Sleep(20 * agentstore.WatchEvery)
+	// The path is looked at meanwhile, which can take longer on a busy machine than a test has.
+	if w.place != nil {
+		_ = w.place.Here()
+	}
 	if err := errors.Join(os.Rename(w.root, w.other()), os.Rename(w.away(), w.root)); err != nil {
 		w.t.Error(err)
 	}
