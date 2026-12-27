@@ -275,10 +275,10 @@
 //
 // A workspace whose data is found is a discovery: the data has its host, what its
 // applied record says and what its agent named, and no backup repository. When a name
-// becomes free while a host has something of it, the workspace there is found, that of the first host
-// in name order when there are several. Until then it is a folder whose name another
-// host has. No assignment of its host names it, so that nothing there commits it,
-// backs it up or applies policies to it.
+// becomes free while a host has something of it, the workspace there is found, that of
+// the first host in name order when there are several. Until then it is a folder whose
+// name another host has. No assignment of its host names it, so that nothing there
+// commits it, backs it up or applies policies to it.
 //
 // A create never began when its agent refused the command, when the command was not sent,
 // or when it ended because someone else had made the folder. It also never began when an
@@ -312,7 +312,8 @@
 // and the answer to the document does not wait for the controller's to the job, so
 // neither waits for the other. When the session ends at any point between, the agent asks
 // again in the next one: the record is there, so nothing is recorded twice, and the
-// document is sent again before the answer. A job whose record is there has succeeded, however it ends.
+// document is sent again before the answer. A job whose record is there has succeeded,
+// however it ends.
 //
 // # The database
 //

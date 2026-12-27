@@ -212,13 +212,20 @@ func TestAnAssignmentHoldsAsTheJobTakesTheSlot(t *testing.T) {
 	}, func(r *rig) { r.assigned(at("alpha", "old")) })
 }
 
-// TestAnAssignmentThatCannotBeReadDecidesNothing has the host's data busy as a command
-// comes, for a while and until the session ends.
+// TestAnAssignmentThatCannotBeReadDecidesNothing has the host's data in use as a command
+// comes, by this process or by another, for a while and until the session ends.
 func TestAnAssignmentThatCannotBeReadDecidesNothing(t *testing.T) {
+	for name, holds := range map[string]func(r *rig) (release func()){"slow": (*rig).busy, "busy": (*rig).locked} {
+		t.Run(name, func(t *testing.T) { testAnAssignmentThatCannotBeRead(t, holds) })
+	}
+}
+
+func testAnAssignmentThatCannotBeRead(t *testing.T, holds func(r *rig) (release func())) {
 	inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting} }, func(r *rig) {
 		s := r.session()
 		asked := make(chan error, 1)
-		release := r.busy()
+		release := holds(r)
+		defer func() { release() }()
 		go func() { asked <- second(ask(r, s, start(jobA, "stop", "alpha"))) }()
 		time.Sleep(10 * time.Second)
 		if len(asked) > 0 {
@@ -228,7 +235,7 @@ func TestAnAssignmentThatCannotBeReadDecidesNothing(t *testing.T) {
 		if err := <-asked; err != nil {
 			r.Errorf("answered %v", err)
 		}
-		release = r.busy()
+		release = holds(r)
 		go func() { asked <- second(ask(r, s, start(jobB, "stop", "beta"))) }()
 		time.Sleep(10 * time.Second)
 		r.controller.End("host-a", agentprotocol.Replaced)

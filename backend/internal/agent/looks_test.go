@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
@@ -227,9 +228,22 @@ func TestALookThatHangsKeepsNothingElse(t *testing.T) {
 		if looks != 1 {
 			r.Errorf("%d looks run at once", looks)
 		}
+		waited := make(chan struct{})
+		for range 3 {
+			go func() { r.agent.Look(); waited <- struct{}{} }()
+			synctest.Wait()
+		}
 		close(let)
+		synctest.Wait()
+		for i := range 3 {
+			select {
+			case <-waited:
+			default:
+				r.Fatalf("%d of 3 who asked for a look meanwhile get none", 3-i)
+			}
+		}
 		r.wants("it answers", "alpha=no-container")
-		if looks != 2 {
+		if looks > 3 {
 			r.Errorf("%d looks ran", looks)
 		}
 	}, func(r *rig) {
@@ -240,9 +254,10 @@ func TestALookThatHangsKeepsNothingElse(t *testing.T) {
 
 // TestTheEndOfAJobComesAfterWhatItLeft cuts the connection at each point between the end of
 // a job's work and the event that says so. The host is reported before the slot is given
-// back, and in each session before the end: a controller never hears of the end first.
+// back, and in each session before the end: a controller never hears of the end first,
+// also when the inventory waits for another workspace.
 func TestTheEndOfAJobComesAfterWhatItLeft(t *testing.T) {
-	for _, point := range []string{"nowhere", "before the work ends", "as the host is looked at", "once it is reported"} {
+	for _, point := range []string{"nowhere", "before the work ends", "as the host is looked at", "once it is reported", "before a look at another workspace hangs"} {
 		t.Run("cut "+point, func(t *testing.T) {
 			inBubble(t, func(r *rig) agent.Operations {
 				return agent.Operations{"rebuild": func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
@@ -266,7 +281,12 @@ func TestTheEndOfAJobComesAfterWhatItLeft(t *testing.T) {
 					}
 				}
 				var slot []string
-				agent.Hang(r.agent, func(string) {
+				let := make(chan struct{})
+				defer close(let)
+				agent.Hang(r.agent, func(name string) {
+					if name == "beta" {
+						<-let
+					}
 					if _, busy := r.jobs.Active("alpha"); busy {
 						slot = append(slot, "looked at in the slot")
 					}
@@ -276,6 +296,9 @@ func TestTheEndOfAJobComesAfterWhatItLeft(t *testing.T) {
 				})
 				switch point {
 				case "before the work ends":
+					cut()
+				case "before a look at another workspace hangs":
+					r.makes("beta")
 					cut()
 				case "once it is reported":
 					agent.Reported(r.agent, cut)
@@ -300,6 +323,9 @@ func TestTheEndOfAJobComesAfterWhatItLeft(t *testing.T) {
 					r.Fatal(err)
 				}
 				got := said(r.reports())
+				if point == "before a look at another workspace hangs" && got != "alpha=running, alpha ended" {
+					r.Errorf("before its inventory the next session hears %q", got)
+				}
 				if ended, running := strings.Index(got, "alpha ended"), strings.Index(got, "alpha=running"); ended < 0 || running < 0 || running > ended {
 					r.Errorf("the next session hears %q", got)
 				}

@@ -36,6 +36,31 @@
 // names. An event can thereby be sent twice, and events after a gap can come
 // before those that fill it: the controller takes a job's next event and no
 // other, and whatever it left out follows.
+//
+// # What is on the host
+//
+// The agent reports what its host has of each workspace: of all of them once a session
+// has opened, and of one again when that has changed. A workspace is looked at when a job
+// on it ends, when Docker Engine tells of its container and when its folder appears or
+// goes, for which the workspace root is listed again and again.
+//
+//   - What a job left is reported before the job gives back its workspace's slot, and in
+//     each session before its end is sent, also when the inventory still waits for
+//     another workspace.
+//   - A report says only what the host answered. A workspace root that cannot be listed
+//     gives no inventory, and a folder or a Docker Engine that does not answer gives the
+//     state unknown.
+//   - A look that hangs holds up nothing but the looks at the same workspace, of which
+//     there is one at a time.
+//
+// # What the controller decides
+//
+// The agent stores the assignments of the controller as they come, without a
+// workspace's slot, and works from them when it starts a job itself. A job that has
+// moved a workspace's backups asks the controller to record that, in each session until
+// it answers, and keeps the slot so long. That it asks is stored first. A process that
+// starts without the answer does not commit or back up the workspace, and takes no
+// command for it, until the assignments of its first session say where its backups go.
 package agent
 
 import (

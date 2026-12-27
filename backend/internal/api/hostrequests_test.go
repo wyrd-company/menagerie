@@ -792,6 +792,11 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	default:
 		t.Fatal("the policy edit did not start an apply job")
 	}
+	// The host of a create is not that of another workspace. While there are several, a
+	// request cannot say yet which it is for.
+	f.register(t)
+	resp, body = f.do(t, http.MethodPost, "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample","policies":["only-a"]}`)
+	assertRefusal(t, resp.StatusCode, body, 404, "workspace-not-found", "", "workspace not found: new")
 }
 
 // TestACreatesPoliciesAreThoseOfItsHostsGrant creates a workspace with what the grant of its

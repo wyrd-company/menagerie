@@ -431,13 +431,7 @@ func TestAReturnToTheEarlierReleaseAndBack(t *testing.T) {
 	if err := h.started("").close(); err != nil {
 		t.Fatal(err)
 	}
-	// As the documentation says, but with a copy of the copy.
-	for _, of := range []string{"", "-wal", "-shm"} {
-		if err := os.Remove(h.controller() + of); err != nil && !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
-	}
-	h.copy(h.controller()+".before-split", h.controller())
+	h.returns()
 	if v := version(t, h.controller()); v != 8 {
 		t.Fatalf("the earlier release finds schema version %d", v)
 	}
@@ -463,6 +457,39 @@ func TestAReturnToTheEarlierReleaseAndBack(t *testing.T) {
 		t.Error("the agent's database of the first upgrade is not kept")
 	}
 	h.logged("the agent's database of an earlier upgrade is kept as " + h.agent() + ".replaced")
+}
+
+// returns goes back to the earlier release, as the documentation says but with a copy of
+// the copy.
+func (h *host) returns() {
+	h.t.Helper()
+	for _, of := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(h.controller() + of); err != nil && !errors.Is(err, os.ErrNotExist) {
+			h.t.Fatal(err)
+		}
+	}
+	h.copy(h.controller()+".before-split", h.controller())
+}
+
+// TestAPartOfAnUnfinishedDivisionIsWrittenAnew stops a division once the agent's part is
+// written, goes back to the earlier release, which then releases a name, and upgrades
+// again: the part has what that release left, and no more.
+func TestAPartOfAnUnfinishedDivisionIsWrittenAnew(t *testing.T) {
+	h := released(t, "0.6.2-states")
+	h.killedAt(stepWritten)
+	h.returns()
+	db := open(t, h.controller())
+	if _, err := db.Exec(`DELETE FROM container_names WHERE name = 'retiring-old'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := before(t, h.controller())
+	if err := h.started("").close(); err != nil {
+		t.Fatal(err)
+	}
+	compare(t, after(t, h), want)
 }
 
 // TestACopyIsMadeOnce starts again and again, also after a stop: the copy is that of the

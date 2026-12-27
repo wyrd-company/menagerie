@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -237,6 +238,19 @@ func (r *rig) reports() []agentprotocol.Report {
 	return all
 }
 
+// locked has another process hold the agent's data, so that every look at it fails, until
+// release is called.
+func (r *rig) locked() (release func()) {
+	r.Helper()
+	db, err := sql.Open("sqlite", "file:"+r.data.Path()+"?_txlock=immediate")
+	if err != nil {
+		r.Fatal(err)
+	}
+	tx, err := db.Begin()
+	r.ok(err)
+	return sync.OnceFunc(func() { r.ok(tx.Rollback(), db.Close()) })
+}
+
 // busy has the agent's data held by someone else until release is called.
 func (r *rig) busy() (release func()) {
 	held, let := make(chan struct{}), make(chan struct{})
@@ -246,5 +260,5 @@ func (r *rig) busy() (release func()) {
 		_ = r.data.Update(context.Background(), func(*agentstore.Tx) error { close(held); <-let; return nil })
 	}()
 	<-held
-	return func() { close(let); <-done }
+	return sync.OnceFunc(func() { close(let); <-done })
 }

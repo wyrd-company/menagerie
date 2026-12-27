@@ -188,10 +188,10 @@ type workspaceRow struct {
 	ActiveJob    *activeJob `json:"activeJob"`
 }
 
-// errDockerUnavailable says that a host's Docker Engine does not answer its agent, so
-// that the state of its containers is not known.
+// errDockerUnavailable says that a host's Docker Engine, or its workspace root, does not
+// answer its agent, so that the state of its workspaces is not known.
 func errDockerUnavailable(host string) error {
-	return refuse(http.StatusServiceUnavailable, "docker-unavailable", "Docker Engine on host %s does not answer", host)
+	return refuse(http.StatusServiceUnavailable, "docker-unavailable", "Docker Engine or the workspace root of host %s does not answer", host)
 }
 
 // listWorkspaces lists each workspace as its host last reported it: those with a

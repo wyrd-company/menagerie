@@ -316,16 +316,27 @@ func steps() []step {
 			return true
 		}},
 		{"the controller starts again, and nobody names its job", controllertest.Host, true, func(n *naming) bool {
-			n.stopController()
-			n.startController()
+			n.starts()
 			for _, host := range bothHosts {
-				n.peers[host].network.Reach(n.hosts)
 				n.peers[host].returns()
 			}
 			if n.state == "creating" {
 				n.happens(controllertest.Host, func(a *account) { a.follows("its create never began", a.have[a.on]) })
 			}
 			n.create = ""
+			return true
+		}},
+		{"the controller starts again, and its job is named", controllertest.Host, true, func(n *naming) bool {
+			if !n.creates() {
+				return false
+			}
+			n.starts()
+			job := agentprotocol.Job{JobID: n.create, Workspace: sample, Operation: "create", LastEventID: 1}
+			n.peers[controllertest.Host].returns(job)
+			// Its agent has begun it, also when this controller never heard of that.
+			n.event(1, "state", running)
+			n.shown = true
+			n.peers[otherHost].returns()
 			return true
 		}},
 	}
@@ -336,6 +347,18 @@ func steps() []step {
 			}
 			n.ends(data)
 			n.happens(controllertest.Host, func(a *account) { a.follows("its create ended", a.have[controllertest.Host]) })
+			return true
+		}})
+	}
+	for _, has := range presences {
+		out = append(out, step{"the controller and " + controllertest.Host + ", which has " + has + ", start again", controllertest.Host, true, func(n *naming) bool {
+			n.starts()
+			p := n.peers[controllertest.Host]
+			p.restarts()
+			p.inventories(has)
+			n.connects(controllertest.Host, has, true)
+			n.create = ""
+			n.peers[otherHost].returns()
 			return true
 		}})
 	}
@@ -375,6 +398,16 @@ func steps() []step {
 		}
 	}
 	return out
+}
+
+// starts starts the controller again. The agents have not connected to it yet.
+func (n *naming) starts() {
+	n.stopController()
+	n.startController()
+	for _, p := range n.peers {
+		p.cut()
+		p.network.Reach(n.hosts)
+	}
 }
 
 // last is the job of the create that the agent is asked for.

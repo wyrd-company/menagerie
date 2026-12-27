@@ -196,6 +196,10 @@ func TestARefusedRecordStaysRefused(t *testing.T) {
 					m.Errorf("the host backs up to %s", got)
 				}
 				m.whole(m.job)
+				m.stopController()
+				m.startController()
+				m.connect()
+				m.whole(m.job)
 				if job, _ := m.hosts.Get(m.job); job.Snapshot().State != jobs.Failed {
 					m.Errorf("the job is %s", text(job.Snapshot()))
 				}
@@ -420,6 +424,28 @@ func TestADocumentThatCannotBeSentIsTriedWithPauses(t *testing.T) {
 		}
 		if tries := p.assigned.Revision - before; tries < 2 || tries > 20 {
 			r.Errorf("the document that is sent is the %dth", tries)
+		}
+	})
+}
+
+// TestADocumentThatTheAgentDidNotStoreIsSentAgain has the agent fail at the assignments, which
+// then say nothing new.
+func TestADocumentThatTheAgentDidNotStoreIsSentAgain(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		failures := 3
+		p.assigns = func(assign agentprotocol.Assign) (agentprotocol.Result, error) {
+			if failures--; failures >= 0 {
+				return nil, errors.New("the disk is full")
+			}
+			p.assigned = assign
+			return agentprotocol.AssignResult{Revision: assign.Revision}, nil
+		}
+		r.has(mine)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if a := p.assigned.Assignments; len(a) != 1 || a[0].Workspace != mine || failures != -1 {
+			r.Errorf("after %d failures the agent has %s", 3-failures, text(a))
 		}
 	})
 }
