@@ -74,7 +74,8 @@ func (a *Agent) began(job *jobs.Job) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.open {
+	// started may have found the job in the engine's list before this was called.
+	if c.open && c.senders[job.ID()] == nil {
 		c.send(job, 0)
 	}
 }

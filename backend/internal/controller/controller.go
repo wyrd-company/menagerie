@@ -9,13 +9,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -26,17 +25,15 @@ import (
 var ErrOffline = errors.New("the host is not connected")
 
 // Alerts tells someone about a job. Its methods are called in the order of what
-// raised the alerts of a job. They must not block. attempted is called once the
-// delivery was tried, whatever came of it, and never for an alert that is dropped
-// before: such an alert is raised again by the next controller that gets the
-// job's events. It records the attempt and returns when that is done or its context
-// ends, so whoever stops sending gives it the time that is left.
+// raised the alerts of a job, while a lock of it is held. They must not block. An
+// alert that is dropped before its delivery is asked anything is raised again by the
+// next controller that gets the job's events.
 type Alerts interface {
 	// JobFailed is called for a job that ended failed.
-	JobFailed(snap jobs.Snapshot, attempted func(context.Context))
+	JobFailed(snap jobs.Snapshot, delivery alerts.Delivery)
 	// JobLongRunning is called for a job whose running time passed
 	// Options.LongRunning.
-	JobLongRunning(snap jobs.Snapshot, attempted func(context.Context))
+	JobLongRunning(snap jobs.Snapshot, delivery alerts.Delivery)
 }
 
 // Options compose a Controller.
@@ -69,7 +66,6 @@ type Controller struct {
 	// requests has the function of each kind of request an agent makes.
 	requests agentsession.Requests
 	policies *policies
-	alerts   *ledger
 	// running are the goroutines that spawn began.
 	running sync.WaitGroup
 
@@ -90,7 +86,7 @@ func New(ctx context.Context, opts Options) *Controller {
 	}
 	c := &Controller{ctx: ctx, opts: opts, requests: agentsession.Requests{}, lastCredentials: map[string]agentprotocol.CredentialsResult{},
 		arrived: make(chan struct{}), hosts: map[string]*presence{}, jobs: map[string]*Job{}}
-	c.policies, c.alerts = &policies{c: c, queued: map[string]*queued{}}, newLedger(c)
+	c.policies = &policies{c: c, queued: map[string]*queued{}}
 	// Each kind of request gets its function here.
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
 		Version: opts.Version,
@@ -110,7 +106,7 @@ func New(ctx context.Context, opts Options) *Controller {
 func (c *Controller) Pipe(host string) agentsession.Dial { return c.sessions.Pipe(host) }
 
 // Wait waits, after the Controller's context ended, until every session has and
-// nothing but an alert's attempted uses the data any more.
+// nothing but an alert's delivery uses the data any more.
 func (c *Controller) Wait() {
 	c.sessions.Wait()
 	// spawn begins nothing from here on, and its lock says that nothing is half
@@ -185,10 +181,8 @@ func (c *Controller) starting(s *agentsession.Session) {
 	c.mu.Lock()
 	c.hosts[host] = p
 	c.mu.Unlock()
-	for _, job := range c.of(host) {
-		if job.process != p.process {
-			c.happen(job, happened{h: restarts})
-		}
+	for _, job := range c.those(func(job *Job) bool { return job.host == host && job.process != p.process }) {
+		c.happen(job, happened{h: restarts})
 	}
 	for _, named := range hello.Jobs {
 		h := isNamed
@@ -279,6 +273,8 @@ func (c *Controller) find(host, process, id, workspace string) *Job {
 	return job
 }
 
+// list puts a job in the list. Its lock is held, so that whoever finds it there
+// waits until it is what take makes it.
 func (c *Controller) list(job *Job) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -302,13 +298,15 @@ func (c *Controller) job(id string) (*Job, bool) {
 	return job, ok
 }
 
-func (c *Controller) all() []*Job {
+// those are the jobs in the list that which says. It sees only what never changes
+// of them.
+func (c *Controller) those(which func(*Job) bool) (out []*Job) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Collect(maps.Values(c.jobs))
-}
-
-// of are the jobs of a host.
-func (c *Controller) of(host string) []*Job {
-	return slices.DeleteFunc(c.all(), func(job *Job) bool { return job.host != host })
+	for _, job := range c.jobs {
+		if which(job) {
+			out = append(out, job)
+		}
+	}
+	return out
 }

@@ -3,6 +3,7 @@ package controller_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -375,15 +377,15 @@ func TestARecordEndsWithTheTimeItIsGiven(t *testing.T) {
 	}
 }
 
-// TestAnAlertThatFellDueAsTheControllerStopped has a job fail while the database is
-// slow, and the controller stop before it could look for the alert.
-func TestAnAlertThatFellDueAsTheControllerStopped(t *testing.T) {
+// TestAnAlertThatFellDueAsTheServiceStops has a job fail while the database is in use,
+// and the service stop before it was known whether the alert was sent.
+func TestAnAlertThatFellDueAsTheServiceStops(t *testing.T) {
 	for name, c := range map[string]struct {
 		busy time.Duration
 		want []string
 	}{
-		"and the database answers in time": {busy: 900 * time.Millisecond, want: []string{"failed rebuild other k"}},
-		"and the database answers later":   {busy: 3 * time.Second},
+		"and the database answers in time": {busy: 9 * time.Second, want: []string{"failed rebuild other k"}},
+		"and the database answers later":   {busy: 30 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			inBubble(t, func(r *rig) {
@@ -397,16 +399,53 @@ func TestAnAlertThatFellDueAsTheControllerStopped(t *testing.T) {
 				go func() { defer close(freed); time.Sleep(c.busy); over() }()
 				began := time.Now()
 				r.stopController()
-				if took := time.Since(began); took > time.Second {
-					r.Errorf("the controller stopped after %s", took)
+				r.webhook.Close()
+				if took := time.Since(began); took > 10*time.Second {
+					r.Errorf("the service stopped after %s", took)
 				}
 				<-freed
 				r.hears(c.want...)
-				dropped := slices.ContainsFunc(r.logged, func(line string) bool { return strings.Contains(line, "alert for job "+id+" dropped") })
+				dropped := slices.ContainsFunc(r.logged, func(line string) bool {
+					return line == "menagerie: job-failed alert for job "+id+" not delivered: shutting down"
+				})
 				if dropped != (len(c.want) == 0) {
 					r.Errorf("the log says that the alert is dropped: %v", dropped)
 				}
 			})
 		})
 	}
+}
+
+// TestTheQueueOfAlertsIsBoundedWhileTheDatabaseIsBusy raises more alerts than can
+// wait while it cannot be known whether the first was sent.
+func TestTheQueueOfAlertsIsBoundedWhileTheDatabaseIsBusy(t *testing.T) {
+	const raised = alerts.QueueSize + 10
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		p.quiet = true
+		over := r.occupied()
+		for i := range raised {
+			id := agentprotocol.NewID()
+			p.tells(id, mine, "rebuild", 1, "state", running)
+			p.tells(id, mine, "rebuild", 2, "result", result("failed", fmt.Sprint(i)))
+		}
+		dropped := 0
+		for _, line := range r.logged {
+			if strings.HasSuffix(line, fmt.Sprintf("dropped: %d alerts already wait", alerts.QueueSize)) {
+				dropped++
+			}
+		}
+		r.hears()
+		over()
+		// One is asked for, and as many wait as the queue has places.
+		heard := r.alerts()
+		if len(heard) != alerts.QueueSize+1 || dropped != raised-len(heard) {
+			r.Errorf("%d of %d alerts are sent, and the log has %d that are dropped", len(heard), raised, dropped)
+		}
+		for i, alert := range heard {
+			if alert != fmt.Sprintf("failed rebuild other %d", i) {
+				r.Fatalf("alert %d is %q", i, alert)
+			}
+		}
+	})
 }

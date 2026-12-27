@@ -103,7 +103,7 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 			return job
 		}
 	}
-	c.list(job)
+	// This also puts it in the list.
 	c.happen(job, happened{h: isAsked})
 	// Another process that connected before the job was in the list has not
 	// settled it.
@@ -267,24 +267,28 @@ func (c *Controller) Get(id string) (*Job, bool) {
 // List returns every job that is shown, newest first.
 func (c *Controller) List() []jobs.Snapshot {
 	out := []jobs.Snapshot{}
-	for _, job := range c.all() {
+	for _, job := range c.those(func(*Job) bool { return true }) {
 		if snap, known := job.look(); known {
 			out = append(out, snap)
 		}
 	}
-	slices.SortFunc(out, func(a, b jobs.Snapshot) int {
-		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(a.JobID, b.JobID))
-	})
+	slices.SortFunc(out, order)
 	return out
 }
 
 // Active returns the workspace's unfinished job, the newest when the end of the
-// one before it has not come yet.
+// one before it has not come yet. It looks at no job of another workspace: the
+// workspace list asks for each of its rows.
 func (c *Controller) Active(workspace string) (active jobs.Snapshot, ok bool) {
-	for _, snap := range c.List() {
-		if snap.Workspace == workspace && !snap.State.Terminal() {
-			return snap, true
+	for _, job := range c.those(func(job *Job) bool { return job.workspace == workspace }) {
+		if snap, known := job.look(); known && !snap.State.Terminal() && (!ok || order(snap, active) < 0) {
+			active, ok = snap, true
 		}
 	}
-	return jobs.Snapshot{}, false
+	return active, ok
+}
+
+// order sorts the newest job first.
+func order(a, b jobs.Snapshot) int {
+	return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(a.JobID, b.JobID))
 }

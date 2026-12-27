@@ -29,7 +29,8 @@
 //     came of cancelling it. An interview can end so by itself.
 //   - ended: its result has come, or none can come any more.
 //
-// Only Start makes a job asked, and only an agent makes one told. From shown on
+// Only Start makes a job asked, in the same step that puts it in the controller's
+// list: whatever finds it there finds it asked. Only an agent makes one told. From shown on
 // it makes no difference where a job came from. The API shows a job from shown
 // on, and in unanswered and ended it shows one that has ended.
 //
@@ -211,7 +212,9 @@
 //     was, and what comes meanwhile happens to it afterwards, in its order. Whoever
 //     sees the end can therefore use the name again.
 //   - A command waits until its assignment was read.
-//   - An alert waits until it is known whether its delivery was attempted before.
+//   - An alert waits until it is known whether its delivery was attempted before, and
+//     those behind it wait too. The queue has its limit all the same: an alert that
+//     finds it full is dropped, as one with no attempt.
 //
 // # Who owns what
 //
@@ -238,8 +241,9 @@
 // agent knows the job, so that a controller that starts again and gets the job's
 // events again does not send it again. An alert that was dropped before any
 // attempt has no record and is sent then. A controller that stops between the
-// attempt and the record sends it twice: when it stops, the record gets what is left
-// of the time that the alerts are given to be sent.
+// attempt and the record sends it twice. When it stops, the alerts that wait are given
+// a time to be sent, and the look for a record and the record itself get what is left
+// of that.
 //
 // # The time a job ran
 //

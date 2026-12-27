@@ -1068,7 +1068,11 @@ validation-criteria: >-
   sent once. The documentation of the `controller` package has a table of what
   happens to a job in each state, and its tests run each row of it, each row again
   while the database is busy and while it is slow, and each two rows that can follow
-  one another.
+  one another. Where the first of two releases a create's name they run once more
+  while the database is busy until both have happened. The two rows that cannot follow
+  one another are listed in the test with the reason, and any other that does not
+  happen fails it. A test keeps the jobs of 39 workspaces from being read and asks for
+  the unfinished job of another.
   `scripts/prove-agent-job-guards.py` breaks each guard of these in turn and
   requires a test to fail. `go test ./backend/cmd/menagerie/` runs a
   start whose `initializeCommand` hangs past a 100 ms phase limit through

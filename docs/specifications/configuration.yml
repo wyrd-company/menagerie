@@ -128,10 +128,11 @@ description: >-
   raised while the queue is full is dropped with a log line. Each alert
   gets one attempt with a 10 second time limit, and a second one only when the
   service stopped before it recorded the first; a redirect ends the
-  attempt and is not followed. At shutdown the service waits at most
-  one second for the database to say whether the last alerts were sent before, and
-  then at most 10 seconds for the queue and for the record of each attempt, and logs
-  each alert it drops. An alert dropped
+  attempt and is not followed. When it is an alert's turn the service first asks its
+  database whether it was sent before, and while the database is busy that alert and
+  those behind it wait in the queue. At shutdown the service waits at most
+  10 seconds for the queue, the database's answers and the record of each attempt
+  included, and logs each alert it drops. An alert dropped
   without an attempt is raised again when the service starts again and the job's
   agent still knows the job. A failed attempt
   writes one line to the service log that names only the failure:

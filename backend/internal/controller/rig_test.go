@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -40,6 +42,9 @@ type rig struct {
 	jobs          *jobs.Manager
 	stopAgent     func()
 	controllerOff bool
+
+	// webhook sends the alerts, whichever controller runs.
+	webhook *alerts.Webhook
 
 	mu sync.Mutex
 	// heard is what a webhook would hear, "event job".
@@ -117,12 +122,16 @@ func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 			t.Fatal(err)
 		}
 		r := &rig{T: t, data: data, network: &controllertest.Network{}, watch: watch, folders: map[string]bool{}, scripts: map[string]chan func(*jobs.Run) (bool, error){}}
+		if r.webhook, err = alerts.New(alerts.Options{URL: "https://hook.example.test", Origin: "https://menagerie.example.test", Logf: r.logs, Transport: hearing{r}}); err != nil {
+			t.Fatal(err)
+		}
 		defer func() {
 			for _, stop := range r.stopPeers {
 				stop()
 			}
 			r.stopController()
 			r.stopAgent()
+			r.webhook.Close()
 			if err := data.Close(); err != nil {
 				t.Error(err)
 			}
@@ -407,40 +416,52 @@ func (r *rig) hears(want ...string) {
 	}
 }
 
-// hearing records the alerts.
+// hearing gives the alerts to the rig's webhook, but for what the test keeps back.
 type hearing struct{ r *rig }
 
-func (h hearing) JobFailed(s jobs.Snapshot, attempted func(context.Context)) {
+func (h hearing) JobFailed(s jobs.Snapshot, delivery alerts.Delivery) {
 	if h.r.failing != nil {
 		h.r.failing()
 	}
-	kind := "without an error"
-	if s.Error != nil {
-		kind = s.Error.Kind
-	}
-	if h.hears(fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, kind), attempted) {
-		attempted(h.r.Context())
-	}
+	h.raise(h.r.webhook.JobFailed, s, delivery)
 }
 
-func (h hearing) JobLongRunning(s jobs.Snapshot, attempted func(context.Context)) {
-	if h.hears(fmt.Sprintf("long-running %s %s in %q", s.Operation, s.Workspace, s.Phase), attempted) {
-		attempted(h.r.Context())
-	}
+func (h hearing) JobLongRunning(s jobs.Snapshot, delivery alerts.Delivery) {
+	h.raise(h.r.webhook.JobLongRunning, s, delivery)
 }
 
-// hears says whether the attempt is to be recorded now.
-func (h hearing) hears(alert string, attempted func(context.Context)) bool {
+func (h hearing) raise(send func(jobs.Snapshot, alerts.Delivery), s jobs.Snapshot, delivery alerts.Delivery) {
+	h.r.mu.Lock()
+	deaf, unrecorded := h.r.deaf, h.r.unrecorded
+	h.r.mu.Unlock()
+	if deaf {
+		return
+	}
+	if unrecorded {
+		attempted := delivery.Attempted
+		delivery.Attempted = func(context.Context) {
+			h.r.mu.Lock()
+			defer h.r.mu.Unlock()
+			h.r.attempts = append(h.r.attempts, attempted)
+		}
+	}
+	send(s, delivery)
+}
+
+// RoundTrip is what the webhook's address hears.
+func (h hearing) RoundTrip(request *http.Request) (*http.Response, error) {
+	var a alerts.Payload
+	if err := json.NewDecoder(request.Body).Decode(&a); err != nil {
+		return nil, err
+	}
+	line := fmt.Sprintf("long-running %s %s in %q", a.Operation, a.Workspace, a.Phase)
+	if a.Event == alerts.EventJobFailed {
+		line = fmt.Sprintf("failed %s %s %s", a.Operation, a.Workspace, a.Error.Kind)
+	}
 	h.r.mu.Lock()
 	defer h.r.mu.Unlock()
-	if h.r.deaf {
-		return false
-	}
-	h.r.heard = append(h.r.heard, alert)
-	if h.r.unrecorded {
-		h.r.attempts = append(h.r.attempts, attempted)
-	}
-	return !h.r.unrecorded
+	h.r.heard = append(h.r.heard, line)
+	return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: request}, nil
 }
 
 // interviews is the agent's: an answer is given to the job of the workspace that

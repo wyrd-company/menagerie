@@ -27,6 +27,7 @@ const (
 // asks, and reads the events that came.
 type rig struct {
 	*testing.T
+	agent      *agent.Agent
 	jobs       *jobs.Manager
 	controller *agentsession.Controller
 	interviews *interviews
@@ -135,6 +136,7 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 			},
 			Assigned: r.assigned, Jobs: r.jobs, Operations: operations(r), Interviews: r.interviews, Logf: t.Logf,
 		})
+		r.agent = a
 		ended := make(chan struct{})
 		go func() { defer close(ended); a.Run(process, r.controller.Pipe("host-a")) }()
 		defer func() { end(); <-ended; r.controller.Wait(); r.jobs.Wait() }()
@@ -635,6 +637,25 @@ func TestAnAssignmentThatCannotBeReadDecidesNothing(t *testing.T) {
 		r.mu.Unlock()
 		if _, err := ask(r, s, start(jobB, "stop", "beta")); err != nil {
 			r.Errorf("the command again: %v", err)
+		}
+	})
+}
+
+// TestAJobHasOneSender has the engine tell the agent of a job that the session found in
+// the engine's list before.
+func TestAJobHasOneSender(t *testing.T) {
+	inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting} }, func(r *rig) {
+		if _, err := ask(r, r.session(), start(jobA, "stop", "alpha")); err != nil {
+			r.Fatal(err)
+		}
+		r.again()
+		job, _ := r.jobs.Get(jobA)
+		r.agent.Began(job)
+		before := len(r.got())
+		close(r.release)
+		r.jobs.Wait()
+		if sent := r.got()[before:]; len(sent) != 1 || sent[0].Event.Type != jobs.EventResult {
+			r.Errorf("the end is sent as %+v", sent)
 		}
 	})
 }

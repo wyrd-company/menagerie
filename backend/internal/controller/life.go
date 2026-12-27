@@ -234,7 +234,9 @@ func (c *Controller) take(job *Job, x happened) bool {
 	if x.h == runsLong && job.judged(c.at(job)) {
 		raised = job.warn(job.ran + time.Since(job.open))
 	}
-	c.alerts.add(raised)
+	for _, a := range raised {
+		c.alert(a)
+	}
 
 	// Who waits.
 	if !from.known() && to == gone {
@@ -254,6 +256,7 @@ func (c *Controller) take(job *Job, x happened) bool {
 	// What the controller does now.
 	switch x.h {
 	case isAsked:
+		c.list(job)
 		job.created = time.Now()
 		c.spawn(func() { c.sendStart(job) })
 	case isOutdated:

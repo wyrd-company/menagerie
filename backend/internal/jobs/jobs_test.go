@@ -534,3 +534,35 @@ func TestAJobRestsOnWhatItsCallerFound(t *testing.T) {
 	}
 	m.Wait()
 }
+
+// TestAFreeSlotIsTaken has others wait for a workspace's slot while the job that has it
+// ends. Each is refused as busy until it has the slot, and for no other reason.
+func TestAFreeSlotIsTaken(t *testing.T) {
+	m := NewManager(t.Context(), Options{})
+	for i := range 500 {
+		release := make(chan struct{})
+		if _, err := m.Start("alpha", "stop", func(context.Context, *Run) error { <-release; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan error, 4)
+		for range cap(got) {
+			go func() {
+				for {
+					_, err := m.Start("alpha", "commit", func(context.Context, *Run) error { return nil })
+					var busy *BusyError
+					if !errors.As(err, &busy) {
+						got <- err
+						return
+					}
+				}
+			}()
+		}
+		close(release)
+		for range cap(got) {
+			if err := <-got; err != nil {
+				t.Fatalf("job %d: %v", i, err)
+			}
+		}
+		m.Wait()
+	}
+}

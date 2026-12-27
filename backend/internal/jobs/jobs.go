@@ -161,7 +161,7 @@ func (m *Manager) Start(workspace, operation string, runner Runner) (*Job, error
 
 // StartAs is Start for a job whose ID the caller chose, which no other job has.
 func (m *Manager) StartAs(id, workspace, operation string, runner Runner) (*Job, error) {
-	return m.StartAfter(m.Ended(workspace), id, workspace, operation, runner)
+	return m.start(nil, id, workspace, operation, runner)
 }
 
 // ErrMoved means that a job of the workspace has ended since its caller looked.
@@ -178,12 +178,18 @@ func (m *Manager) Ended(workspace string) int {
 // StartAfter is StartAs for a job that rests on what its caller found when Ended
 // gave ended. It is ErrMoved, and nothing starts, when that has changed.
 func (m *Manager) StartAfter(ended int, id, workspace, operation string, runner Runner) (*Job, error) {
+	return m.start(&ended, id, workspace, operation, runner)
+}
+
+// start takes the workspace's slot, when it is free and, unless after is nil, no job
+// has given it back since after of them had, and runs a job in it.
+func (m *Manager) start(after *int, id, workspace, operation string, runner Runner) (*Job, error) {
 	m.mu.Lock()
 	if current, ok := m.active[workspace]; ok {
 		m.mu.Unlock()
 		return nil, &BusyError{Workspace: workspace, ActiveJobID: current.id}
 	}
-	if m.ended[workspace] != ended {
+	if after != nil && m.ended[workspace] != *after {
 		m.mu.Unlock()
 		return nil, ErrMoved
 	}
