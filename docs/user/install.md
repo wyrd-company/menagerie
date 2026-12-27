@@ -127,7 +127,7 @@ Download both [compose.yml](examples/compose.yml) and [config.yml](examples/conf
 | `SSH_AUTH_SOCK=/run/wyrwood/ssh-agent.sock` | Required when using an SSH Git identity; omit when using only GitHub Apps. |
 | `config.yml` mounted read-only at `/etc/menagerie/config.yml` | Configuration read by both services. |
 | `SSL_CERT_FILE` and CA bundle mount | Optional; required for private Git servers signed by a private CA. |
-| Volume at `/var/lib/menagerie` | Stores `state/menagerie.db`, Toha's template cache, `/var/lib/menagerie/toha/session-key`, service home, and upgrade candidates. Back up this volume with the host. |
+| Volume at `/var/lib/menagerie` | Stores `state/menagerie.db` and `state/agent.db`, Toha's template cache, `/var/lib/menagerie/toha/session-key`, service home, and upgrade candidates. Back up this volume with the host. |
 | `restart: unless-stopped` | Restarts Menagerie when either service exits and lets Wyrwood recover it after host reboots. |
 | Port `8080` | Web UI and Workspace API; bind to a private address behind your HTTPS reverse proxy. |
 
@@ -159,7 +159,7 @@ Both services run as the owner of `workspace-root` (following symlinks if `works
 
 - The Wyrwood binding must grant an access group that this user belongs to.
 - `/etc/menagerie/config.yml` must be readable by this user.
-- `/var/lib/menagerie` must be a fresh empty volume or one written by this user, with real directories (not symlinks) for `toha`, `home`, `candidates`, `state`, and `provisioning`. If the owner of `workspace-root` changes, stop Menagerie and change ownership of `/var/lib/menagerie` and its contents to the new UID and GID (for example using `chown -R <uid>:<gid>` from a temporary container mounting `menagerie-data`) rather than removing the volume. Removing `menagerie-data` deletes `state/menagerie.db`, discarding registered templates, backup repository assignments, policy selections, and recorded Wyrwood bindings and Xolotl keys.
+- `/var/lib/menagerie` must be a fresh empty volume or one written by this user, with real directories (not symlinks) for `toha`, `home`, `candidates`, `state`, and `provisioning`. If the owner of `workspace-root` changes, stop Menagerie and change ownership of `/var/lib/menagerie` and its contents to the new UID and GID (for example using `chown -R <uid>:<gid>` from a temporary container mounting `menagerie-data`) rather than removing the volume. Removing `menagerie-data` deletes `state/menagerie.db` and `state/agent.db`, discarding registered templates, backup repository assignments, policy selections, and recorded Wyrwood bindings and Xolotl keys.
 
 ### Custom Git hosts and private certificates
 
@@ -190,6 +190,18 @@ volumes:
 Pull the target image tag and recreate the container. Running jobs end with the container, job history starts empty, and everyone signs in again; workspace folders, `.toha.json`, containers, Menagerie's SQLite state, and OIDC configuration remain intact.
 
 Always back up `/var/lib/menagerie` before upgrading. A release refuses to start on data written by a newer release, so rolling back requires the pre-upgrade backup.
+
+### Return to 0.6.2
+
+The first start of a release after `0.6.2` divides `state/menagerie.db` into two databases: `state/menagerie.db` keeps your registrations, settings and selections, and `state/agent.db` keeps what this host holds for each workspace. It needs no action, starts, stops or rebuilds no container, and completes at the next start if it is interrupted.
+
+Before it changes anything, that start keeps a copy of the earlier database as `state/menagerie.db.before-split`. To return to `0.6.2` without restoring a whole backup:
+
+1. Stop Menagerie.
+2. In `/var/lib/menagerie/state`, remove `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm`, then rename `menagerie.db.before-split` to `menagerie.db`. Keep its owner and mode.
+3. Start `0.6.2`.
+
+Changes you made in the newer release, such as registrations, policy selections and new workspaces' backup repositories, are not in the copy. When you upgrade again, Menagerie divides that database anew and keeps the earlier `agent.db` as `agent.db.replaced`.
 
 ### Roll back from 0.6.0 to 0.5.x
 

@@ -34,29 +34,31 @@ description: >-
   `running`, `stopped` or `no-container`. The service asks Docker only about
   root folders, so a container labelled for any other path, or without the
   label, never appears. Each folder is also joined to its workspace in
-  Menagerie's data, and gets one when it is first listed. A workspace in the
+  Menagerie's data, and gets one when its host first reports it. A workspace in the
   data whose folder is gone and that still holds a container name or a Xolotl
   key is listed too, in name order with the folders, with `state` `no-folder`
   and `containerId` null, so that a `delete` can remove what it holds; one
   that holds neither and that no create is making leaves the data.
+  The list has what each workspace's host last reported. Its agent lists the workspace root every two seconds and hears from Docker Engine of each container that changes, so a folder or a container that someone changed by hand shows as it is within seconds, and what a job left shows before the job has ended.
   `template` is the workspace's registered template, `{id, name}`, or null.
-  A folder listed for the first time joins the registered template whose
+  A folder reported for the first time joins the registered template whose
   source its applied record `.toha.json` names for the workspace's root; a
   workspace whose record names a source no registered template has keeps
   working, with `template` null, and joins its template when a manager
   registers that source. `backupRepository` is the registered backup
   repository the workspace backs up to, `{id, name, url}`, or null for a
   workspace Menagerie found with no recorded repository. `appliedVersion` is the template version last
-  applied to the workspace: the version its create generated, its last
-  upgrade applied or its last Apply branch's record gives. Every path that
-  takes `appliedVersion` from a workspace's applied record, a join
-  (registration, a folder listed for the first time, the templates import),
+  applied to the workspace, as its applied record says: its create, each
+  upgrade and each Apply branch write that record. Every path that
+  takes `appliedVersion` from a workspace's applied record, a report of its
+  host with another record than the last, a join
+  (registration, a folder reported for the first time),
   the first start's import of applied versions and Apply branch, follows
   one rule: the record's source must be the template's source and its
   commit a full Git object id, and the version is the template's found
   version whose tag is at that commit; when the record's ref is a version
   it must be that version, and when it is not and several tags share the
-  commit, the version is the newest of them. A join and the import leave
+  commit, the version is the newest of them. A report, a join and the import leave
   `appliedVersion` null when the record gives no version, keeping the
   record's commit only when its source is the template's and the commit is
   well formed, and the template's next version check completes it.
@@ -64,8 +66,8 @@ description: >-
   neither is known. `needsUpgrade` is true while the workspace
   has a template whose current version is newer than its `appliedVersion`,
   and false while `appliedVersion` is null.
-  `activeJob` names the workspace's unfinished job. When Docker cannot
-  answer, the request fails with `docker-unavailable` (503).
+  `activeJob` names the workspace's unfinished job. While Docker or the workspace
+  root cannot answer a workspace's agent, the request fails with `docker-unavailable` (503).
 
 
   `POST /api/workspaces/{name}/t3-code-pairing-tokens` mints a
@@ -137,9 +139,10 @@ description: >-
 
 
   `PUT /api/workspaces/{name}/policies` takes `policies` and its `revision`.
-  A pending selection is imported before checking the revision: an older
-  read is 409 `selection-changed`, and an unreadable Wyrwood during import
-  is 503 `wyrwood-unavailable` with nothing stored. Other errors are 400
+  While `selectionImported` is false the edit is 503 `wyrwood-unavailable` with
+  nothing stored: the workspace's host still has to read the selection from its
+  binding, which it asks Wyrwood for again each minute. The import changes the
+  revision, so an edit made from an older read is 409 `selection-changed` then. Other errors are 400
   `invalid-request`, 404 `workspace-not-found`, 409 `provisioning-unavailable`
   without Wyrwood, 422 `policy-required` naming a required policy removed,
   422 `policy-choice-required` naming a previously valid group made invalid,
@@ -439,11 +442,13 @@ description: >-
   branch to the destination without force, so a branch another writer made
   after `verify` is never overwritten, reads the destination's branch back,
   and requires it at the commit it pushed. Only then does `switch` record
-  the destination in Menagerie's data, and only while its id is still
-  registered at the URL the job checked. The record is the job's final
+  the destination in Menagerie's data, and only while a repository is
+  registered at the URL the job checked. The controller records it once,
+  however often the job has to ask, and the job ends once its host knows the
+  repository; while the connection to the controller is away it waits. The record is the job's final
   step: a job past its time limit times out before it and records nothing,
   and no limit counts while it is made, so a record that commits decides the outcome
-  and a recorded switch never ends `timed-out`. Every later backup, commit and Apply branch uses it. Any other failure is `backup-move-failed`. A failed move keeps
+  and a recorded switch never ends `timed-out`, nor `agent-restarted`. Every later backup, commit and Apply branch uses it. Any other failure is `backup-move-failed`. A failed move keeps
   the workspace's repository, and its message says so. A move never
   changes the earlier repository's branch, which keeps the workspace's
   earlier backups for recovery.
@@ -923,10 +928,13 @@ description: >-
   connection is closed after 60; the wait for the job has none, as the
   `commit` operation's time limit governs it. Refusals answer
   `{"error":{"kind"}}`: 400 `invalid-message` or `invalid-request`; 409
-  `workspace-busy` with `activeJobId`; 429 `rate-limited` with
+  `workspace-busy`, with `activeJobId` when a job holds the workspace, and
+  without one when Menagerie restarted while it moved the workspace's backups
+  and does not know yet where they go; 429 `rate-limited` with
   `retryAfterSeconds` and `Retry-After` when the workspace's last accepted
   commit is within `workspace-socket.min-interval`; 404
-  `workspace-not-found` when the workspace's folder is gone; 500
+  `workspace-not-found` when the workspace's folder is gone or its name is
+  that of a workspace on another host; 500
   `internal-error`. Any other path answers 404 `not-found` and any other
   method 405 `method-not-allowed`. A refused request does not count toward
   the interval. No reply carries a message: the job's console has the
@@ -1071,10 +1079,12 @@ validation-criteria: >-
   one another. Where the first of two releases a create's name they run once more
   while the database is busy until both have happened. The two rows that cannot follow
   one another are listed in the test with the reason, and any other that does not
-  happen fails it. A test keeps the jobs of 39 workspaces from being read and asks for
+  happen fails it. A second table there has what happens to a workspace's name,
+  and its tests run each row from each state, and each two rows, with what
+  another host has of the name. A test keeps the jobs of 39 workspaces from being read and asks for
   the unfinished job of another.
-  `scripts/prove-agent-job-guards.py` breaks each guard of these in turn and
-  requires a test to fail. `go test ./backend/cmd/menagerie/` runs a
+  `scripts/prove-agent-job-guards.py` and `scripts/prove-agent-data-guards.py`
+  break each guard of these in turn and require a test to fail. `go test ./backend/cmd/menagerie/` runs a
   start whose `initializeCommand` hangs past a 100 ms phase limit through
   the composed server and receives its `job-failed` alert. `go test
   ./backend/internal/workflows/` runs create and upgrade through the API

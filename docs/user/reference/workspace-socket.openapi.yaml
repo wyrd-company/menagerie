@@ -127,7 +127,7 @@ components:
                 - shutting-down
             activeJobId:
               type: string
-              description: Present with workspace-busy.
+              description: Present with workspace-busy when a job holds the workspace.
             retryAfterSeconds:
               type: integer
               description: Present with rate-limited.

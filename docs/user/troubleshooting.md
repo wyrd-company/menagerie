@@ -149,10 +149,9 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `unknown-template` | Template ID is not registered. |
 | `invalid-workspace-name` | Illegal folder name, dot-prefixed name, or invalid provisioning workspace name. |
 | `workspace-not-found` | No folder or record for that workspace. |
-| `docker-unavailable` | Host Docker daemon did not answer. |
+| `docker-unavailable` | The host's Docker daemon, or its workspace root, did not answer. |
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
-| `workspace-root-unreadable` | Workspace root folder cannot be listed. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |
 
@@ -172,9 +171,9 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | --- | --- |
 | `the workspace root ... is not mounted` | Mount `workspace-root` at the same host and container path. |
 | `... is not readable by uid N` | Make `/etc/menagerie/config.yml` readable by the workspace root's owner. |
-| `/var/lib/menagerie belongs to uid N ...` | Stop Menagerie and transfer ownership of the volume and its contents to the workspace root's owner (`chown -R <uid>:<gid>`), or use a fresh volume only if no state in `state/menagerie.db` needs to be preserved. |
+| `/var/lib/menagerie belongs to uid N ...` | Stop Menagerie and transfer ownership of the volume and its contents to the workspace root's owner (`chown -R <uid>:<gid>`), or use a fresh volume only if no state in `state/` needs to be preserved. |
 | `/var/lib/menagerie/... is a symbolic link` / `is not a folder` | Replace the invalid entry with a real folder owned by the workspace root's owner. |
-| `... belongs to uid N, but Menagerie runs as uid M` | Stop Menagerie and transfer ownership of `/var/lib/menagerie` and its contents to UID `M` so `state/menagerie.db` is preserved; only recreate the volume if discarding existing Menagerie state is intentional. |
+| `... belongs to uid N, but Menagerie runs as uid M` | Stop Menagerie and transfer ownership of `/var/lib/menagerie` and its contents to UID `M` so `state/menagerie.db` and `state/agent.db` are preserved; only recreate the volume if discarding existing Menagerie state is intentional. |
 | `the configuration in /etc/menagerie/config.yml is not valid` | Check the preceding `menagerie:` log line for the invalid key. |
 
 When either service exits unexpectedly, the container stops with that exit code (`menagerie: <service> stopped (...); stopping the container`) so Docker's restart policy restarts both services together.
