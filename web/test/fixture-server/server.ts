@@ -223,7 +223,12 @@ export function createFixture(options: { distDir: string }) {
     if (pathname === "/api/policies" && method === "GET") {
       return json(res, 200, {
         grant: { agents: ["sample-host"], policies: ["*"], actions: ["read", "bind"] },
-        policies: policyNames.map((name) => ({ name, valueNames: [], inGrant: true })),
+        policies: policyNames.map((name) => ({
+          name,
+          valueNames: [],
+          inGrant: true,
+          notGrantedOn: [],
+        })),
         settings: policySettings,
       });
     }
