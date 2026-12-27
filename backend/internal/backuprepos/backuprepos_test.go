@@ -36,7 +36,9 @@ func host(t *testing.T) (*backuptest.Host, *Registry) {
 	if _, err := git.PlainInit(filepath.Join(f.Dir, "backups.git"), true); err != nil {
 		t.Fatal(err)
 	}
-	return f, &Registry{Data: open(t), Credentials: &gitcreds.Source{Socket: f.AgentPath, KnownHosts: []string{f.KnownHosts}}}
+	r := &Registry{Data: open(t), Credentials: &gitcreds.Source{Socket: f.AgentPath, KnownHosts: []string{f.KnownHosts}}}
+	r.HostCheck = r.Check
+	return f, r
 }
 
 // keyOf is the credential of the host's own agent key.

@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
@@ -37,16 +38,15 @@ type StatusSource interface {
 
 // Options compose a Server.
 type Options struct {
-	Root *workspace.Root
+	Hosts *controller.Controller
+	Root  *workspace.Root
 	// Data is Menagerie's data, which the workspace list joins to the folders.
 	Data       *store.Store
 	Status     StatusSource
 	Jobs       *jobs.Manager
 	Operations Operations
 	// Interviews takes answers for interview jobs. Nil takes none.
-	Interviews Interviews
-	// PairingTokens mints T3 Code pairing tokens. Nil mints none.
-	PairingTokens     PairingTokens
+	Interviews        Interviews
 	Policies          PolicySource
 	PolicyApplication PolicyApplication
 	Provisioned       bool
@@ -54,9 +54,6 @@ type Options struct {
 	Registry Registry
 	// Backups registers backup repositories. Nil registers none.
 	Backups BackupRegistry
-	// Credentials lists the credentials a backup repository can name. Nil
-	// lists none.
-	Credentials CredentialSource
 	// AppliedRecord is the source a workspace folder's applied record
 	// names, or "", and the applied version it gives a template of that
 	// source; a folder listed for the first time joins the registered

@@ -170,7 +170,7 @@ func TestAFailedCheckKeepsTheFoundVersionsAndRecordsWhy(t *testing.T) {
 func TestACheckThatGetsNoAnswerFailsWithinItsWait(t *testing.T) {
 	r, _, _ := world(t)
 	registered(t, r, "")
-	r.Templates = stalled{r.Templates}
+	r.Hosts.(*testHosts).agent.Templates = stalled{r.Hosts.(*testHosts).agent.Templates}
 	r.CheckWait = 50 * time.Millisecond
 	// The test's own deadline: a check its wait does not end fails here,
 	// by name, not at the test binary's limit.
@@ -441,8 +441,8 @@ func TestChecksOfOneTemplateAtOnceShareOneRun(t *testing.T) {
 	r, f, _ := world(t)
 	registered(t, r, "")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
-	held := &heldService{TemplateService: r.Templates, started: make(chan struct{}, 2), release: make(chan struct{})}
-	r.Templates = held
+	held := &heldService{TemplateService: r.Hosts.(*testHosts).agent.Templates, started: make(chan struct{}, 2), release: make(chan struct{})}
+	r.Hosts.(*testHosts).agent.Templates = held
 	var release sync.Once
 	free := func() { release.Do(func() { close(held.release) }) }
 	t.Cleanup(free)
@@ -488,10 +488,15 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 	r, f, _ := world(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	registered(t, r, "")
+	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	var logged atomic.Value
 	logged.Store("")
 	ticks := make(chan time.Time)
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	go func() {
 		defer close(done)
 		r.Schedule(ctx, ticks, func(format string, args ...any) {
@@ -505,7 +510,6 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 		}
 		return tpl.Newest()
 	}
-	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	// The check at start finds it.
 	waitFor(t, "the check at start to find 1.3.0", func() bool { return newest() == "1.3.0" })
 	f.released("1.4.0", "1.4.0", "c140000000000000000000000000000000000000")
@@ -514,8 +518,6 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 	f.refusing("versions "+kit, &templates.Error{Status: 422, Kind: "template-not-found", Message: "https://git.example.invalid/secret"})
 	ticks <- testNow
 	waitFor(t, "the failed check to be logged", func() bool { return logged.Load().(string) != "" })
-	cancel()
-	<-done
 	text := logged.Load().(string)
 	if !strings.Contains(text, "sample-kit") || !strings.Contains(text, "template-not-found") || strings.Contains(text, "example.invalid") {
 		t.Fatalf("%s", text)
@@ -628,7 +630,7 @@ func TestAMalformedListingIsRecordedAsUnavailable(t *testing.T) {
 	})}
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	r.Templates = templates.New(socket)
+	r.Hosts.(*testHosts).agent.Templates = templates.New(socket)
 	later := testNow.Add(time.Hour)
 	r.Now = func() time.Time { return later }
 	tpl, err := r.CheckVersions(context.Background(), "sample-kit")
