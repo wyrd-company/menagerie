@@ -139,7 +139,7 @@ func (o *Opened) AtItsPath() error {
 type Sight struct {
 	// Identity is the folder's; see Opened.Identity.
 	Identity string
-	// Marked says that the file of AcceptName is in it.
+	// Marked says that the file of AcceptName is in it, or may be; see Opened.Marked.
 	Marked bool
 	// Names are its workspaces, sorted.
 	Names []string
@@ -199,36 +199,53 @@ func (k Known) Is(o *Opened) bool {
 // root from now on.
 const AcceptName = ".menagerie-workspace-root"
 
-// Marked says that the file of AcceptName is in it.
-func (o *Opened) Marked() bool { return o.Mark() != "" }
-
-// Mark is which file of AcceptName is in it, by its inode and the time of its last change, ""
-// for none. One that is made at once in the place of another can have both of that one, where
-// the times are coarse.
-func (o *Opened) Mark() string {
-	mark, _ := o.marked()
-	return mark
+// Mark is what a root has with the name AcceptName.
+type Mark struct {
+	// There says that it has something with that name. Only a regular file says anything.
+	There bool
+	// File is which file that is, by its inode and the time of its last change, "" for no
+	// regular file. One that is made at once in the place of another can have both of that
+	// one, where the times are coarse.
+	File string
+	// at is when it came there.
+	at time.Time
 }
 
-// marked is Mark, and when that file came into it.
-func (o *Opened) marked() (mark string, at time.Time) {
+// Marked says that the file of AcceptName is in it, also when that cannot be read.
+func (o *Opened) Marked() bool {
+	mark, err := o.Mark()
+	return err != nil || mark.File != ""
+}
+
+// Mark reads what is there with the name AcceptName. Its error, an *Unusable, says that this
+// cannot be read, which is not that nothing is there.
+func (o *Opened) Mark() (mark Mark, err error) {
 	info, err := o.root.Lstat(AcceptName)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", at
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return mark, nil
+	case err != nil:
+		return mark, &Unusable{fmt.Sprintf("read whether the workspace root %s has the file %s: %v", o.path, AcceptName, err)}
 	}
-	inode, at := uint64(0), info.ModTime()
+	mark.There = true
+	if !info.Mode().IsRegular() {
+		return mark, nil
+	}
+	inode := uint64(0)
+	mark.at = info.ModTime()
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
 		// Its content and its other times can come from elsewhere, as those of a copy.
-		inode, at = stat.Ino, time.Unix(stat.Ctim.Unix())
+		inode, mark.at = stat.Ino, time.Unix(stat.Ctim.Unix())
 	}
-	return fmt.Sprintf("%d %d", inode, at.UnixNano()), at
+	mark.File = fmt.Sprintf("%d %d", inode, mark.at.UnixNano())
+	return mark, nil
 }
 
 // coarse is by how much the clock of a file system can be behind.
 const coarse = 20 * time.Millisecond
 
-// Accepts says that an operator has said with the file of AcceptName that this is the host's
-// root from now on, as far as its time can say so. The clock can have been set back since, or
+// Accepts says that an operator has said with this file that the root which has it is the host's
+// from now on, as far as its time can say so. The clock can have been set back since, or
 // that of the file system be another, so whoever looks again and again also counts a file that
 // came after one that was refused; see agentstore.
 //
@@ -236,9 +253,8 @@ const coarse = 20 * time.Millisecond
 // there instead, and have mounted the disk then. The file is below it from then on, where
 // nobody removes it, and there again when the disk is missing the next time. So a file says
 // nothing that is older than the last look at the host's root.
-func (k Known) Accepts(o *Opened) bool {
-	mark, at := o.marked()
-	return mark != "" && !at.Add(coarse).Before(k.Seen)
+func (k Known) Accepts(mark Mark) bool {
+	return mark.File != "" && !mark.at.Add(coarse).Before(k.Seen)
 }
 
 // Accept removes the file of AcceptName, so that it counts once.
@@ -260,14 +276,14 @@ func (e *Unusable) Error() string { return e.Message }
 // needs the workspace root while it cannot be used.
 const KindUnusable = "workspace-root-unreadable"
 
-// NotTheHosts is the Unusable of a root that is not the known one.
-func (k Known) NotTheHosts(o *Opened) *Unusable {
+// NotTheHosts is the Unusable of a root that is not the known one, and has this mark.
+func (k Known) NotTheHosts(o *Opened, mark Mark) *Unusable {
 	what := fmt.Sprintf("none of the %d workspaces that were in it has its repository there", len(k.Folders))
 	if len(k.Folders) == 1 {
 		what = "the workspace that was in it does not have its repository there"
 	}
 	again := "make an empty file"
-	if o.Marked() {
+	if mark.File != "" {
 		again = fmt.Sprintf("remove the file %s, which is older than the last look at the right folder and says nothing, wait a few seconds, and make a new empty file", AcceptName)
 	}
 	return &Unusable{fmt.Sprintf("the workspace root %s is another folder than before, and %s, so Menagerie concludes nothing from it and runs nothing there; mount the right folder again, or, when it was replaced on purpose, %s %s in it, and Menagerie accepts it and forgets the workspaces that are not in it", o.path, what, again, AcceptName)}

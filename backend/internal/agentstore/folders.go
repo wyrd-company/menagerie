@@ -248,7 +248,8 @@ const SeenEvery = time.Minute
 //
 // A file that is older than the last look at the host's root is refused; see
 // workspace.Known.Accepts. Once this process has refused one, another in its place counts,
-// whatever the clocks say, until the host's root is there again.
+// whatever the clocks say, until the host's root is there again. That one cannot be read is not
+// that none is there: the root is refused then, and what was refused before stays so.
 func (s *Store) Open(ctx context.Context, root *workspace.Root) (*workspace.Opened, error) {
 	opened, err := root.Open()
 	if err != nil {
@@ -308,15 +309,18 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) (err error
 			return err
 		})
 	}
-	mark := opened.Mark()
+	mark, unread := opened.Mark()
 	switch {
 	case known.Is(opened):
-		if mark != "" {
+		// What cannot be read says nothing here, and is read again at the next look.
+		if mark.File != "" {
 			// One that cannot be removed is tried again at the next look, and is too old for
 			// another root by then.
 			_ = opened.Accept()
 		}
-	case known.Accepts(opened), mark != "" && s.refused.root == is && s.refused.file != mark:
+	case unread != nil:
+		return unread
+	case known.Accepts(mark), mark.File != "" && s.refused.root == is && s.refused.file != mark.File:
 		if err := taking(is); err != nil {
 			return err
 		}
@@ -326,10 +330,13 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) (err error
 	case accepting == is:
 		// Its file was removed, and this process stopped before it said what follows.
 	default:
-		if mark != "" || s.refused.root == is {
-			s.refused.root, s.refused.file = is, mark
+		if mark.File != "" {
+			s.refused.root, s.refused.file = is, mark.File
+		} else if s.refused.root == is && !mark.There {
+			// Only once none is there does the next one count that looks the same.
+			s.refused.file = ""
 		}
-		return known.NotTheHosts(opened)
+		return known.NotTheHosts(opened, mark)
 	}
 	if err := s.Update(ctx, func(t *Tx) error {
 		_, err := t.exec(`UPDATE host SET root_identity = ?, accepting_root = NULL, root_seen_at = ?`, is, time.Now().UnixMilli())

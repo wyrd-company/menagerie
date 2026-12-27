@@ -231,11 +231,14 @@ func (o Options) see(known workspace.Known) (seen sight, err error) {
 	}
 	defer opened.Close()
 	is := opened.Identity()
+	mark, unread := opened.Mark()
 	switch {
 	case known.Is(opened):
 		seen.host = is
-	case !known.Accepts(opened):
-		return seen, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(opened))
+	case unread != nil:
+		return seen, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", unread)
+	case !known.Accepts(mark):
+		return seen, fmt.Errorf("this start has to read what the workspaces have, and nothing was changed: %w", known.NotTheHosts(opened, mark))
 	}
 	if seen.names, err = opened.Names(); err != nil {
 		return seen, err

@@ -417,6 +417,73 @@ func TestAnOperatorAcceptsAnotherRoot(t *testing.T) {
 		r.is("mountpoint")
 		r.looks("the folder below it, with the file from before", true)
 	})
+	// unread has the root decided on while nothing in it can be read, although it was opened.
+	unread := func(t *testing.T, r *roots) error {
+		t.Helper()
+		opened, err := r.root.Open()
+		must(t, err)
+		defer opened.Close()
+		must(t, os.Chmod(r.path, 0o444))
+		defer func() { must(t, os.Chmod(r.path, 0o755)) }()
+		return r.s.decide(t.Context(), opened)
+	}
+	// refused has an old file refused in the folder below a missing disk.
+	refused := func(t *testing.T) *roots {
+		t.Helper()
+		if os.Getuid() == 0 {
+			t.Skip("root reads every folder")
+		}
+		r := begin(t)
+		r.is("mountpoint")
+		r.looks("the folder below the disk", true)
+		must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+		r.is("first")
+		time.Sleep(3 * coarseClock)
+		r.looks("the disk", false)
+		r.is("mountpoint")
+		r.looks("the folder below it, with an old file", true)
+		return r
+	}
+	t.Run("nor with a refused one that could not be read for a moment", func(t *testing.T) {
+		r := refused(t)
+		if err := unread(t, r); !errors.As(err, new(*workspace.Unusable)) || !strings.Contains(err.Error(), "read whether the workspace root "+r.path+" has the file "+file) {
+			t.Errorf("while it cannot be read: %v", err)
+		}
+		r.looks("the same file", true)
+		must(t, os.Remove(filepath.Join(r.path, file)))
+		r.looks("without it", true)
+		if err := unread(t, r); !errors.As(err, new(*workspace.Unusable)) {
+			t.Errorf("while that cannot be read: %v", err)
+		}
+		must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+		r.looks("with a new one", false)
+	})
+	t.Run("nor with a refused one that something else was in the place of", func(t *testing.T) {
+		r := refused(t)
+		was := r.s.refused
+		must(t, os.Rename(filepath.Join(r.path, file), filepath.Join(r.dir, "aside")), os.Mkdir(filepath.Join(r.path, file), 0o755))
+		r.looks("a folder of the name", true)
+		if r.s.refused != was {
+			t.Errorf("the file that was refused is %+v, and was %+v", r.s.refused, was)
+		}
+	})
+	t.Run("the host's root goes on while it cannot be read whether it has one", func(t *testing.T) {
+		if os.Getuid() == 0 {
+			t.Skip("root reads every folder")
+		}
+		r := begin(t)
+		r.is("first", file)
+		if err := unread(t, r); err != nil {
+			t.Errorf("the root is refused: %v", err)
+		}
+		if !r.accepts("first") {
+			t.Fatal("the file is gone, so it was read")
+		}
+		r.looks("the root", false)
+		if r.accepts("first") {
+			t.Error("the next look leaves it there")
+		}
+	})
 	t.Run("nor with one that could not be removed then", func(t *testing.T) {
 		if os.Getuid() == 0 {
 			t.Skip("root removes a file from any folder")
