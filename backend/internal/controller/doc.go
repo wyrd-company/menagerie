@@ -388,6 +388,7 @@
 //     they are queued, when a job of the workspace has ended or gone, and when its host
 //     connects. Those that were refused because the root was away are tried too when an
 //     inventory says that the host has it, as its agent sends one after such a refusal.
+//     What is tried waits until the first assignments of the host's session are over.
 //   - A refusal names the job that keeps a workspace busy only when the controller
 //     shows that job. It waits for the job's first event.
 //   - What the API says of a job is of one moment: its state, whether it is the

@@ -180,7 +180,7 @@ If you replaced the folder on purpose, make an empty file `.menagerie-workspace-
 touch /srv/menagerie/workspaces/.menagerie-workspace-root
 ```
 
-Within seconds Menagerie accepts the folder as its workspace root and removes the file. The file counts only when you make it after Menagerie last saw the right folder. When the message says that the file is older, remove it and make a new one. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
+Within seconds Menagerie accepts the folder as its workspace root and removes the file. The file counts only when you make it after Menagerie last saw the right folder. When the message says that the file is older, remove it, wait a few seconds, and make a new one. The new one counts whatever the clock says. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
 
 You do not need the file to move your workspaces to another disk. Stop Menagerie, copy the whole folder with every `.git` folder in it, mount the new disk at the same path, and start Menagerie again. It knows the workspaces by their repositories. Only when none of your workspaces has a repository do you need the file: when you move them, at the upgrade from 0.6.2, and after a restart of the host that gives the disk another device number.
 
