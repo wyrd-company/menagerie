@@ -169,7 +169,7 @@ MUTANTS = [
     ("an-unsent-policy-change-stays-queued", LIFE, "from.unsent(x.h) || errors.As", "errors.As", "TestPoliciesAreOwnedUntilTheAgentDecides"),
     ("who-waits-for-an-unsent-job-hears-of-the-host", LIFE, "\t\tif from.unsent(x.h) {\n\t\t\tjob.refusal = ErrOffline\n\t\t}\n", "", TABLE),
     ("an-outdated-command-is-unsent-again", LIFE, "\t\tif s == sent {\n\t\t\treturn chosen\n\t\t}\n", "", TABLE),
-    ("nothing-is-sent-for-an-ended-job", LIFE, "\tif x.h == isSent && from.over() {\n\t\treturn false\n\t}\n", "", TURN),
+    ("nothing-is-sent-for-an-ended-job", LIFE, "\tif x.h == isSent && from.over() {\n\t\treturn false\n\t}\n", "", "TestACommandOfAJobThatEndedIsNotSentAgain"),
     ("nothing-is-sent-while-a-name-is-released", LIFE, "\tif job.held != nil && x.h == isSent {\n\t\t// What holds the job ends it.\n\t\treturn false\n\t}\n", "", "TestNothingIsSentForAJobThatEnds"),
     ("an-outdated-reply-as-the-session-ends", LIFE, "\t\t\t\t\tc.sendStart(job, x.session)\n", "\t\t\t\t\tif now, open := c.sessions.Session(job.host); open {\n\t\t\t\t\t\tc.sendStart(job, now)\n\t\t\t\t\t}\n", "TestAnOutdatedReplyComesAsTheSessionEnds"),
     ("a-chosen-command-belongs-to-its-session", COMMANDS, "\tif errors.Is(err, agentsession.ErrNotSent) {\n\t\tc.happen(job, happened{h: isCut})\n\t\treturn\n\t}\n\tif errors.Is(err, agentsession.ErrEnded) {", "\tif errors.Is(err, agentsession.ErrNotSent) || errors.Is(err, agentsession.ErrEnded) {", "TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody"),

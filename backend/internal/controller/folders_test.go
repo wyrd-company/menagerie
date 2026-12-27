@@ -282,3 +282,23 @@ func TestACommandIsForTheWorkspaceThatItWasAskedFor(t *testing.T) {
 		}
 	})
 }
+
+// TestACommandOfAJobThatEndedIsNotSentAgain has a job's end come before the answer to its
+// command, which is lost with the connection. The workspace is there, so nothing but the end
+// keeps the command from being sent once more.
+func TestACommandOfAJobThatEndedIsNotSentAgain(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		asked := r.ask("rebuild", mine)
+		command, _ := next[agentprotocol.StartJob](p)
+		p.tells(command.JobID, mine, "rebuild", 1, "state", running)
+		p.tells(command.JobID, mine, "rebuild", 2, "result", result("succeeded", ""))
+		if s := r.result(asked); s.err != nil || s.job == nil {
+			r.Errorf("who asked gets %+v", s)
+		}
+		p.returns(agentprotocol.Job{JobID: command.JobID, Workspace: mine, Operation: "rebuild", LastEventID: 2, Ended: true})
+		time.Sleep(time.Minute)
+		p.idle()
+	})
+}
