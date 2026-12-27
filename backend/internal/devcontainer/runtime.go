@@ -806,7 +806,7 @@ func needsBuild(dc *spec.DevContainer) bool {
 // by Menagerie and by devcontainer-builder on the host shares one image.
 func ImageName(folder string) string {
 	sum := sha256.Sum256([]byte(folder))
-	return fmt.Sprintf("dcb-%x:latest", sum[:8])
+	return fmt.Sprintf("dcbuild-%x:latest", sum[:8])
 }
 
 // folderOwner remaps the remote user to the workspace folder's owner, the
