@@ -801,6 +801,8 @@ func TestWhatHappensToAJobInTurn(t *testing.T) {
 						happened := s.happens(second, want)
 						over()
 						if !happened {
+							// Nobody waits any more, or the agent was not asked.
+							r.Log("the second cannot happen now")
 							return
 						}
 						s.holds(want, true)
