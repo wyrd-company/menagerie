@@ -97,9 +97,11 @@ type pending struct {
 }
 
 // outgoing is a line for the writer. sends, when it is not nil, says at last whether
-// the line is written, and decided gets what came of that.
+// the line is written, unless ctx, which is the call's, has ended by then. decided gets
+// what came of that.
 type outgoing struct {
 	line    []byte
+	ctx     context.Context
 	sends   func() error
 	decided chan error
 }
@@ -170,12 +172,12 @@ func Call[R agentprotocol.Result](ctx context.Context, s *Session, params agentp
 }
 
 // CallIf is Call for a request whose sender has to know when nothing of it was sent.
-// The session calls sends once, right before it writes the request, and only when it
-// has not ended by then. An error of sends keeps the request back and is CallIf's. When
+// The session calls sends once, right before it writes the request, and only when
+// neither it nor ctx has ended by then. An error of sends keeps the request back and is CallIf's. When
 // the session or ctx ends before that, sends is not called and the error is ErrNotSent.
 // An error of the message itself also comes before that. After sends returned nil the
 // request may have arrived, and everything is as with Call: ErrEnded leaves the outcome
-// unknown.
+// unknown, and so does the error of ctx.
 //
 // The session writes nothing else until sends returned, so sends must not wait: not for
 // this session, and for no one who does. It is called with no lock of the session held,
@@ -216,7 +218,7 @@ func (s *Session) callIf(ctx context.Context, params agentprotocol.Params, sends
 	s.mu.Lock()
 	s.waiting[request.ID] = pending{params.Method(), reply}
 	s.mu.Unlock()
-	if err := s.put(ctx, outgoing{line, sends, make(chan error, 1)}); err != nil {
+	if err := s.put(ctx, outgoing{line, ctx, sends, make(chan error, 1)}); err != nil {
 		s.mu.Lock()
 		delete(s.waiting, request.ID)
 		s.mu.Unlock()
@@ -278,9 +280,13 @@ func notSent(cause error) error { return fmt.Errorf("%w: %w", ErrNotSent, cause)
 // writes, and it does so next, so nothing comes between this and the line.
 func (s *Session) accepts(out outgoing) bool {
 	var err error
-	if s.ctx.Err() != nil {
+	switch {
+	case s.ctx.Err() != nil:
 		err = notSent(s.cause())
-	} else {
+	case out.ctx.Err() != nil:
+		// The writer can take a line of a caller who has given up.
+		err = notSent(out.ctx.Err())
+	default:
 		err = out.sends()
 	}
 	out.decided <- err

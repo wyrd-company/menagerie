@@ -765,7 +765,7 @@ func TestARequestIsNotSentAfterTheEnd(t *testing.T) {
 		<-done
 		late.notSent(t, removed)
 		// The writer can have the line by the end.
-		out := outgoing{sends: func() error { late.asked.Add(1); return nil }, decided: make(chan error, 1)}
+		out := outgoing{ctx: t.Context(), sends: func() error { late.asked.Add(1); return nil }, decided: make(chan error, 1)}
 		if s.accepts(out) {
 			t.Error("a session that has ended accepts a line")
 		}
@@ -774,8 +774,36 @@ func TestARequestIsNotSentAfterTheEnd(t *testing.T) {
 	})
 }
 
-// TestARequestThatMayHaveArrivedIsUnknown ends the session after the sender has said yes
-// and before the first byte. The request can arrive all the same, beside the goodbye, but
+// TestARequestIsNotSentForACallerWhoHasGivenUp makes requests in an open session whose
+// writer waits for a line, with a context that has ended before.
+func TestARequestIsNotSentForACallerWhoHasGivenUp(t *testing.T) {
+	t.Parallel()
+	each(t, func(t *testing.T, over transport) {
+		c := newRig(t)
+		var arrived atomic.Int32
+		newAgent(t, over.dial(t, c.Controller, testHost), counts(&arrived))
+		s := c.session(t)
+		ctx, stop := context.WithCancel(t.Context())
+		stop()
+		for range 64 {
+			synctest.Wait()
+			k, done := s.kept(ctx, func() error { return nil })
+			<-done
+			k.notSent(t, context.Canceled)
+		}
+		synctest.Wait()
+		if n := arrived.Load(); n != 0 {
+			t.Errorf("%d requests arrived", n)
+		}
+		if _, err := Call(t.Context(), s, agentprotocol.CancelJob{JobID: jobA}); err != nil {
+			t.Errorf("the next request: %v", err)
+		}
+		c.expect(t, "started")
+	})
+}
+
+// TestARequestThatMayHaveArrivedIsUnknown ends the call's context, and then the session,
+// after the sender has said yes and before the first byte. The request can arrive all the same, beside the goodbye, but
 // no reply comes.
 func TestARequestThatMayHaveArrivedIsUnknown(t *testing.T) {
 	t.Parallel()
@@ -788,7 +816,14 @@ func TestARequestThatMayHaveArrivedIsUnknown(t *testing.T) {
 				return nil, ctx.Err()
 			}
 		})
-		k, done := c.session(t).kept(t.Context(), func() error { c.End(testHost, agentprotocol.HostRemoved); return nil })
+		s := c.session(t)
+		ctx, stop := context.WithCancel(t.Context())
+		givenUp, up := s.kept(ctx, func() error { stop(); return nil })
+		<-up
+		if givenUp.err != context.Canceled || givenUp.asked.Load() != 1 {
+			t.Errorf("the request that was given up ended with %v, decided %d times", givenUp.err, givenUp.asked.Load())
+		}
+		k, done := s.kept(t.Context(), func() error { c.End(testHost, agentprotocol.HostRemoved); return nil })
 		<-done
 		if !errors.Is(k.err, ErrEnded) || errors.Is(k.err, ErrNotSent) || k.asked.Load() != 1 {
 			t.Errorf("the request ended with %v, decided %d times", k.err, k.asked.Load())

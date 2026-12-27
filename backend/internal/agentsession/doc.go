@@ -105,13 +105,14 @@
 // line. These hold:
 //
 //   - The function is called at most once, by the session's writer, after that has found
-//     that the session has not ended.
+//     that neither the session nor the context of the call has ended.
 //   - Until it returned nil nothing of the request is written, and after an error
 //     nothing ever is. CallIf returns that error.
 //   - When the session or the context of the call ends before that point, the function
 //     is not called and never will be. The error is ErrNotSent.
 //   - After it returned nil the request may have arrived, even if the end comes before
-//     the first byte. A reply counts, and ErrEnded leaves the outcome unknown.
+//     the first byte. A reply counts. ErrEnded leaves the outcome unknown, and so does
+//     the error of the call's context when that ends after this point.
 //   - The session writes nothing between the function and the line. So the function
 //     must not wait. It is called with no lock of the session held, so it can take
 //     its caller's, as long as nobody holds those while waiting for the session.
