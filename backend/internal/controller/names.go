@@ -156,7 +156,9 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 				return out, err
 			}
 		}
-		if from != free && x.host == on && found {
+		// What a report says of a folder that is not the workspace, as while its create has
+		// made none, is nothing of the workspace.
+		if (from == held || from == creating && has(report, found, id) == itself) && x.host == on && found {
 			out.taken, err = take(tx, name, report)
 			return out, err
 		}

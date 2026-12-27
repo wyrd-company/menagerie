@@ -407,6 +407,42 @@ func TestAFolderMadeByHandIsNotTheCreates(t *testing.T) {
 	}
 }
 
+// TestWhatAFolderMadeByHandHasIsNotTheCreates has the host report a folder of the name while its
+// create waits, with an applied record, a key, values and a binding. The workspace that is being
+// created takes nothing of it, and takes what the folder that its create made has.
+func TestWhatAFolderMadeByHandHasIsNotTheCreates(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		if _, err := r.data.RegisterTemplate(r.Context(), store.Template{Name: "Base", Address: "gh:example/base", Source: "https://github.com/example/base", CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: commitB, CheckedAt: time.Now(), Versions: []store.Version{{Version: "1.0.0", Tag: "1.0.0", Commit: commitB}}}); err != nil {
+			r.Fatal(err)
+		}
+		asked := r.ask("create", mine)
+		start, a := next[agentprotocol.StartJob](p)
+		a.with(agentprotocol.StartJobResult{JobID: start.JobID}, nil)
+		p.tells(start.JobID, mine, "create", 1, "state", waiting)
+		r.result(asked)
+		has := func() string {
+			version, err := r.data.AppliedVersion(r.Context(), mine)
+			if err != nil {
+				r.Fatal(err)
+			}
+			return r.facts(mine) + text(version)
+		}
+		before := has()
+		report := agentprotocol.ReportedWorkspace{Workspace: mine, State: "stopped", XolotlKey: ref("host/someones"), Values: map[string]string{"owner": "someone"},
+			AppliedRecord: &agentprotocol.AppliedRecord{Source: "https://github.com/example/base", Commit: commitB}, Binding: &agentprotocol.Binding{Policies: []string{"someones"}}}
+		p.sends(agentprotocol.WorkspaceReport{Report: report})
+		if after := has(); after != before {
+			r.Errorf("it was %s and is %s", before, after)
+		}
+		report.WorkspaceID = &start.Assignment.WorkspaceID
+		p.sends(agentprotocol.WorkspaceReport{Report: report})
+		if after := has(); !strings.Contains(after, "host/someones") || !strings.Contains(after, commitB) {
+			r.Errorf("with the folder that its create made it is %s", after)
+		}
+	})
+}
+
 // TestACreateKeepsTheFolderThatItMade is the other side: whatever the end, the folder that the
 // create made is the workspace that was asked for, and a job on it goes on from there.
 func TestACreateKeepsTheFolderThatItMade(t *testing.T) {
