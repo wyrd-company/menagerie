@@ -25,7 +25,6 @@ LIFE = CONTROLLER + "/life.go"
 COPY = CONTROLLER + "/job.go"
 CLOCK = CONTROLLER + "/clock.go"
 LEDGER = CONTROLLER + "/ledger.go"
-WORKFLOWS = "backend/internal/workflows"
 QUEUE = CONTROLLER + "/policies.go"
 COMMANDS = CONTROLLER + "/jobs.go"
 SESSIONS = CONTROLLER + "/controller.go"
@@ -125,8 +124,6 @@ MUTANTS = [
     ("an-answer-only-to-the-same-process", COMMANDS, "\t\tif s.Hello().ProcessID != job.process {\n", "\t\tif false {\n", "TestARequestAboutAJobOfAGoneProcessIsRefused"),
     ("a-command-has-the-present-assignment", COMMANDS, "\t_, err := request(c, job, func() (start agentprotocol.StartJob, err error) {\n\t\tstart = agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = c.present(job.workspace)\n\t\treturn start, err\n",
      "\tfirst, unread := c.present(job.workspace)\n\t_, err := request(c, job, func() (start agentprotocol.StartJob, err error) {\n\t\tstart = agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = first, unread\n\t\treturn start, err\n", "TestARepeatedCommandHasThePresentAssignment"),
-    ("a-repeated-upgrade-backs-up-to-the-new-repository", COMMANDS, "\t_, err := request(c, job, func() (start agentprotocol.StartJob, err error) {\n\t\tstart = agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = c.present(job.workspace)\n\t\treturn start, err\n",
-     "\tfirst, unread := c.present(job.workspace)\n\t_, err := request(c, job, func() (start agentprotocol.StartJob, err error) {\n\t\tstart = agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = first, unread\n\t\treturn start, err\n", "TestACommandSentAgainAfterAMoveBacksUpToTheNewRepository", WORKFLOWS),
     ("an-outdated-command-is-sent-again", COMMANDS, "refused.Kind == agentprotocol.KindAssignmentOutdated:", "refused.Kind == \"\":", TABLE),
     ("it-is-sent-each-time", LIFE, "\t\t\t\t\tc.sendStart(job)\n", "", "TestARepeatedCommandHasThePresentAssignment"),
     ("a-busy-database-delays-a-command", COMMANDS, "\terr = retry.Until(c.ctx,", "\t_ = retry.Until\n\tonce := func(ctx context.Context, _ func(error), do func(context.Context) error) error { return do(ctx) }\n\terr = once(c.ctx,", TABLE),
