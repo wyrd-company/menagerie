@@ -717,40 +717,43 @@ func TestACommandIsForTheSessionThatIsOpenThen(t *testing.T) {
 
 // TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody has the agent of this process, or
 // one that replaces it, connect again while the preparation of a create holds the
-// transaction. The session that the create was for is over, and no other gets it.
+// transaction. The session that the create was for is over, and no other gets it. Who then has
+// the data first is not said, so each is done several times.
 func TestACreateWhoseSessionEndsAsItIsPreparedReachesNobody(t *testing.T) {
 	for name, connects := range map[string]func(r *rig){
 		"the same process": func(r *rig) { r.network.Cut(); r.connect() },
 		"another process":  (*rig).restartAgent,
 		"none":             func(r *rig) { r.network.Cut(); synctest.Wait() },
 	} {
-		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
-				preparing, prepared := make(chan struct{}), make(chan struct{})
-				r.prepares = func(string) { close(preparing); <-prepared }
-				asked := r.ask("create", "alpha")
-				<-preparing
-				connects(r)
-				close(prepared)
-				if s := r.result(asked); !errors.Is(s.err, controller.ErrOffline) {
-					r.Errorf("who asked gets %+v, %v", s, s.err)
-				}
-				if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists {
-					r.Errorf("its name is reserved: %v, %v", exists, err)
-				}
-				if left := r.hosts.List(); len(left) > 0 || r.ran() > 0 {
-					r.Errorf("it leaves %s, and %d jobs ran", text(left), r.ran())
-				}
-				r.hears()
-				r.prepares = nil
-				r.connect()
-				r.start("create", "alpha")
-				r.end("alpha", nil)
-				if r.ran() != 1 {
-					r.Errorf("%d jobs ran", r.ran())
-				}
+		for i := range 10 {
+			t.Run(fmt.Sprint(name, ", ", i), func(t *testing.T) {
+				inBubble(t, func(r *rig) {
+					preparing, prepared := make(chan struct{}), make(chan struct{})
+					r.prepares = func(string) { close(preparing); <-prepared }
+					asked := r.ask("create", "alpha")
+					<-preparing
+					connects(r)
+					close(prepared)
+					if s := r.result(asked); !errors.Is(s.err, controller.ErrOffline) {
+						r.Errorf("who asked gets %+v, %v", s, s.err)
+					}
+					if exists, err := r.data.Exists(r.Context(), "alpha"); err != nil || exists {
+						r.Errorf("its name is reserved: %v, %v", exists, err)
+					}
+					if left := r.hosts.List(); len(left) > 0 || r.ran() > 0 {
+						r.Errorf("it leaves %s, and %d jobs ran", text(left), r.ran())
+					}
+					r.hears()
+					r.prepares = nil
+					r.connect()
+					r.start("create", "alpha")
+					r.end("alpha", nil)
+					if r.ran() != 1 {
+						r.Errorf("%d jobs ran", r.ran())
+					}
+				})
 			})
-		})
+		}
 	}
 }
 
