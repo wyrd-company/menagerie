@@ -295,8 +295,8 @@ func (a *applying) plan(ctx context.Context, run *jobs.Run, fetched, head plumbi
 // or, while that version is unknown, its found tag's commit must be the
 // record's and descend from the applied commit, as an upgrade checks.
 // Anything else refuses the apply as not-applicable, naming both versions
-// or commits, quoted. It returns the version that the
-// record gives, or nil when the merge leaves the record as it is.
+// or commits, quoted. It returns the version that the record gives, or nil when
+// the merge leaves the record as it is.
 func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*applied.State, error) {
 	change, err := plan.Change(a.folder, applied.FileName, recordLimit)
 	if err != nil {
