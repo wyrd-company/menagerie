@@ -12,6 +12,7 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | --- | --- | --- |
 | its turn | no | The job opens the root and refuses one that is not the host's. |
 | a person answers | no | Before the answer goes to the template service. The root may go and come back meanwhile, because nobody works. |
+| the template service compares versions | no | Before anything is written. It is asked only while the version last applied to the workspace is not known. |
 | the template service begins the interview | no | Before its first question is shown. |
 | the template service takes the answer | no | Before its next question is shown, or the step after the interview. |
 | the template service begins to write | yes | When it has written. Each hook's container is checked right before it starts, after its image has come. |
@@ -24,8 +25,8 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | Docker begins to build | yes | Before the folders of bind mounts are made, before `initializeCommand` runs, and when Docker has built. |
 | Docker has built | no | Before the container is created. Docker is also asked whether it has the definition that Menagerie read. |
 | Docker creates the container | yes | Before its ID is used. |
-| Docker begins to start the container | yes | When Docker has started it. |
-| Docker has started the container | no | Before the feature lockfile is written. When the root went, the container is stopped again, because it can have the other folder. |
+| Docker begins to start the container | yes | However the start ends: with a container that runs, with a command in it that failed, or cancelled. |
+| Docker has started the container | no | Before the feature lockfile is written. When the root went, what this start has started is stopped again, because it can have the other folder. A container that ran before goes on. |
 | Docker stops the container | yes | Before the backup, and before the job ends. |
 | Docker removes the container | yes | Before the next container of the workspace, and before the key is revoked. |
 | a container begins to empty the folder | yes | When it has emptied it. |
@@ -55,7 +56,9 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | rebuild, plain | its turn; Docker begins to build; Docker has built; Docker begins to start the container; Docker has started the container; Wyrwood shows its policies |
 | create | its turn; the template service begins the interview; a person answers; the template service takes the answer; the template service begins to write; the template service has written; Docker shows the container; Docker shows the container; Docker checks the host; Xolotl issues the key; Wyrwood shows its policies; Wyrwood shows the binding; Wyrwood shows its policies; Wyrwood binds the name; Wyrwood shows the binding; Wyrwood shows the binding; the backup repository; the backup repository; *brings up* |
 | upgrade | its turn; the backup repository; the template service begins the interview; a person answers; the template service takes the answer; the template service begins to write; the template service has written; the backup repository; *provisions*; *brings up* |
+| upgrade, of an unknown version | its turn; the template service compares versions; the backup repository; the template service begins the interview; a person answers; the template service takes the answer; the template service begins to write; the template service has written; the backup repository; *provisions*; *brings up* |
 | apply-branch | its turn; the backup repository; the backup repository; Docker shows the container; Docker stops the container; Docker lists the containers; the backup repository; *provisions*; *brings up* |
+| apply-branch, of an unknown version | its turn; the backup repository; the backup repository; the template service compares versions; Docker shows the container; Docker stops the container; Docker lists the containers; the backup repository; *provisions*; *brings up* |
 | apply-policies | its turn; Wyrwood shows its policies; Wyrwood shows the binding; Wyrwood shows its policies; Wyrwood binds the name; Wyrwood shows the binding |
 | commit | its turn; the backup repository |
 | commit, by the host | its turn; the backup repository |

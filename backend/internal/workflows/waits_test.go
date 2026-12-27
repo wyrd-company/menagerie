@@ -194,6 +194,10 @@ type waitingTemplates struct {
 	waits *waits
 }
 
+func (f waitingTemplates) CheckSince(ctx context.Context, address, ref, since string, credential *templates.Credential) (*templates.Checked, error) {
+	f.waits.pass("the template service compares versions")
+	return f.fakeTemplates.CheckSince(ctx, address, ref, since, credential)
+}
 func (f waitingTemplates) StartInterview(ctx context.Context, s templates.Selector) (*templates.Reply, error) {
 	f.waits.pass("the template service begins the interview")
 	return f.fakeTemplates.StartInterview(ctx, s)
@@ -749,12 +753,50 @@ var waitingJobs = map[string]struct {
 			return w.interviewed(`{"operation":"upgrade","workspace":"alpha"}`)
 		},
 	},
+	"upgrade, of an unknown version": {
+		before: func(w *waiting) {
+			w.newVersion(w.t)
+			w.outdates("v2.0.0", "2000000000000000000000000000000000000002")
+		},
+		run: func(w *waiting) *controller.Job {
+			return w.interviewed(`{"operation":"upgrade","workspace":"alpha"}`)
+		},
+		// An upgrade that was written has only its container left to do.
+		repeats: func(w *waiting) *controller.Job {
+			var is store.AppliedVersion
+			if err := w.data.Update(w.t.Context(), func(tx *store.Tx) (err error) { is, err = tx.AppliedVersion("alpha"); return err }); err != nil {
+				w.t.Fatal(err)
+			}
+			if is.Version == "2.0.0" {
+				return w.ask(`{"operation":"rebuild","workspace":"alpha"}`)
+			}
+			return w.interviewed(`{"operation":"upgrade","workspace":"alpha"}`)
+		},
+	},
 	"apply-branch": {before: (*waiting).branches, run: func(w *waiting) *controller.Job {
+		return w.ask(`{"operation":"apply-branch","workspace":"alpha","branch":"review"}`)
+	}},
+	"apply-branch, of an unknown version": {before: func(w *waiting) {
+		w.outdates("1.1.0", laterCommit)
+		w.contributeRecord(w.t, "alpha", "review", toha(sampleTemplate.Source, "1.1.0", laterCommit))
+	}, run: func(w *waiting) *controller.Job {
 		return w.ask(`{"operation":"apply-branch","workspace":"alpha","branch":"review"}`)
 	}},
 	"move-backup": {before: (*waiting).registers, run: func(w *waiting) *controller.Job {
 		return w.ask(`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"other"}`)
 	}},
+}
+
+// outdates has the version applied to alpha be unknown, and the template service say that the
+// version with this ref and commit comes after it.
+func (w *waiting) outdates(ref, commit string) {
+	w.unknown(w.t, "alpha")
+	w.tmpl.checkSince = func(_, asked, _ string) (*templates.Checked, error) {
+		if asked != ref {
+			return nil, errors.New("asked for " + asked)
+		}
+		return &templates.Checked{Source: sampleTemplate.Source, Commit: commit, Definition: true, Descends: ptr(true)}, nil
+	}
 }
 
 func asks(operation string) func(w *waiting) *controller.Job {
