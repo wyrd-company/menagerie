@@ -37,6 +37,9 @@ type rig struct {
 	run       chan *jobs.Run
 	cancelled chan struct{}
 
+	// welcoming is called once a hello arrived, before its session begins.
+	welcoming func()
+
 	mu     sync.Mutex
 	events []agentprotocol.JobEvent
 	hellos []agentprotocol.Hello
@@ -92,6 +95,9 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 			release: make(chan struct{}), steps: make(chan string, 1), run: make(chan *jobs.Run, 1), cancelled: make(chan struct{})}
 		r.controller = agentsession.NewController(process, agentsession.ControllerOptions{Version: "1.0.0", Handler: agentsession.Handler{
 			Starting: func(s *agentsession.Session) {
+				if r.welcoming != nil {
+					r.welcoming()
+				}
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				r.hellos = append(r.hellos, s.Hello())
@@ -416,6 +422,35 @@ func TestTheEventsOfASession(t *testing.T) {
 		}
 		if got := numbers(); !slices.Equal(got, []int64{1, 2, 3, 4, 5, 6}) {
 			r.Errorf("an ended job sends %v", got)
+		}
+	})
+}
+
+// TestAJobBetweenTheHelloAndTheSessionIsSentWhole has the agent start and end a
+// commit of its own after its hello, before either side has begun the session.
+func TestAJobBetweenTheHelloAndTheSessionIsSentWhole(t *testing.T) {
+	inBubble(t, func(*rig) agent.Operations { return nil }, func(r *rig) {
+		r.session()
+		r.welcoming = func() {
+			if _, err := r.jobs.StartAs(jobA, "alpha", "commit", func(_ context.Context, run *jobs.Run) error {
+				_, err := run.Log("").Write([]byte("committed\n"))
+				return err
+			}); err != nil {
+				r.Error(err)
+			}
+			r.jobs.Wait()
+			r.welcoming = nil
+		}
+		s := r.again()
+		if hello := s.Hello(); len(hello.Jobs) != 0 {
+			r.Fatalf("the hello names the job: %+v", hello.Jobs)
+		}
+		var numbers []int64
+		for _, e := range r.got() {
+			numbers = append(numbers, e.Event.ID)
+		}
+		if !slices.Equal(numbers, []int64{1, 2, 3}) {
+			r.Errorf("the session sends %v", numbers)
 		}
 	})
 }

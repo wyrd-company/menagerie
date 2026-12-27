@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
@@ -326,5 +328,43 @@ func TestACreateGoesOnAcrossCuts(t *testing.T) {
 	}
 	if len(w.manager.All()) != 1 || w.remoteHistory(t, "alpha") == nil {
 		t.Errorf("%d jobs ran, and the workspace is backed up: %v", len(w.manager.All()), w.remoteHistory(t, "alpha") != nil)
+	}
+}
+
+// TestAnInterviewStepNoMessageCanHoldFailsItsJob has the template service reply
+// with more than a message to the controller holds, at the start and to an answer.
+// The job fails, nothing of the reply is sent, and the session goes on.
+func TestAnInterviewStepNoMessageCanHoldFailsItsJob(t *testing.T) {
+	w := newWorld(t)
+	const mark = "xxxxxxxxxxxxxxxx"
+	large := func() (*templates.Reply, error) {
+		return reply(templates.Questions, sessionAsking, `{"text":"`+strings.Repeat("x", agentprotocol.MaxValue)+`"}`), nil
+	}
+	start, answer := w.tmpl.startInterview, w.tmpl.answerInterview
+	failed := func(job *controller.Job) {
+		t.Helper()
+		if snap := waitEnded(t, job); snap.State != jobs.Failed || !strings.Contains(snap.Error.Message, "64 MiB") {
+			t.Errorf("%+v %+v", snap, snap.Error)
+		}
+		if sent := w.network.Sent(agentprotocol.Agent, mark); len(sent) != 0 {
+			t.Errorf("%d lines of the reply were sent", len(sent))
+		}
+	}
+	w.tmpl.startInterview = func(templates.Selector) (*templates.Reply, error) { return large() }
+	failed(w.startJob(t, "create", "alpha", "sample"))
+
+	w.tmpl.startInterview = start
+	w.tmpl.answerInterview = func(templates.Selector, json.RawMessage, json.RawMessage) (*templates.Reply, error) { return large() }
+	job := w.startJob(t, "create", "alpha", "sample")
+	waitWaiting(t, job, 0)
+	if status, body := w.answer(t, job, sessionAsking); status != http.StatusInternalServerError || !strings.Contains(body, "64 MiB") {
+		t.Errorf("answered %d %.200s", status, body)
+	}
+	failed(job)
+
+	w.tmpl.answerInterview = answer
+	w.createWorkspace(t, "alpha")
+	if hellos := w.network.Sent(agentprotocol.Agent, `"type":"hello"`); len(hellos) != 1 {
+		t.Errorf("the agent connected %d times", len(hellos))
 	}
 }
