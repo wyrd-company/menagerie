@@ -93,7 +93,11 @@ func (s *Steps) Delete(ctx context.Context, folder string, p devcontainer.Progre
 	if err := p.Here(); err != nil {
 		return err
 	}
-	if err := s.opts.Data.SetRemoving(ctx, workspace, folderID(folder)); err != nil {
+	is, err := folderID(folder)
+	if err != nil {
+		return err
+	}
+	if err := s.opts.Data.SetRemoving(ctx, workspace, is); err != nil {
 		return err
 	}
 	err = s.opts.Runtime.RemoveFolder(ctx, folder, p, func() error { return s.opts.Data.SetRemoving(ctx, workspace, "") })
@@ -148,7 +152,9 @@ func (s *Steps) saveBeforeRemoval(ctx context.Context, folder string, p devconta
 	if err := p.Here(); err != nil {
 		return err
 	}
-	if removalBegan(began, folder) {
+	if began, err := removalBegan(began, folder); err != nil {
+		return fmt.Errorf("%w; nothing was removed", err)
+	} else if began {
 		fmt.Fprintln(p.Log(""), "an earlier delete backed this workspace up and began to remove its folder, so there is no backup to make")
 		return nil
 	}
@@ -160,17 +166,20 @@ func (s *Steps) saveBeforeRemoval(ctx context.Context, folder string, p devconta
 }
 
 // folderID names a folder as the host's file system knows it, or is "" when it
-// cannot be read, which no state matches.
-func folderID(folder string) string {
+// is not there, which no state matches.
+func folderID(folder string) (string, error) {
 	info, err := os.Lstat(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("read the workspace folder: %w", err)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return ""
+		return "", nil
 	}
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
 }
 
 // removalBegan says that a delete backed this folder up and has taken its
@@ -178,14 +187,20 @@ func folderID(folder string) string {
 // before it took the repository leaves a folder that jobs can still change, and
 // another folder can stand under this name. Each job that writes to a folder
 // needs its repository, so with the repository gone nothing was written after
-// the backup.
-func removalBegan(removing, folder string) bool {
-	if removing == "" || removing != folderID(folder) {
-		return false
+// the backup. What cannot be read says neither.
+func removalBegan(removing, folder string) (bool, error) {
+	if is, err := folderID(folder); err != nil || removing == "" || removing != is {
+		return false, err
 	}
-	_, err := os.Lstat(filepath.Join(folder, ".git"))
+	switch _, err := os.Lstat(filepath.Join(folder, ".git")); {
+	case err == nil:
+		return false, nil
+	case !errors.Is(err, os.ErrNotExist):
+		return false, fmt.Errorf("read the workspace's repository: %w", err)
+	}
 	// The path led to that folder before and after it had no repository.
-	return errors.Is(err, os.ErrNotExist) && removing == folderID(folder)
+	is, err := folderID(folder)
+	return removing == is, err
 }
 
 // refuseRemoving keeps a job from starting a devcontainer on what is left of a
@@ -199,7 +214,9 @@ func (s *Steps) refuseRemoving(ctx context.Context, folder string, p devcontaine
 	if err := p.Here(); err != nil {
 		return err
 	}
-	if removalBegan(removing, folder) {
+	if began, err := removalBegan(removing, folder); err != nil {
+		return err
+	} else if began {
 		return &jobs.Failure{Kind: KindDeleteUnfinished, Err: errors.New("a delete began to remove this workspace's folder; delete the workspace again to finish it")}
 	}
 	return s.opts.Data.SetRemoving(ctx, workspace, "")

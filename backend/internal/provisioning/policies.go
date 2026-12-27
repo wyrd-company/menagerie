@@ -225,7 +225,13 @@ func (s *Steps) applySelection(ctx context.Context, folder, name string, group *
 		} else if found {
 			wanted.AccessGroup = binding.Settings.AccessGroup
 		} else {
+			if e := p.Here(); e != nil {
+				return e
+			}
 			definition, e := s.opts.Runtime.Definition(folder)
+			if gone := p.Here(); gone != nil {
+				return gone
+			}
 			if e != nil {
 				return fail(KindInvalid, "Cannot read the definition for missing binding "+name+": "+e.Error())
 			}

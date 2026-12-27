@@ -280,7 +280,7 @@ func TestADeleteBacksUpAFolderThatHasARepository(t *testing.T) {
 	h.provisioned()
 	s := h.steps()
 	real := sampleAt(t, h, true)
-	if err := h.data.SetRemoving(context.Background(), "sample", folderID(real)); err != nil {
+	if err := h.data.SetRemoving(context.Background(), "sample", idOf(t, real)); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.deleteAt(s, real); err != nil {
@@ -294,13 +294,42 @@ func TestAStartOfAFolderThatHasARepositoryEndsTheState(t *testing.T) {
 	s := h.steps()
 	real := sampleAt(t, h, true)
 	h.definitions[real] = devcontainer.Definition{}
-	if err := h.data.SetRemoving(context.Background(), "sample", folderID(real)); err != nil {
+	if err := h.data.SetRemoving(context.Background(), "sample", idOf(t, real)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Start(context.Background(), real, h); err != nil {
 		t.Fatal(err)
 	}
 	if removing, err := h.data.Removing(context.Background(), "sample"); err != nil || removing != "" {
+		t.Errorf("removing %q %v", removing, err)
+	}
+}
+
+// Whether a delete took the repository cannot be told from a folder that cannot be read. The
+// state stays, and neither a start nor a delete goes on.
+func TestAFolderThatCannotBeReadKeepsWhatADeleteBegan(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	h := newHost(t)
+	h.provisioned()
+	s := h.steps()
+	real := sampleAt(t, h, false)
+	id := idOf(t, real)
+	if err := h.data.SetRemoving(context.Background(), "sample", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(real, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(real, 0o755) })
+	for name, err := range map[string]error{"start": s.Start(context.Background(), real, h), "delete": h.deleteAt(s, real)} {
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("the %s ended with %v", name, err)
+		}
+	}
+	h.wantCalls(t, "stop")
+	if removing, err := h.data.Removing(context.Background(), "sample"); err != nil || removing != id {
 		t.Errorf("removing %q %v", removing, err)
 	}
 }
@@ -422,4 +451,13 @@ func TestADeleteTakesNoFolderForGoneWhileItsRootIsAway(t *testing.T) {
 			h.wantGone(t, "sample")
 		})
 	}
+}
+
+func idOf(t *testing.T, folder string) string {
+	t.Helper()
+	id, err := folderID(folder)
+	if err != nil || id == "" {
+		t.Fatalf("the folder is %q, %v", id, err)
+	}
+	return id
 }

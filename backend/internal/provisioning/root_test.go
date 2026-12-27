@@ -68,3 +68,18 @@ func TestNoBindingChangesOnceTheRootHasGone(t *testing.T) {
 		t.Errorf("after %d reads the binding changed %d times, and was made %d times", h.policyReads, h.changes, h.binds)
 	}
 }
+
+// The definition is read for a binding that is missing. When the root went as Wyrwood answered,
+// it is the root that is away, and not the definition that is not valid.
+func TestAMissingBindingWithoutTheRootBlamesNoDefinition(t *testing.T) {
+	h := newPolicyHost(t, []string{"workspace"})
+	h.hold("sample", "container-sample", true)
+	h.definedErr = errors.New("no such file")
+	err := h.steps().ApplyPolicies(context.Background(), folder, leftBy{h.host, func() bool { return h.policyReads > 0 }})
+	if !errors.As(err, new(*workspace.Unusable)) {
+		t.Errorf("the job ended with %v", err)
+	}
+	if failure := h.selection().ApplyFailure; failure == nil || failure.Kind == KindInvalid {
+		t.Errorf("the host reports %+v", failure)
+	}
+}

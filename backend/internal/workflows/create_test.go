@@ -497,3 +497,25 @@ func TestACreateCancelledAsItMakesItsFolderKeepsItsData(t *testing.T) {
 		t.Errorf("the workspace's template is %q, %v", id, err)
 	}
 }
+
+// That a folder cannot be looked for does not say that it is there.
+func TestACreateWhoseFolderCannotBeLookedForDoesNotSayThatItExists(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root looks everywhere")
+	}
+	w := newWorld(t)
+	create := w.flows.Operations()[agentprotocol.OperationCreate]
+	command := agentprotocol.StartJob{Operation: agentprotocol.OperationCreate, Parameters: agentprotocol.CreateParameters{},
+		Assignment: agentprotocol.Assignment{Workspace: "alpha", Template: &agentprotocol.Template{ID: "sample"}}}
+	if _, err := create(t.Context(), command); err != nil {
+		t.Fatalf("a create of a name that is free: %v", err)
+	}
+	if err := os.Chmod(w.root, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(w.root, 0o755) })
+	var refused *agentprotocol.Error
+	if _, err := create(t.Context(), command); !errors.Is(err, os.ErrPermission) || errors.As(err, &refused) {
+		t.Errorf("the create is refused with %v", err)
+	}
+}

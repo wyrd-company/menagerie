@@ -181,8 +181,10 @@ func (w *Workflows) create(_ context.Context, command agentprotocol.StartJob) (j
 	if command.Assignment.Template == nil {
 		return nil, fmt.Errorf("the create of workspace %s names no template", name)
 	}
-	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(folder); err == nil {
 		return nil, &agentprotocol.Error{Kind: KindWorkspaceExists, Message: fmt.Sprintf("workspace %s already exists", name)}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("whether workspace %s exists cannot be read: %w", name, err)
 	}
 	return (&creation{w: w, name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
 		remote: w.backups(command.Assignment), assignment: command.Assignment}).run, nil
