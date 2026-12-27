@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,12 +43,7 @@ func failedSnapshot() jobs.Snapshot {
 	}
 }
 
-// telling is the delivery of an alert that is due and tells of its attempt.
-func telling(attempted func(context.Context)) Delivery {
-	return Delivery{Due: func(context.Context) (bool, error) { return true, nil }, Attempted: attempted}
-}
-
-var untold = telling(func(context.Context) {})
+func untold(context.Context) {}
 
 func newWebhook(t *testing.T, target string, logs *logLines, timeout time.Duration) *Webhook {
 	t.Helper()
@@ -342,11 +336,11 @@ func TestAnAlertSaysOnceItsDeliveryWasTried(t *testing.T) {
 	var mu sync.Mutex
 	tried := map[string]int{}
 	raise := func(w *Webhook, name string) {
-		w.JobFailed(failedSnapshot(), telling(func(context.Context) {
+		w.JobFailed(failedSnapshot(), func(context.Context) {
 			mu.Lock()
 			defer mu.Unlock()
 			tried[name]++
-		}))
+		})
 	}
 	w := newWebhook(t, srv.URL, &logLines{}, 100*time.Millisecond)
 	raise(w, "interrupted")
@@ -379,11 +373,11 @@ func TestCloseBoundsTheRecordOfAnAttempt(t *testing.T) {
 	const limit = 200 * time.Millisecond
 	w := newWebhook(t, srv.URL, &logLines{}, limit)
 	recording, ended := make(chan struct{}), make(chan struct{})
-	w.JobFailed(failedSnapshot(), telling(func(ctx context.Context) {
+	w.JobFailed(failedSnapshot(), func(ctx context.Context) {
 		close(recording)
 		<-ctx.Done()
 		close(ended)
-	}))
+	})
 	<-recording
 	began := time.Now()
 	closed := make(chan struct{})
@@ -400,32 +394,5 @@ func TestCloseBoundsTheRecordOfAnAttempt(t *testing.T) {
 	case <-ended:
 	default:
 		t.Error("the service does not wait for the record")
-	}
-}
-
-// TestAnAlertThatIsNotDueIsNotSent has alerts that were sent before, and one of which
-// that is not known until the service has waited its time to stop.
-func TestAnAlertThatIsNotDueIsNotSent(t *testing.T) {
-	var posted atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { posted.Add(1) }))
-	defer srv.Close()
-	var logs logLines
-	const limit = 200 * time.Millisecond
-	w := newWebhook(t, srv.URL, &logs, limit)
-	told := func(context.Context) { t.Error("an attempt is told of that was not made") }
-	w.JobFailed(failedSnapshot(), Delivery{Due: func(context.Context) (bool, error) { return false, nil }, Attempted: told})
-	w.JobFailed(failedSnapshot(), Delivery{Due: func(ctx context.Context) (bool, error) { <-ctx.Done(); return false, ctx.Err() }, Attempted: told})
-	w.JobFailed(failedSnapshot(), Delivery{Due: func(context.Context) (bool, error) { return true, nil }, Attempted: told})
-	began := time.Now()
-	w.Close()
-	if took := time.Since(began); took < limit || took > 20*limit {
-		t.Errorf("the service waited %s", took)
-	}
-	if posted.Load() != 0 {
-		t.Errorf("%d alerts were sent", posted.Load())
-	}
-	want := "menagerie: job-failed alert for job j1 not delivered: shutting down"
-	if lines := logs.all(); len(lines) != 2 || lines[0] != want || lines[1] != want {
-		t.Errorf("logged %q", lines)
 	}
 }

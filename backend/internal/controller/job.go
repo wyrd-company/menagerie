@@ -174,4 +174,4 @@ func (j *Job) append(event jobs.Event, opened time.Time) (raised []due) {
 }
 
 // alert is an alert of the job as it is now.
-func (j *Job) alert(event string) due { return due{j.host, event, j.snapshot()} }
+func (j *Job) alert(event string) due { return due{event, j.snapshot()} }

@@ -87,23 +87,13 @@ type Webhook struct {
 	closed bool
 }
 
-// Delivery is what a Webhook asks and tells whoever raised an alert when it is the
-// alert's turn. Both wait as long as they have to and no longer than their context,
-// which ends when Close has waited its time.
-type Delivery struct {
-	// Due says whether the alert is still to be sent. Its error means that this
-	// was not known before its context ended.
-	Due func(context.Context) (bool, error)
-	// Attempted records that the delivery was tried, whatever came of it.
-	Attempted func(context.Context)
-}
-
 // queued is one alert waiting for delivery.
 type queued struct {
 	event string
 	jobID string
 	body  []byte
-	Delivery
+	// attempted records the attempt, until its context ends.
+	attempted func(context.Context)
 }
 
 // ValidURL accepts an http or https URL with a host. Its error never
@@ -146,20 +136,21 @@ func New(opts Options) (*Webhook, error) {
 	return w, nil
 }
 
-// JobFailed sends a job-failed alert, if it is still due when it is its turn. An
-// alert that is dropped before is neither asked for nor told of.
-func (w *Webhook) JobFailed(s jobs.Snapshot, delivery Delivery) {
-	w.send(EventJobFailed, s, delivery)
+// JobFailed sends a job-failed alert. attempted is called once its delivery was
+// tried, whatever came of it, and never for an alert that is dropped before. It runs
+// beside the deliveries, and its context ends when Close has waited its time.
+func (w *Webhook) JobFailed(s jobs.Snapshot, attempted func(context.Context)) {
+	w.send(EventJobFailed, s, attempted)
 }
 
 // JobLongRunning sends a job-long-running alert, as JobFailed does.
-func (w *Webhook) JobLongRunning(s jobs.Snapshot, delivery Delivery) {
-	w.send(EventJobLongRunning, s, delivery)
+func (w *Webhook) JobLongRunning(s jobs.Snapshot, attempted func(context.Context)) {
+	w.send(EventJobLongRunning, s, attempted)
 }
 
 // Close stops new alerts and waits, up to the delivery time limit, for the
-// queued ones: until it is known whether each is due, it is delivered and the
-// attempt is recorded. Those still queued then are dropped.
+// queued ones to be delivered and for each attempt to be recorded. Those still
+// queued then are dropped.
 func (w *Webhook) Close() {
 	w.mu.Lock()
 	if !w.closed {
@@ -181,33 +172,21 @@ func (w *Webhook) Close() {
 func (w *Webhook) run() {
 	defer close(w.drained)
 	defer w.cancel()
+	var recording sync.WaitGroup
+	defer recording.Wait()
 	for a := range w.queue {
-		if err := w.attempt(a); err != nil {
+		err := errors.New("shutting down")
+		if w.stop.Err() == nil {
+			err = w.deliver(a.body)
+			recording.Go(func() { a.attempted(w.stop) })
+		}
+		if err != nil {
 			w.logf("menagerie: %s alert for job %s not delivered: %v", a.event, a.jobID, err)
 		}
 	}
 }
 
-// attempt delivers one alert, unless it is not due any more.
-func (w *Webhook) attempt(a queued) error {
-	if w.stop.Err() != nil {
-		return errShuttingDown
-	}
-	due, err := a.Due(w.stop)
-	if err != nil {
-		return errShuttingDown
-	}
-	if !due {
-		return nil
-	}
-	err = w.deliver(a.body)
-	a.Attempted(w.stop)
-	return err
-}
-
-var errShuttingDown = errors.New("shutting down")
-
-func (w *Webhook) send(event string, s jobs.Snapshot, delivery Delivery) {
+func (w *Webhook) send(event string, s jobs.Snapshot, attempted func(context.Context)) {
 	body, err := json.Marshal(Payload{
 		Event:     event,
 		JobID:     s.JobID,
@@ -228,7 +207,7 @@ func (w *Webhook) send(event string, s jobs.Snapshot, delivery Delivery) {
 		return
 	}
 	select {
-	case w.queue <- queued{event: event, jobID: s.JobID, body: body, Delivery: delivery}:
+	case w.queue <- queued{event: event, jobID: s.JobID, body: body, attempted: attempted}:
 	default:
 		w.logf("menagerie: %s alert for job %s dropped: %d alerts already wait", event, s.JobID, QueueSize)
 	}

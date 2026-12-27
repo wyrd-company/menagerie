@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -270,7 +270,8 @@ func TestAnInterviewThatEndedByItselfIsNotCancelled(t *testing.T) {
 }
 
 // TestABusyDatabaseSendsNoAlertTwice restarts the controller after an alert was
-// recorded, and has the database busy as the alert's job is replayed.
+// recorded, and has the database busy as the alert's job is replayed. Alerts that were
+// not sent before do not wait for it.
 func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 	const failed = "failed rebuild other k"
 	inBubble(t, func(r *rig) {
@@ -290,10 +291,10 @@ func TestABusyDatabaseSendsNoAlertTwice(t *testing.T) {
 		later := agentprotocol.NewID()
 		p.tells(later, mine, "rebuild", 1, "state", running)
 		p.tells(later, mine, "rebuild", 2, "result", result("failed", "later"))
-		time.Sleep(time.Minute)
-		r.hears(failed)
+		p.fails(3)
+		r.hears(failed, "failed rebuild other later", "failed rebuild other 3")
 		over()
-		r.hears(failed, "failed rebuild other later")
+		r.hears(failed, "failed rebuild other later", "failed rebuild other 3")
 	})
 }
 
@@ -347,75 +348,128 @@ func TestARecordEndsWithTheTimeItIsGiven(t *testing.T) {
 	}
 }
 
-// TestAnAlertThatFellDueAsTheServiceStops has a job fail while the database is in use,
-// and the service stop before it was known whether the alert was sent.
-func TestAnAlertThatFellDueAsTheServiceStops(t *testing.T) {
-	for name, c := range map[string]struct {
-		busy time.Duration
-		want []string
-	}{
-		"and the database answers in time": {busy: 9 * time.Second, want: []string{"failed rebuild other k"}},
-		"and the database answers later":   {busy: 30 * time.Second},
-	} {
-		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) {
-				p := r.peerOn(otherHost)
-				p.quiet = true
-				id := agentprotocol.NewID()
-				p.tells(id, mine, "rebuild", 1, "state", running)
-				over := r.occupied()
-				p.tells(id, mine, "rebuild", 2, "result", result("failed", "k"))
-				freed := make(chan struct{})
-				go func() { defer close(freed); time.Sleep(c.busy); over() }()
-				began := time.Now()
-				r.stopController()
-				r.webhook.Close()
-				if took := time.Since(began); took > 10*time.Second {
-					r.Errorf("the service stopped after %s", took)
-				}
-				<-freed
-				r.hears(c.want...)
-				dropped := slices.ContainsFunc(r.logged, func(line string) bool {
-					return line == "menagerie: job-failed alert for job "+id+" not delivered: shutting down"
-				})
-				if dropped != (len(c.want) == 0) {
-					r.Errorf("the log says that the alert is dropped: %v", dropped)
-				}
-			})
-		})
+// fails has jobs of a workspace start and fail, each with an error of its number.
+func (p *peer) fails(numbers ...int) (failed []agentprotocol.Job) {
+	p.Helper()
+	for _, n := range numbers {
+		job := agentprotocol.Job{JobID: agentprotocol.NewID(), Workspace: mine, Operation: "rebuild", LastEventID: 2, Ended: true}
+		p.replays(job, n)
+		failed = append(failed, job)
 	}
+	return failed
 }
 
-// TestTheQueueOfAlertsIsBoundedWhileTheDatabaseIsBusy raises more alerts than can
-// wait while it cannot be known whether the first was sent.
-func TestTheQueueOfAlertsIsBoundedWhileTheDatabaseIsBusy(t *testing.T) {
-	const raised = alerts.QueueSize + 10
+func (p *peer) replays(job agentprotocol.Job, n int) {
+	p.Helper()
+	p.tells(job.JobID, mine, "rebuild", 1, "state", running)
+	p.tells(job.JobID, mine, "rebuild", 2, "result", result("failed", fmt.Sprint(n)))
+}
+
+func numbered(from, to int) (alerts []string) {
+	for n := from; n < to; n++ {
+		alerts = append(alerts, fmt.Sprintf("failed rebuild other %d", n))
+	}
+	return alerts
+}
+
+func numbers(from, to int) (out []int) {
+	for n := from; n < to; n++ {
+		out = append(out, n)
+	}
+	return out
+}
+
+// again starts another controller, which the peer connects to with these jobs.
+func (p *peer) again(jobs ...agentprotocol.Job) {
+	p.Helper()
+	p.stopController()
+	p.startController()
+	p.network.Reach(p.hosts)
+	p.returns(jobs...)
+}
+
+// TestAReplacedAgentsReplaySendsNoAlertTwice has another controller get the end of a job
+// whose alert was sent, and the agent replaced, while the webhook's address does not
+// answer.
+func TestAReplacedAgentsReplaySendsNoAlertTwice(t *testing.T) {
 	inBubble(t, func(r *rig) {
 		p := r.peerOn(otherHost)
 		p.quiet = true
+		old := p.fails(0)[0]
+		r.hears(numbered(0, 1)...)
+		p.again(old)
+		r.holds = make(chan struct{})
+		p.fails(1)
+		r.hears(numbered(0, 2)...)
+		p.replays(old, 0)
+		p.restarts()
+		close(r.holds)
+		r.hears(numbered(0, 2)...)
+	})
+}
+
+// TestAlertsSentBeforeTakeNoPlaceInTheQueue has another controller get the ends of more
+// jobs than the queue has places, whose alerts were sent, and then of one that failed
+// meanwhile. The database is in use.
+func TestAlertsSentBeforeTakeNoPlaceInTheQueue(t *testing.T) {
+	const before = alerts.QueueSize + 1
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		p.quiet = true
+		sent := p.fails(numbers(0, before)...)
+		r.hears(numbered(0, before)...)
+		p.again(sent...)
 		over := r.occupied()
-		for i := range raised {
-			id := agentprotocol.NewID()
-			p.tells(id, mine, "rebuild", 1, "state", running)
-			p.tells(id, mine, "rebuild", 2, "result", result("failed", fmt.Sprint(i)))
+		for n, job := range sent {
+			p.replays(job, n)
 		}
+		p.fails(before)
+		over()
+		r.hears(numbered(0, before+1)...)
+	})
+}
+
+// TestAlertsThatFoundTheQueueFullAreSentByTheNextController raises more alerts than can
+// wait while the webhook's address does not answer.
+func TestAlertsThatFoundTheQueueFullAreSentByTheNextController(t *testing.T) {
+	// One is being delivered, and the others wait.
+	const raised, sent = alerts.QueueSize + 10, alerts.QueueSize + 1
+	inBubble(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		p.quiet, r.holds = true, make(chan struct{})
+		failed := p.fails(numbers(0, raised)...)
+		r.hears(numbered(0, 1)...)
 		dropped := 0
 		for _, line := range r.logged {
 			if strings.HasSuffix(line, fmt.Sprintf("dropped: %d alerts already wait", alerts.QueueSize)) {
 				dropped++
 			}
 		}
-		r.hears()
-		over()
-		// One is asked for, and as many wait as the queue has places.
-		heard := r.alerts()
-		if len(heard) != alerts.QueueSize+1 || dropped != raised-len(heard) {
-			r.Errorf("%d of %d alerts are sent, and the log has %d that are dropped", len(heard), raised, dropped)
+		if dropped != raised-sent {
+			r.Errorf("the log has %d alerts that are dropped", dropped)
 		}
-		for i, alert := range heard {
-			if alert != fmt.Sprintf("failed rebuild other %d", i) {
-				r.Fatalf("alert %d is %q", i, alert)
+		close(r.holds)
+		r.hears(numbered(0, sent)...)
+		for range 2 {
+			p.again(failed...)
+			for n, job := range failed {
+				p.replays(job, n)
 			}
+			r.hears(numbered(0, raised)...)
+		}
+	})
+}
+
+// TestAControllerThatCannotReadItsDataDoesNotStart starts one while the database is
+// busy, which could not tell which alerts were sent.
+func TestAControllerThatCannotReadItsDataDoesNotStart(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		over := r.locked()
+		defer over()
+		ctx, stop := context.WithCancel(r.Context())
+		defer stop()
+		if _, err := controller.New(ctx, controller.Options{Version: "1.0.0", HostOf: hostOf, Data: r.data}); err == nil {
+			r.Error("it starts")
 		}
 	})
 }

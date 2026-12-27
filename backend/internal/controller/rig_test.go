@@ -43,6 +43,8 @@ type rig struct {
 	stopAgent     func()
 	controllerOff bool
 
+	// holds has the webhook's address answer once it is closed, nil for at once.
+	holds chan struct{}
 	// webhook sends the alerts, whichever controller runs.
 	webhook *alerts.Webhook
 
@@ -145,10 +147,14 @@ func inBubbleWith(t *testing.T, watch time.Duration, test func(r *rig)) {
 
 func (r *rig) startController() {
 	ctx, cancel := context.WithCancel(context.Background())
-	r.hosts, r.stopping, r.controllerOff = controller.New(ctx, controller.Options{
+	hosts, err := controller.New(ctx, controller.Options{
 		Version: "1.0.0", HostOf: hostOf, Data: r.data,
 		Alerts: hearing{r}, LongRunning: r.watch, Logf: r.logs,
-	}), cancel, false
+	})
+	if err != nil {
+		r.Fatal(err)
+	}
+	r.hosts, r.stopping, r.controllerOff = hosts, cancel, false
 	r.network.Reach(r.hosts)
 }
 
@@ -419,18 +425,18 @@ func (r *rig) hears(want ...string) {
 // hearing gives the alerts to the rig's webhook, but for what the test keeps back.
 type hearing struct{ r *rig }
 
-func (h hearing) JobFailed(s jobs.Snapshot, delivery alerts.Delivery) {
+func (h hearing) JobFailed(s jobs.Snapshot, attempted func(context.Context)) {
 	if h.r.failing != nil {
 		h.r.failing()
 	}
-	h.raise(h.r.webhook.JobFailed, s, delivery)
+	h.raise(h.r.webhook.JobFailed, s, attempted)
 }
 
-func (h hearing) JobLongRunning(s jobs.Snapshot, delivery alerts.Delivery) {
-	h.raise(h.r.webhook.JobLongRunning, s, delivery)
+func (h hearing) JobLongRunning(s jobs.Snapshot, attempted func(context.Context)) {
+	h.raise(h.r.webhook.JobLongRunning, s, attempted)
 }
 
-func (h hearing) raise(send func(jobs.Snapshot, alerts.Delivery), s jobs.Snapshot, delivery alerts.Delivery) {
+func (h hearing) raise(send func(jobs.Snapshot, func(context.Context)), s jobs.Snapshot, attempted func(context.Context)) {
 	h.r.mu.Lock()
 	deaf, unrecorded := h.r.deaf, h.r.unrecorded
 	h.r.mu.Unlock()
@@ -438,14 +444,14 @@ func (h hearing) raise(send func(jobs.Snapshot, alerts.Delivery), s jobs.Snapsho
 		return
 	}
 	if unrecorded {
-		attempted := delivery.Attempted
-		delivery.Attempted = func(context.Context) {
+		record := attempted
+		attempted = func(context.Context) {
 			h.r.mu.Lock()
 			defer h.r.mu.Unlock()
-			h.r.attempts = append(h.r.attempts, attempted)
+			h.r.attempts = append(h.r.attempts, record)
 		}
 	}
-	send(s, delivery)
+	send(s, attempted)
 }
 
 // RoundTrip is what the webhook's address hears.
@@ -463,8 +469,16 @@ func (h hearing) RoundTrip(request *http.Request) (*http.Response, error) {
 		line = fmt.Sprintf("failed %s %s %s", a.Operation, a.Workspace, kind)
 	}
 	h.r.mu.Lock()
-	defer h.r.mu.Unlock()
 	h.r.heard = append(h.r.heard, line)
+	holds := h.r.holds
+	h.r.mu.Unlock()
+	if holds != nil {
+		select {
+		case <-holds:
+		case <-request.Context().Done():
+			return nil, request.Context().Err()
+		}
+	}
 	return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: request}, nil
 }
 

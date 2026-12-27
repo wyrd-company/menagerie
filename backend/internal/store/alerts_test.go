@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
 
@@ -10,13 +11,14 @@ func TestAnAlertIsKnownForItsHostsJobAndKind(t *testing.T) {
 	s := open(t)
 	sent := func(host, job, event string, want bool) {
 		t.Helper()
-		if got, err := s.AlertSent(ctx, host, job, event); err != nil || got != want {
+		recorded, err := s.Alerts(ctx)
+		if got := slices.Contains(recorded, Alert{host, job, event}); err != nil || got != want {
 			t.Errorf("%s %s %s: %v, %v", host, job, event, got, err)
 		}
 	}
 	record := func(host, job, event string) {
 		t.Helper()
-		if err := s.RecordAlert(ctx, host, job, event); err != nil {
+		if err := s.RecordAlert(ctx, Alert{host, job, event}); err != nil {
 			t.Fatal(err)
 		}
 	}

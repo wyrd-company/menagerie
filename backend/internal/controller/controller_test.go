@@ -20,7 +20,10 @@ func TestAskReachesTheAgentAndSaysWhenThereIsNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer data.Close()
-	c := New(ctx, Options{Version: "1.0.0", HostOf: func(string) string { return "host-a" }, Data: data})
+	c, err := New(ctx, Options{Version: "1.0.0", HostOf: func(string) string { return "host-a" }, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Ask(ctx, c, "host-a", agentprotocol.Policies{}); !errors.Is(err, ErrOffline) {
 		t.Fatalf("without an agent: %v", err)
 	}

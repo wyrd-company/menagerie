@@ -212,9 +212,6 @@
 //     was, and what comes meanwhile happens to it afterwards, in its order. Whoever
 //     sees the end can therefore use the name again.
 //   - A command waits until its assignment was read.
-//   - An alert waits until it is known whether its delivery was attempted before, and
-//     those behind it wait too. The queue has its limit all the same: an alert that
-//     finds it full is dropped, as one with no attempt.
 //
 // # Who owns what
 //
@@ -236,14 +233,20 @@
 //
 // # Alerts
 //
-// An alert is due once for each job and kind, and is recorded in the database
-// once its delivery was attempted. The record is kept for as long as the job's
-// agent knows the job, so that a controller that starts again and gets the job's
-// events again does not send it again. An alert that was dropped before any
-// attempt has no record and is sent then. A controller that stops between the
-// attempt and the record sends it twice. When it stops, the alerts that wait are given
-// a time to be sent, and the look for a record and the record itself get what is left
-// of that.
+// An alert is due once for each job and kind. Whether it was sent before is decided when
+// it falls due, from the controller's memory: the controller is the only one that writes
+// the records of the attempts, so it reads them once, when it starts and before an agent
+// connects. One that was sent, which a controller that started again gets once more with
+// the job's events, never enters the queue. The queue has only alerts to send.
+//
+// The record of an attempt is written behind it, beside the other deliveries. When the
+// controller stops, the alerts that wait and the records get the time that the alerts
+// are given. An alert that was dropped before any attempt has no record, and the next
+// controller sends it. One whose record was missed is sent twice.
+//
+// An alert is forgotten, in memory and then in the data, when the job's agent does not
+// know the job any more, because then nobody tells of it again. If it still waits it is
+// sent.
 //
 // # The time a job ran
 //

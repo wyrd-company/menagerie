@@ -7,25 +7,41 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 )
 
-// AlertSent says that the delivery of the alert event was attempted for a job of a
-// host.
-func (s *Store) AlertSent(ctx context.Context, host, job, event string) (sent bool, err error) {
+// Alert is an alert whose delivery was attempted: that of an event for a job of a host.
+type Alert struct{ Host, Job, Event string }
+
+// Alerts are those whose attempt is recorded.
+func (s *Store) Alerts(ctx context.Context) (alerts []Alert, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
-		found, err := t.names(`SELECT event FROM job_alerts WHERE host = ? AND job = ? AND event = ?`, host, job, event)
-		sent = len(found) > 0
-		return err
+		alerts = nil
+		rows, err := t.tx.QueryContext(ctx, `SELECT host, job, event FROM job_alerts`)
+		if err != nil {
+			return fmt.Errorf("Menagerie's data: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Alert
+			if err := rows.Scan(&a.Host, &a.Job, &a.Event); err != nil {
+				return fmt.Errorf("Menagerie's data: %w", err)
+			}
+			alerts = append(alerts, a)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("Menagerie's data: %w", err)
+		}
+		return nil
 	})
-	return sent, err
+	return alerts, err
 }
 
-// RecordAlert records that the delivery of the alert event was attempted for a
-// job of a host.
-func (s *Store) RecordAlert(ctx context.Context, host, job, event string) error {
+// RecordAlert records that the delivery of an alert was attempted.
+func (s *Store) RecordAlert(ctx context.Context, a Alert) error {
 	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`INSERT INTO job_alerts (host, job, event) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, host, job, event)
+		_, err := t.exec(`INSERT INTO job_alerts (host, job, event) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, a.Host, a.Job, a.Event)
 		return err
 	})
 }

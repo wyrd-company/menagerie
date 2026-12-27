@@ -161,6 +161,8 @@ type scene struct {
 	away    bool
 	process string
 	stopped bool
+	// started says that the controller of a row that starts one has been.
+	started bool
 }
 
 type answer struct {
@@ -375,12 +377,12 @@ var happenings = map[string]func(s *scene) bool{
 	},
 	"the controller stops": func(s *scene) bool { s.stopController(); s.stopped = true; s.gone(); return true },
 	"starts, told of it": func(s *scene) bool {
-		s.starting()
+		s.startsOnce()
 		s.back(s.named(false))
 		return true
 	},
 	"starts, told of its end": func(s *scene) bool {
-		s.starting()
+		s.startsOnce()
 		s.back(s.named(true))
 		return true
 	},
@@ -421,6 +423,15 @@ func (s *scene) renewed() {
 	s.restarts()
 	s.away = false
 	s.look()
+}
+
+// startsOnce starts the controller again, unless the test has: one that cannot read
+// its data does not start.
+func (s *scene) startsOnce() {
+	if !s.started {
+		s.starting()
+	}
+	s.started = false
 }
 
 // starting starts the controller again.
@@ -724,6 +735,10 @@ func TestWhatHappensToAJob(t *testing.T) {
 						inBubbleWith(t, tooLong, func(r *rig) {
 							s := r.begin(row, origin.bring, owner)
 							want := &expected{}
+							if strings.HasPrefix(row.happens, "starts, ") {
+								s.starting()
+								s.started = true
+							}
 							over := begins(r)
 							row := row
 							if row.happens == "is asked for" && database == "while busy" {
@@ -767,11 +782,11 @@ func (s *scene) unsettled(row row) {
 	s.Helper()
 	time.Sleep(12 * time.Second)
 	synctest.Wait()
-	if heard := s.alerts(); len(heard) > 0 {
-		s.Errorf("the alerts are %q before anyone could look for them", heard)
-	}
 	if row.name != "released" {
 		return
+	}
+	if heard := s.alerts(); len(heard) > 0 {
+		s.Errorf("the alerts are %q before the name is released", heard)
 	}
 	if seen := s.seen(); seen.Terminal() {
 		s.Errorf("the job is %s before its name is released", seen)
@@ -1101,7 +1116,8 @@ func TestAnAlertIsRecordedOnceItWasAttempted(t *testing.T) {
 			p, id := fail(r)
 			sent := func(want bool) {
 				r.Helper()
-				if got, err := r.data.AlertSent(r.Context(), otherHost, id, "job-failed"); err != nil || got != want {
+				recorded, err := r.data.Alerts(r.Context())
+				if got := slices.Contains(recorded, store.Alert{Host: otherHost, Job: id, Event: "job-failed"}); err != nil || got != want {
 					r.Errorf("the alert is recorded: %v, %v", got, err)
 				}
 			}

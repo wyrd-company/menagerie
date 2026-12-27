@@ -465,13 +465,13 @@ func TestSchemaEightUpgradesKeepingWorkspacesAndUnfinishedCreates(t *testing.T) 
 	if err := s.BeginCreateFrom(ctx, "nothing", "job", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(s.AbandonCreate(ctx, "nothing", "another"), s.RecordAlert(ctx, "host", "job", "job-failed")); err != nil {
+	if err := errors.Join(s.AbandonCreate(ctx, "nothing", "another"), s.RecordAlert(ctx, Alert{"host", "job", "job-failed"})); err != nil {
 		t.Fatal(err)
 	}
 	if exists, err := s.Exists(ctx, "nothing"); err != nil || !exists {
 		t.Errorf("another job's end takes the name: %v", err)
 	}
-	if sent, err := s.AlertSent(ctx, "host", "job", "job-failed"); err != nil || !sent {
-		t.Errorf("the alert is not known: %v", err)
+	if recorded, err := s.Alerts(ctx); err != nil || !slices.Equal(recorded, []Alert{{"host", "job", "job-failed"}}) {
+		t.Errorf("the alerts are %v, %v", recorded, err)
 	}
 }

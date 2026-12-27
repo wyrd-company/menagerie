@@ -24,11 +24,14 @@ func newTestHosts(t *testing.T, service TemplateService) *testHosts {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })
-	c := controller.New(ctx, controller.Options{
+	c, err := controller.New(ctx, controller.Options{
 		Version: "1.0.0", Data: data,
 		HostOf:        func(string) string { return "local" },
 		WorkspaceHost: func(context.Context, string) (string, error) { return "local", nil },
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	fixture := &testHosts{Controller: c, agent: AgentChecks{Templates: service}}
 	requests := agentsession.Requests{}
 	agentsession.Answers(requests, func(ctx context.Context, _ *agentsession.Session, p agentprotocol.ReadTemplateAddress) (agentprotocol.ReadTemplateAddressResult, error) {

@@ -7,48 +7,63 @@ package controller
 
 import (
 	"context"
+	"slices"
 
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // due is an alert that a change of a job calls for.
 type due struct {
-	host, event string
-	snap        jobs.Snapshot
+	event string
+	snap  jobs.Snapshot
 }
 
-// alert raises an alert. When it is its turn it is sent, unless the data has a record
-// of an earlier attempt: a controller that started again gets the events of a job
-// again. While the database is busy it is not known whether there is one, so the alert
-// waits, and with it those behind it in the queue of Options.Alerts.
-func (c *Controller) alert(a due) {
-	if c.opts.Alerts == nil {
+// alert raises an alert of a host's job, unless this controller has, or an earlier one
+// attempted it: a controller that started again gets the events of a job again.
+func (c *Controller) alert(host string, d due) {
+	a := store.Alert{Host: host, Job: d.snap.JobID, Event: d.event}
+	if c.opts.Alerts == nil || !c.raises(a) {
 		return
 	}
-	job := a.snap.JobID
-	delivery := alerts.Delivery{
-		Due: func(ctx context.Context) (due bool, err error) {
-			err = retry.Until(ctx, c.logged("looking for an earlier "+a.event+" alert of job "+job), func(ctx context.Context) error {
-				sent, err := c.opts.Data.AlertSent(ctx, a.host, job, a.event)
-				due = !sent
-				return err
-			})
-			return due, err
-		},
-		Attempted: func(ctx context.Context) {
-			if err := retry.Until(ctx, c.logged("recording the "+a.event+" alert of job "+job), func(ctx context.Context) error {
-				return c.opts.Data.RecordAlert(ctx, a.host, job, a.event)
-			}); err != nil {
-				c.opts.Logf("menagerie: the %s alert of job %s was sent and is not recorded, so it can be sent once more: %v", a.event, job, err)
-			}
-		},
+	attempted := func(ctx context.Context) {
+		if err := retry.Until(ctx, c.logged("recording the "+a.Event+" alert of job "+a.Job), func(ctx context.Context) error {
+			return c.opts.Data.RecordAlert(ctx, a)
+		}); err != nil {
+			c.opts.Logf("menagerie: the %s alert of job %s was sent and is not recorded, so it can be sent once more: %v", a.Event, a.Job, err)
+		}
 	}
-	switch a.event {
+	switch d.event {
 	case alerts.EventJobFailed:
-		c.opts.Alerts.JobFailed(a.snap, delivery)
+		c.opts.Alerts.JobFailed(d.snap, attempted)
 	case alerts.EventJobLongRunning:
-		c.opts.Alerts.JobLongRunning(a.snap, delivery)
+		c.opts.Alerts.JobLongRunning(d.snap, attempted)
 	}
+}
+
+// raises says whether an alert is raised for the first time, and remembers it.
+func (c *Controller) raises(a store.Alert) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.raised[a] {
+		return false
+	}
+	c.raised[a] = true
+	return true
+}
+
+// keepAlerts forgets the alerts of a host's jobs but for those named, which its agent
+// still knows. No event of another comes again. One of them that waits to be sent is
+// sent all the same.
+func (c *Controller) keepAlerts(ctx context.Context, host string, named []string) error {
+	c.mu.Lock()
+	for a := range c.raised {
+		if a.Host == host && !slices.Contains(named, a.Job) {
+			delete(c.raised, a)
+		}
+	}
+	c.mu.Unlock()
+	return c.opts.Data.KeepAlerts(ctx, host, named)
 }

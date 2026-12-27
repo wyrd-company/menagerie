@@ -2,12 +2,17 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -15,7 +20,8 @@ import (
 // These tests are inside the package, because they are about what happens between two
 // steps, or what is not read, which nobody outside can arrange.
 
-// inside is a controller that host-a is present at, with a process and no session.
+// inside is a controller that host-a is present at, with a process and no session. A
+// process of no name is not there.
 func inside(t *testing.T, process string) *Controller {
 	t.Helper()
 	data, err := store.Open(filepath.Join(t.TempDir(), "menagerie.db"))
@@ -23,8 +29,13 @@ func inside(t *testing.T, process string) *Controller {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	c := New(ctx, Options{Version: "1.0.0", HostOf: func(string) string { return "host-a" }, Data: data})
-	c.hosts["host-a"] = &presence{process: process}
+	c, err := New(ctx, Options{Version: "1.0.0", HostOf: func(string) string { return "host-a" }, Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if process != "" {
+		c.hosts["host-a"] = &presence{process: process}
+	}
 	t.Cleanup(func() {
 		stop()
 		c.Wait()
@@ -115,6 +126,118 @@ func TestARestartFindsNoJobThatIsNotAskedFor(t *testing.T) {
 		c.mu.Lock()
 		delete(c.jobs, job.id)
 		c.mu.Unlock()
+	}
+}
+
+// connect opens a session of another process of host-a, which connects once and answers
+// nothing. It returns that process and what ends it.
+func connect(c *Controller) (process string, end func()) {
+	process = agentprotocol.NewID()
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	dialed := false
+	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
+		if dialed {
+			return nil, errors.New("this process has gone")
+		}
+		dialed = true
+		return c.Pipe("host-a")(ctx)
+	}
+	go func() {
+		defer close(ended)
+		agentsession.Run(ctx, agentsession.AgentOptions{Dial: dial, Hello: func() agentprotocol.Hello {
+			return agentprotocol.Hello{At: time.Now(), ProcessID: process,
+				Host: agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}}
+		}, Handler: agentsession.Handler{Answer: func(ctx context.Context, _ *agentsession.Session, _ agentprotocol.Params) (agentprotocol.Result, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}})
+	}()
+	return process, func() { stop(); <-ended }
+}
+
+// TestAnAgentIsReplacedWhileACreateIsAdmitted has the agent's process end while a
+// create is prepared, and the session of another open before the create's job is in the
+// list. What the controller knows is kept from both until both wait for it.
+func TestAnAgentIsReplacedWhileACreateIsAdmitted(t *testing.T) {
+	c := inside(t, "")
+	limit, end := context.WithTimeout(t.Context(), 20*time.Second)
+	defer end()
+	present := func(process string) {
+		t.Helper()
+		for p := c.on("host-a"); p == nil || p.process != process; p = c.on("host-a") {
+			if limit.Err() != nil {
+				t.Fatal("the process is not there")
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+	}
+	for i := range 50 {
+		name := fmt.Sprintf("workspace-%d", i)
+		first, endFirst := connect(c)
+		present(first)
+		prepared := make(chan struct{})
+		type started struct {
+			job *Job
+			err error
+		}
+		starting := make(chan started, 1)
+		go func() {
+			job, err := c.Start(limit, Command{Workspace: name, Operation: agentprotocol.OperationCreate, Prepare: func(tx *store.Tx, id string) (agentprotocol.Parameters, error) {
+				err := tx.BeginCreateFrom(name, id, "", "")
+				endFirst()
+				c.mu.Lock()
+				close(prepared)
+				return agentprotocol.CreateParameters{Template: agentprotocol.PinnedVersion{Version: "1.0.0", Tag: "1.0.0"}}, err
+			}})
+			starting <- started{job, err}
+		}()
+		<-prepared
+		second, endSecond := connect(c)
+		// Until both wait, for so long that each gets it in its turn.
+		time.Sleep(2 * time.Millisecond)
+		c.mu.Unlock()
+		s := <-starting
+		if s.err != nil {
+			t.Fatalf("create %d: %v", i, s.err)
+		}
+		snap := s.job.Snapshot()
+		if _, ok := c.Get(s.job.ID()); !ok || snap.State != jobs.Failed || snap.Error.Kind != KindAgentRestarted {
+			t.Errorf("create %d is answered with %+v, which can be opened: %v", i, snap, ok)
+		}
+		present(second)
+		// Its folder may be there.
+		if exists, err := c.opts.Data.Exists(limit, name); err != nil || !exists {
+			t.Errorf("the name of create %d is reserved: %v, %v", i, exists, err)
+		}
+		endSecond()
+	}
+}
+
+// TestAForgottenAlertIsNotRemembered has an agent's hello name one of two jobs whose
+// alerts were attempted.
+func TestAForgottenAlertIsNotRemembered(t *testing.T) {
+	c := inside(t, "process")
+	kept, gone, other := store.Alert{Host: "host-a", Job: "kept", Event: "job-failed"}, store.Alert{Host: "host-a", Job: "gone", Event: "job-failed"}, store.Alert{Host: "host-b", Job: "gone", Event: "job-failed"}
+	for _, a := range []store.Alert{kept, gone, other} {
+		if !c.raises(a) || c.raises(a) {
+			t.Errorf("%+v is not raised once", a)
+		}
+		if err := c.opts.Data.RecordAlert(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.keepAlerts(t.Context(), "host-a", []string{"kept"}); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := c.opts.Data.Alerts(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for a, want := range map[store.Alert]bool{kept: true, gone: false, other: true} {
+		if c.raised[a] != want || slices.Contains(recorded, a) != want {
+			t.Errorf("%+v is remembered: %v, and recorded: %v", a, c.raised[a], slices.Contains(recorded, a))
+		}
 	}
 }
 

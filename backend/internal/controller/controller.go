@@ -14,7 +14,6 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
-	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -26,14 +25,16 @@ var ErrOffline = errors.New("the host is not connected")
 
 // Alerts tells someone about a job. Its methods are called in the order of what
 // raised the alerts of a job, while a lock of it is held. They must not block. An
-// alert that is dropped before its delivery is asked anything is raised again by the
-// next controller that gets the job's events.
+// alert that is dropped before its delivery is raised again by the next controller that
+// gets the job's events. attempted is called beside the other deliveries once the
+// delivery was tried, whatever came of it. It records the attempt and returns when that
+// is done or its context ends, so whoever stops sending gives it the time that is left.
 type Alerts interface {
 	// JobFailed is called for a job that ended failed.
-	JobFailed(snap jobs.Snapshot, delivery alerts.Delivery)
+	JobFailed(snap jobs.Snapshot, attempted func(context.Context))
 	// JobLongRunning is called for a job whose running time passed
 	// Options.LongRunning.
-	JobLongRunning(snap jobs.Snapshot, delivery alerts.Delivery)
+	JobLongRunning(snap jobs.Snapshot, attempted func(context.Context))
 }
 
 // Options compose a Controller.
@@ -76,16 +77,27 @@ type Controller struct {
 	// hosts are those whose session is there.
 	hosts map[string]*presence
 	jobs  map[string]*Job
+	// raised are the alerts that this controller has raised and those that the data
+	// has a record of. It is read once, when the controller starts, because nobody
+	// else writes them.
+	raised map[store.Alert]bool
 }
 
 // New returns a Controller no agent is connected to. When ctx ends, every
-// session does and no other starts.
-func New(ctx context.Context, opts Options) *Controller {
+// session does and no other starts. Its error is that the data cannot be read.
+func New(ctx context.Context, opts Options) (*Controller, error) {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
 	c := &Controller{ctx: ctx, opts: opts, requests: agentsession.Requests{}, lastCredentials: map[string]agentprotocol.CredentialsResult{},
-		arrived: make(chan struct{}), hosts: map[string]*presence{}, jobs: map[string]*Job{}}
+		arrived: make(chan struct{}), hosts: map[string]*presence{}, jobs: map[string]*Job{}, raised: map[store.Alert]bool{}}
+	sent, err := opts.Data.Alerts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range sent {
+		c.raised[a] = true
+	}
 	c.policies = &policies{c: c, queued: map[string]*queued{}}
 	// Each kind of request gets its function here.
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
@@ -99,14 +111,14 @@ func New(ctx context.Context, opts Options) *Controller {
 		},
 		Logf: opts.Logf,
 	})
-	return c
+	return c, nil
 }
 
 // Pipe reaches the controller for the agent in this process, which is on host.
 func (c *Controller) Pipe(host string) agentsession.Dial { return c.sessions.Pipe(host) }
 
 // Wait waits, after the Controller's context ended, until every session has and
-// nothing but an alert's delivery uses the data any more.
+// nothing but the record of an alert uses the data any more.
 func (c *Controller) Wait() {
 	c.sessions.Wait()
 	// spawn begins nothing from here on, and its lock says that nothing is half
@@ -215,7 +227,7 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 			c.opts.Logf("menagerie: host %s does not send the events of job %s: %v", s.Host(), named.JobID, err)
 		}
 	}
-	if err := c.opts.Data.KeepAlerts(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
+	if err := c.keepAlerts(ctx, s.Host(), ids); err != nil && ctx.Err() == nil {
 		c.opts.Logf("menagerie: forgetting the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
 	c.policies.tryOn(s.Host())
