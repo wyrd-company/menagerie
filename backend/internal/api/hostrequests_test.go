@@ -520,28 +520,27 @@ func TestPolicyAndCredentialRequestsReadTheConnectedHosts(t *testing.T) {
 }
 
 type liveChoices struct {
-	app   string
 	list  atomic.Pointer[[]gitcreds.Key]
 	reads atomic.Int32
-	stall bool
 }
 
-func (s *liveChoices) AppChoices() []gitcreds.App {
-	if s.app == "" {
-		return nil
-	}
-	return []gitcreds.App{{Name: s.app, Server: "https://git.example.invalid"}}
-}
-func (s *liveChoices) Keys(ctx context.Context) ([]gitcreds.Key, error) {
+func (*liveChoices) AppChoices() []gitcreds.App { return nil }
+
+func (s *liveChoices) Keys(context.Context) ([]gitcreds.Key, error) {
 	s.reads.Add(1)
-	if s.stall {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
 	if keys := s.list.Load(); keys != nil {
 		return *keys, nil
 	}
 	return nil, nil
+}
+
+type credentialLookup struct {
+	offeredCredentials
+	readKeys func(context.Context) ([]gitcreds.Key, error)
+}
+
+func (s credentialLookup) Keys(ctx context.Context) ([]gitcreds.Key, error) {
+	return s.readKeys(ctx)
 }
 
 func TestSSHOffersChangeDuringAnOpenSession(t *testing.T) {
@@ -592,18 +591,31 @@ func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 	f := newFixture(t, nil)
 	c := hostController(t, f, nil, nil)
 	service := agentTemplates("1.1.0")
-	choices := &liveChoices{app: "kit-app"}
-	connectHost(t, c, "a-host", agent.HostRequests{Credentials: &liveChoices{stall: true}}, nil, nil, nil)
+	choices := &liveChoices{}
+	choices.list.Store(&[]gitcreds.Key{{PublicKey: sampleTemplateKey}})
+	var wire atomic.Pointer[io.ReadWriteCloser]
+	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
+		conn, err := c.Pipe("a-host")(ctx)
+		if err == nil {
+			wire.Store(&conn)
+		}
+		return conn, err
+	}
+	connectHost(t, c, "a-host", agent.HostRequests{Credentials: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+		_ = (*wire.Load()).Close()
+		return nil, nil
+	}}}, nil, dial, nil)
 	connectHost(t, c, "z-host", agent.HostRequests{Credentials: choices, Templates: registry.AgentChecks{Templates: service}}, nil, nil, nil)
 	for _, name := range []string{"One", "Two"} {
-		if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: name, Address: kitAddress, Source: name, Credential: store.Credential{App: "kit-app"}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+		if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: name, Address: kitAddress, Source: name, Credential: store.Credential{Key: sampleTemplateKey}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r := &registry.Registry{Data: f.data, Hosts: c, Root: f.server.opts.Root}
+	logs := &pairingLogs{}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { defer close(done); r.Schedule(ctx, nil, nil) }()
+	go func() { defer close(done); r.Schedule(ctx, nil, logs.printf) }()
 	defer func() { cancel(); <-done }()
 	if !await(func() bool {
 		for _, id := range []string{"one", "two"} {
@@ -614,10 +626,15 @@ func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 		}
 		return true
 	}) {
-		t.Fatal("a slow host kept the round from checking both templates on the ready host")
+		t.Fatal("a lost host kept the round from checking both templates on the ready host")
 	}
 	if got := choices.reads.Load(); got != 1 {
 		t.Fatalf("the scheduled round asked for credentials %d times", got)
+	}
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	if got := strings.Count(logs.body.String(), "host a-host did not say in time which credentials it offers; try again"); got != 1 {
+		t.Fatalf("wanted one diagnostic for the unanswered host, got %d in %q", got, logs.body.String())
 	}
 }
 

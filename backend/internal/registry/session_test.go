@@ -42,7 +42,7 @@ func newTestHosts(t *testing.T, service TemplateService) *testHosts {
 	go func() {
 		defer close(done)
 		agentsession.Run(ctx, agentsession.AgentOptions{Dial: c.Pipe("local"), Handler: agentsession.Handler{Answer: requests.Answer}, Hello: func() agentprotocol.Hello {
-			return agentprotocol.Hello{ProcessID: agentprotocol.NewID(), Host: agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "amd64", WorkspaceRoot: "/workspaces"}}
+			return agentprotocol.Hello{ProcessID: agentprotocol.NewID(), Host: agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "amd64", WorkspaceRoot: "/workspaces", Credentials: []agentprotocol.Credential{{GitHubApp: "sample-org"}, {GitHubApp: "sample-other"}}}}
 		}})
 	}()
 	t.Cleanup(func() { cancel(); <-done; c.Wait() })

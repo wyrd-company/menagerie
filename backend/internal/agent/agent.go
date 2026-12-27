@@ -59,5 +59,11 @@ func (a *Agent) Run(ctx context.Context, dial agentsession.Dial) {
 }
 
 func (a *Agent) hello() agentprotocol.Hello {
-	return agentprotocol.Hello{Host: a.opts.Host(), ProcessID: a.process}
+	host := a.opts.Host()
+	if source := a.opts.HostRequests.Credentials; source != nil {
+		for _, app := range source.AppChoices() {
+			host.Credentials = append(host.Credentials, agentprotocol.Credential{GitHubApp: app.Name})
+		}
+	}
+	return agentprotocol.Hello{Host: host, ProcessID: a.process}
 }

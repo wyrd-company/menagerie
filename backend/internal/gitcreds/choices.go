@@ -2,6 +2,7 @@ package gitcreds
 
 import (
 	"context"
+	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 )
@@ -21,12 +22,15 @@ func Choices(ctx context.Context, source ChoiceSource) agentprotocol.Credentials
 	for _, app := range source.AppChoices() {
 		out.GitHubApps = append(out.GitHubApps, agentprotocol.GitHubAppChoice(app))
 	}
+	ctx, cancel := context.WithTimeout(ctx, DefaultListWait)
+	defer cancel()
 	keys, err := source.Keys(ctx)
 	if err != nil {
 		reason := err.Error()
 		out.SSHAgent = &reason
 	}
 	for _, key := range keys {
+		key.Name = strings.ToValidUTF8(key.Name, "\uFFFD")
 		out.SSHKeys = append(out.SSHKeys, agentprotocol.SSHKeyChoice(key))
 	}
 	return out

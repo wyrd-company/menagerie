@@ -125,8 +125,8 @@ func hostUnavailable(err error) bool {
 }
 
 // Schedule checks every registered template for new versions now, then at
-// each tick, until ctx ends. It logs a failed check, and a moved tag, by
-// the template's id and the failure's kind alone.
+// each tick, until ctx ends. It logs failed checks and moved tags by template
+// ID and logs each host that gave no answer to the round's credential lookup.
 func (r *Registry) Schedule(ctx context.Context, ticks <-chan time.Time, logf func(format string, args ...any)) {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -149,8 +149,8 @@ func (r *Registry) checkAll(ctx context.Context, logf func(format string, args .
 		}
 		return
 	}
-	if slices.ContainsFunc(list, func(tpl store.Template) bool { return !tpl.Credential.IsZero() }) {
-		ctx = r.Hosts.CredentialRound(ctx)
+	if slices.ContainsFunc(list, func(tpl store.Template) bool { return tpl.Credential.Key != "" }) {
+		ctx = r.Hosts.CredentialRound(ctx, logf)
 	}
 	for _, tpl := range list {
 		if ctx.Err() != nil {

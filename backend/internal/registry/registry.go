@@ -59,7 +59,7 @@ type TemplateService interface {
 type HostChecks interface {
 	ReadAddress(context.Context, string) (*templates.Address, error)
 	SelectTemplateHost(context.Context, store.Credential, []string, bool) (templates.RepositoryChecks, error)
-	CredentialRound(context.Context) context.Context
+	CredentialRound(context.Context, func(string, ...any)) context.Context
 }
 
 // Credentials checks that a credential fits a template's URL and

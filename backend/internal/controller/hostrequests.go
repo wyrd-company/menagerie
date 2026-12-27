@@ -3,9 +3,10 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -88,10 +89,19 @@ func (c *Controller) Credentials(ctx context.Context, host string) (agentprotoco
 	if !ok {
 		return agentprotocol.CredentialsResult{}, ErrOffline
 	}
-	return c.readCredentials(ctx, s)
+	out, err := c.readCredentials(ctx, s)
+	if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrOffline)) {
+		err = credentialsUnanswered(host)
+	}
+	return out, err
 }
 
+// Allow the reply time to cross the session after SSH key listing ends.
+const credentialReplyWait = gitcreds.DefaultListWait + time.Second
+
 func (c *Controller) readCredentials(ctx context.Context, s *agentsession.Session) (agentprotocol.CredentialsResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, credentialReplyWait)
+	defer cancel()
 	out, err := agentsession.Call(ctx, s, agentprotocol.Credentials{})
 	if errors.Is(err, agentsession.ErrEnded) {
 		return out, ErrOffline
@@ -123,43 +133,80 @@ func (c *Controller) LastCredentials(host string) (agentprotocol.CredentialsResu
 
 type credentialRoundKey struct{}
 
-// CredentialRound uses one round of live answers for a scheduled batch of checks.
-func (c *Controller) CredentialRound(ctx context.Context) context.Context {
-	return context.WithValue(ctx, credentialRoundKey{}, c.credentialOffers(ctx))
+type credentialOffer struct {
+	host    string
+	session *agentsession.Session
+	ready   chan struct{}
+	keys    []agentprotocol.SSHKeyChoice
+	err     error
 }
 
-func (c *Controller) credentialOffers(ctx context.Context) map[*agentsession.Session]agentprotocol.CredentialsResult {
-	ctx, cancel := context.WithTimeout(ctx, agentsession.CredentialSelectionWait)
-	defer cancel()
-	offers := map[*agentsession.Session]agentprotocol.CredentialsResult{}
-	var mu sync.Mutex
-	var reads sync.WaitGroup
+// CredentialRound starts one concurrent discovery for a scheduled batch of
+// SSH checks and logs each unanswered host once.
+func (c *Controller) CredentialRound(ctx context.Context, logf func(string, ...any)) context.Context {
+	return context.WithValue(ctx, credentialRoundKey{}, c.credentialOffers(ctx, logf))
+}
+
+func credentialsUnanswered(host string) *agentprotocol.Error {
+	return &agentprotocol.Error{Kind: "host-unavailable", Message: fmt.Sprintf("host %s did not say in time which credentials it offers; try again", host)}
+}
+
+func (c *Controller) credentialOffers(ctx context.Context, logf func(string, ...any)) []*credentialOffer {
+	var offers []*credentialOffer
 	for _, host := range c.Hosts() {
-		s, ok := c.sessions.Session(host)
-		if !ok {
-			continue
-		}
-		reads.Go(func() {
-			out, err := c.readCredentials(ctx, s)
-			if err == nil {
-				mu.Lock()
-				offers[s] = out
-				mu.Unlock()
+		s, _ := c.sessions.Session(host)
+		offer := &credentialOffer{host: host, session: s, ready: make(chan struct{})}
+		offers = append(offers, offer)
+		go func() {
+			defer close(offer.ready)
+			if s == nil {
+				offer.err = ErrOffline
+			} else {
+				out, err := c.readCredentials(ctx, s)
+				offer.keys, offer.err = out.SSHKeys, err
 			}
-		})
+			if offer.err != nil && ctx.Err() == nil && logf != nil {
+				logf("menagerie: %s", credentialsUnanswered(host).Message)
+			}
+		}()
 	}
-	reads.Wait()
 	return offers
 }
 
-func (c *Controller) checkingHost(ctx context.Context, credential store.Credential, workspaces []string) (*agentsession.Session, error) {
-	var offers map[*agentsession.Session]agentprotocol.CredentialsResult
-	if !credential.IsZero() {
-		var batched bool
-		offers, batched = ctx.Value(credentialRoundKey{}).(map[*agentsession.Session]agentprotocol.CredentialsResult)
-		if !batched {
-			offers = c.credentialOffers(ctx)
+func (c *Controller) sshHost(ctx context.Context, credential store.Credential) (*agentsession.Session, error) {
+	offers, batched := ctx.Value(credentialRoundKey{}).([]*credentialOffer)
+	if !batched {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		offers = c.credentialOffers(ctx, nil)
+	}
+	var unanswered error
+	for _, offer := range offers {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-offer.ready:
 		}
+		session, _ := c.sessions.Session(offer.host)
+		if offer.err != nil || session != offer.session {
+			if unanswered == nil {
+				unanswered = credentialsUnanswered(offer.host)
+			}
+			continue
+		}
+		if slices.ContainsFunc(offer.keys, func(key agentprotocol.SSHKeyChoice) bool { return key.PublicKey == credential.Key }) {
+			return session, nil
+		}
+	}
+	if unanswered != nil {
+		return nil, unanswered
+	}
+	return nil, unavailableHost(credential)
+}
+
+func (c *Controller) checkingHost(ctx context.Context, credential store.Credential, workspaces []string) (*agentsession.Session, error) {
+	if credential.Key != "" {
+		return c.sshHost(ctx, credential)
 	}
 	preferred := map[string]bool{}
 	if credential.IsZero() {
@@ -177,12 +224,9 @@ func (c *Controller) checkingHost(ctx context.Context, credential store.Credenti
 		if !ok {
 			continue
 		}
-		if !credential.IsZero() {
-			offered := offers[session]
-			if slices.ContainsFunc(offered.GitHubApps, func(app agentprotocol.GitHubAppChoice) bool {
-				return credential.App != "" && strings.EqualFold(app.Name, credential.App)
-			}) || slices.ContainsFunc(offered.SSHKeys, func(key agentprotocol.SSHKeyChoice) bool {
-				return credential.Key != "" && key.PublicKey == credential.Key
+		if credential.App != "" {
+			if slices.ContainsFunc(session.Hello().Host.Credentials, func(offered agentprotocol.Credential) bool {
+				return strings.EqualFold(offered.GitHubApp, credential.App)
 			}) {
 				return session, nil
 			}
