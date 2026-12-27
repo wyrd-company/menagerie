@@ -5,7 +5,9 @@ package devcontainer_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,27 +130,53 @@ func (p *awayProgress) Log(prefix string) io.Writer {
 }
 
 // The container of a start can have what was at the workspace's path when Docker mounted it,
-// and keeps that for as long as it runs. So a start whose root went leaves none running.
+// and keeps that for as long as it runs. So a start whose root went leaves none running,
+// whether its commands succeed, or fail as they do in an empty folder.
 func TestAStartWhoseRootWentStopsItsContainer(t *testing.T) {
-	h := newHarness(t)
-	folder := h.workspace("sample", map[string]string{
-		".devcontainer/devcontainer.json": `{"image": "` + baseImage + `", "overrideCommand": true, "postStartCommand": "echo the root goes now"}`,
-	})
-	var back func()
-	p := &awayProgress{logProgress: logProgress{t: t}, opened: h.openedRoot(), at: "the root goes now", away: func() { back = h.rootAway() }}
-	err := h.rt.Start(h.ctx, folder, p)
-	if back == nil {
-		t.Fatal("the root did not go")
+	const goes = "the root goes now"
+	forms := map[string]map[string]string{
+		"single": {".devcontainer/devcontainer.json": `{"image": "` + baseImage + `", "overrideCommand": true, "postStartCommand": "echo ` + goes + `; test ! -e /fails"}`},
+		"compose": {
+			".devcontainer/devcontainer.json": `{"dockerComposeFile": "compose.yml", "service": "app", "workspaceFolder": "/work", "overrideCommand": true, "postStartCommand": "echo ` + goes + `; test ! -e /fails"}`,
+			".devcontainer/compose.yml":       "services:\n  app:\n    image: " + baseImage + "\n    volumes: [\"..:/work\"]\n  sidecar:\n    image: " + baseImage + "\n    command: [sleep, \"600\"]\n",
+		},
 	}
-	if !errors.As(err, new(*workspace.Unusable)) || !strings.Contains(err.Error(), "the container was stopped again") {
-		t.Errorf("the start ended with %v", err)
-	}
-	if status := h.status(folder); status.State != devcontainer.StateStopped {
-		t.Errorf("the container is %s", status.State)
-	}
-	back()
-	h.mustRun(h.rt.Start, folder)
-	if status := h.status(folder); status.State != devcontainer.StateRunning {
-		t.Errorf("after the next start the container is %s", status.State)
+	for form, files := range forms {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, its command fails %t", form, fails), func(t *testing.T) {
+				h := newHarness(t)
+				own := maps.Clone(files)
+				if fails {
+					own[".devcontainer/devcontainer.json"] = strings.Replace(own[".devcontainer/devcontainer.json"], "! -e /fails", "-e /fails", 1)
+				}
+				folder := h.workspace("sample", own)
+				var back func()
+				p := &awayProgress{logProgress: logProgress{t: t}, opened: h.openedRoot(), at: goes, away: func() { back = h.rootAway() }}
+				err := h.rt.Start(h.ctx, folder, p)
+				if back == nil {
+					t.Fatal("the root did not go")
+				}
+				if !errors.As(err, new(*workspace.Unusable)) || !strings.HasPrefix(err.Error(), "the workspace root ") || !strings.Contains(err.Error(), "the container was stopped again") || strings.Contains(err.Error(), "before that, the start had failed: up: ") != fails {
+					t.Errorf("the start ended with %v", err)
+				}
+				status := h.status(folder)
+				if status.State != devcontainer.StateStopped {
+					t.Errorf("the container is %s", status.State)
+				}
+				if project := h.inspect(status.ContainerID).Config.Labels["com.docker.compose.project"]; project != "" {
+					if sidecar := h.service(project, "sidecar"); h.inspect(sidecar).State.Running {
+						t.Error("the other service runs")
+					}
+				}
+				back()
+				err = h.rt.Start(h.ctx, folder, &logProgress{t: t})
+				if fails != (err != nil) {
+					t.Errorf("with the root back the start ended with %v", err)
+				}
+				if status := h.status(folder); status.State != devcontainer.StateRunning {
+					t.Errorf("after the next start the container is %s", status.State)
+				}
+			})
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -369,7 +370,10 @@ func (b *BringUp) Create(ctx context.Context) (string, error) {
 // Up starts the workspace's container, creating it when none exists, runs
 // its lifecycle commands according to their markers and publishes the
 // feature lockfile.
-func (b *BringUp) Up(ctx context.Context) error {
+//
+// From the moment that Docker may have started something every way out ends in settled, which
+// takes a start back that Docker made on another folder.
+func (b *BringUp) Up(ctx context.Context) (err error) {
 	if err := b.reaches(ctx); err != nil {
 		return err
 	}
@@ -379,13 +383,17 @@ func (b *BringUp) Up(ctx context.Context) error {
 	if err := b.p.Phase("up"); err != nil {
 		return err
 	}
+	ran, err := b.r.running(ctx, b.folder, b.p)
+	if err != nil {
+		return fmt.Errorf("up: %w", err)
+	}
+	defer func() { err = b.settled(ctx, ran, err) }()
 	if _, err := b.host(ctx, false); err != nil {
 		return fmt.Errorf("up: %w", err)
 	}
-	// The lockfile goes into the workspace folder, by its path. When that is another folder by
-	// now, so can be the one that the container has.
+	// The lockfile goes into the workspace folder, by its path.
 	if err := b.p.Here(); err != nil {
-		return b.withdraw(ctx, err)
+		return err
 	}
 	if err := b.lock.Publish(ctx); err != nil {
 		return fmt.Errorf("publish feature lockfile: %w", err)
@@ -396,16 +404,70 @@ func (b *BringUp) Up(ctx context.Context) error {
 // withdrawLimit bounds the stop of a container that was started on another folder.
 const withdrawLimit = time.Minute
 
-// withdraw stops the container that this start has just started, because the workspace folder
-// went away meanwhile, and Docker can have mounted another one, which it keeps for as long as
-// the container runs. The next start mounts the folder anew. It returns why.
-func (b *BringUp) withdraw(ctx context.Context, why error) error {
+// settled is what a start comes to that ended with err, which says nothing of the workspace
+// folder: a command in the container that fails because the folder is empty can be all that
+// anyone sees of a root that went. When the folder is no longer the one that the start began
+// with, Docker can have mounted another one, which it keeps for as long as the container runs.
+// So what this start has started is stopped again, and the next start mounts the folder anew.
+// ran are the containers that ran before, which keep the folder that they have.
+func (b *BringUp) settled(ctx context.Context, ran map[string]string, err error) error {
+	gone := b.p.Here()
+	if gone == nil {
+		return err
+	}
+	// The job can have been cancelled, or its time be up.
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), withdrawLimit)
 	defer cancel()
-	if err := b.r.stop(stopping, b.folder, b.p); err != nil {
-		return fmt.Errorf("%w; the container can run on another folder, and stopping it failed: %v; stop the workspace and start it again when the root is back", why, err)
+	why := gone
+	runs, listed := b.r.running(stopping, b.folder, b.p)
+	maps.DeleteFunc(runs, func(id, since string) bool { return ran[id] == since })
+	if listed != nil || len(runs) > 0 {
+		if stopped := b.r.stop(stopping, b.folder, b.p); stopped != nil {
+			why = fmt.Errorf("%w; the container can run on another folder, and stopping it failed: %v; stop the workspace and start it again when the root is back", gone, stopped)
+		} else {
+			why = fmt.Errorf("%w; the container was stopped again, because it can have another folder mounted", gone)
+		}
 	}
-	return fmt.Errorf("%w; the container was stopped again, because it can have another folder mounted", why)
+	if err != nil && !errors.As(err, new(*workspace.Unusable)) {
+		why = fmt.Errorf("%w; before that, the start had failed: %v", why, err)
+	}
+	return why
+}
+
+// running are the containers of a workspace that run, those of its Compose project included,
+// each with when it was started.
+func (r *Runtime) running(ctx context.Context, folder string, p Progress) (map[string]string, error) {
+	ids := map[string]bool{}
+	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
+	switch {
+	case err == nil:
+		for _, c := range project.Containers {
+			ids[c.ID] = true
+		}
+	case !errors.Is(err, dockercompose.ErrProjectNotFound):
+		return nil, err
+	}
+	own, err := r.dockerHost(p, anonymous).Inspect(ctx, folder)
+	switch {
+	case err == nil:
+		ids[own.ID] = true
+	case !errors.Is(err, hostdocker.ErrContainerNotFound):
+		return nil, err
+	}
+	out := map[string]string{}
+	for id := range ids {
+		info, err := r.client.ContainerInspect(ctx, id)
+		if dockerclient.IsErrNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect container %s: %w", shortID(id), err)
+		}
+		if info.State != nil && info.State.Running {
+			out[id] = info.State.StartedAt
+		}
+	}
+	return out, nil
 }
 
 // reaches fails when the workspace folder is not the one that this start began with, for
