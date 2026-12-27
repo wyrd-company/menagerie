@@ -51,8 +51,8 @@ func validPolicies(names []string) bool {
 	return true
 }
 
-// createPolicies checks the policies a create chooses, and returns those it could
-// choose.
+// createPolicies checks the policies a create chooses against the grant of the host it
+// is for, and returns those it could choose.
 func (s *Server) createPolicies(ctx context.Context, req JobRequest) ([]string, error) {
 	if !validPolicies(req.Policies) {
 		return nil, &RequestError{400, "invalid-request", "Policies must be a list of unique Wyrwood policy names."}
@@ -65,22 +65,12 @@ func (s *Server) createPolicies(ctx context.Context, req JobRequest) ([]string, 
 	if s.opts.Provisioned && (len(req.Workspace) == 0 || len(req.Workspace) > 63 || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`).MatchString(req.Workspace)) {
 		return nil, &RequestError{400, "invalid-workspace-name", "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit."}
 	}
-	if s.opts.Policies == nil {
-		if len(selected) > 0 {
-			return nil, &RequestError{409, "provisioning-unavailable", "Configure provisioning.wyrwood before choosing workspace policies."}
-		}
-		if err = settings.ValidateChoices(selected, nil, true); err != nil {
-			return nil, selectionError(err)
-		}
-		return nil, nil
-	}
-	_, policies, err := s.opts.Policies.Policies(ctx)
+	allowed, granted, err := s.workspacePolicyNames(ctx, req.Workspace)
 	if err != nil {
-		return nil, &RequestError{503, "wyrwood-unavailable", err.Error()}
+		return nil, err
 	}
-	allowed := []string{}
-	for _, p := range policies {
-		allowed = append(allowed, p.Name)
+	if !granted && len(selected) > 0 {
+		return nil, &RequestError{409, "provisioning-unavailable", "Configure provisioning.wyrwood before choosing workspace policies."}
 	}
 	if err = store.CheckAllowed(selected, allowed); err != nil {
 		return nil, selectionError(err)
@@ -116,9 +106,13 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
 		return
 	}
-	allowed, err := s.workspacePolicyNames(r.Context(), name)
+	allowed, granted, err := s.workspacePolicyNames(r.Context(), name)
 	if err != nil {
 		writeHostError(w, err)
+		return
+	}
+	if !granted {
+		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
 		return
 	}
 	if err = s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(r.PathValue("name")) }); err != nil {
@@ -151,23 +145,22 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 	}{current.Revision, id})
 }
 
-func (s *Server) workspacePolicyNames(ctx context.Context, name string) ([]string, error) {
-	var names []string
+// workspacePolicyNames asks the host of a workspace, or of one that is to be created
+// there, for the policies that its grant covers now. granted is false for a host
+// without Wyrwood.
+func (s *Server) workspacePolicyNames(ctx context.Context, name string) (names []string, granted bool, err error) {
 	host, err := s.opts.Hosts.WorkspaceHost(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	result, err := controller.Ask(ctx, s.opts.Hosts, host, agentprotocol.Policies{})
 	if err != nil {
-		return nil, err
-	}
-	if result.Grant == nil {
-		return nil, &agentprotocol.Error{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."}
+		return nil, false, err
 	}
 	for _, p := range result.Policies {
 		names = append(names, p.Name)
 	}
-	return names, nil
+	return names, result.Grant != nil, nil
 }
 
 // applyPolicies has the workspace's host apply its selection, now or once the

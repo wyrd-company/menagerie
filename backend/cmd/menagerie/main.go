@@ -181,7 +181,7 @@ func run(configPath string) error {
 	}
 	defer disconnect()
 	versions := &registry.Registry{Data: data, Hosts: hosts, Root: root}
-	server := newServer(cfg, root, data, runtime, clients, policySteps, hosts, versions)
+	server := newServer(cfg, root, data, runtime, policySteps, hosts, versions)
 	handler, err := signedIn(server, cfg.OIDC)
 	if err != nil {
 		return err
@@ -459,7 +459,7 @@ func hookRoutes(hooks *throwaway.HookRunner, apps githubapp.Apps) http.Handler {
 // hostRequests are what the agent of this host answers a request with that is no
 // job.
 func hostRequests(cfg *config.Config, root *workspace.Root, runtime *devcontainer.Runtime, clients provisioning.Clients, credentials *gitcreds.Source) agent.HostRequests {
-	policySource, _ := clients.Bindings.(api.PolicySource)
+	policySource, _ := clients.Bindings.(agent.PolicySource)
 	return agent.HostRequests{
 		Root: root, Status: runtime,
 		// Runs in the workspace's own container, as the t3code-server
@@ -527,12 +527,10 @@ func hostOperations(cfg *config.Config, root *workspace.Root, data *store.Store,
 
 // newServer composes the workspace API, whose jobs and host requests go to hosts,
 // and the web UI embedded at build time.
-func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, runtime *devcontainer.Runtime, clients provisioning.Clients, steps *provisioning.Steps, hosts *controller.Controller, versions *registry.Registry) *api.Server {
-	policySource, _ := clients.Bindings.(api.PolicySource)
+func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, runtime *devcontainer.Runtime, steps *provisioning.Steps, hosts *controller.Controller, versions *registry.Registry) *api.Server {
 	return api.New(api.Options{
 		PolicyApplication: steps,
 		Provisioned:       cfg.Provisioning != nil,
-		Policies:          policySource,
 		Root:              root,
 		Data:              data,
 		Status:            runtime,

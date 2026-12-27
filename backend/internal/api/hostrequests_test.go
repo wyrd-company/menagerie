@@ -783,6 +783,74 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	default:
 		t.Fatal("the policy edit did not start an apply job")
 	}
+
+	f.register(t)
+	looked := make(chan struct{})
+	f.operations[agentprotocol.OperationCreate] = func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+		return func(context.Context, *jobs.Run) error { <-looked; return nil }, nil
+	}
+	create := `{"operation":"create","workspace":"new","templateId":"sample","policies":["%s"]}`
+	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-a"))
+	assertRefusal(t, resp.StatusCode, body, 422, "policy-outside-grant", "", "Policies outside the operator key's grant or missing in Wyrwood: only-a")
+	resp, body = f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(create, "only-z"))
+	if resp.StatusCode != 202 {
+		t.Fatalf("a create with a policy of its host: %d %s", resp.StatusCode, body)
+	}
+	selection, err := f.data.Selection(t.Context(), "new")
+	close(looked)
+	f.settle(t)
+	if err != nil || !slices.Equal(selection.Policies, []string{"only-z"}) {
+		t.Fatalf("the create's selection: %+v %v", selection, err)
+	}
+}
+
+// TestAPolicySelectionIsRefusedBeforeAnyJob has the host of a workspace refuse what is
+// chosen for it, in a create and in a saved selection, as the release before the agents
+// did, and has the host away and lost while it is asked.
+func TestAPolicySelectionIsRefusedBeforeAnyJob(t *testing.T) {
+	granted := &policyFixture{policies: []operator.Policy{{Name: "one"}}}
+	const outside = "Policies outside the operator key's grant or missing in Wyrwood: outside, unknown"
+	for _, request := range []struct{ name, method, path, body, unconfigured string }{
+		{"create", http.MethodPost, "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample","policies":["unknown","one","outside"]}`,
+			"Configure provisioning.wyrwood before choosing workspace policies."},
+		{"saved selection", http.MethodPut, "/api/workspaces/alpha/policies", `{"policies":["unknown","one","outside"],"revision":0}`,
+			"Configure provisioning.wyrwood before changing workspace policies."},
+	} {
+		for _, tc := range []struct {
+			name    string
+			source  agent.PolicySource
+			arrange func(f *fixture)
+			status  int
+			kind    string
+			message string
+		}{
+			{"outside the grant", granted, func(*fixture) {}, 422, "policy-outside-grant", outside},
+			{"Wyrwood fails", &policyFixture{fail: errors.New("Wyrwood did not answer")}, func(*fixture) {}, 503, "wyrwood-unavailable", "Wyrwood did not answer"},
+			{"no Wyrwood", nil, func(*fixture) {}, 409, "provisioning-unavailable", request.unconfigured},
+			{"no host", granted, func(f *fixture) { f.stopLocal() }, 503, "host-offline", "the host is not connected"},
+			{"host lost before it is asked", granted, func(f *fixture) { f.network.Lose(agentprotocol.Controller, `"method":"policies"`) }, 503, "host-offline", "the host is not connected"},
+			{"host lost before it is heard", granted, func(f *fixture) { f.network.Lose(agentprotocol.Agent, `"method":"policies"`) }, 503, "host-offline", "the host is not connected"},
+		} {
+			t.Run(request.name+", "+tc.name, func(t *testing.T) {
+				f := newFixture(t, nil)
+				f.register(t)
+				f.server.opts.PolicyApplication = &selectionApplication{data: f.data}
+				f.usePolicies(t, tc.source)
+				tc.arrange(f)
+				resp, body := f.do(t, request.method, request.path, request.body)
+				assertRefusal(t, resp.StatusCode, body, tc.status, tc.kind, "", tc.message)
+				if exists, err := f.data.Exists(t.Context(), "new"); err != nil || exists {
+					t.Errorf("the create took the name: %v", err)
+				}
+				if selection, err := f.data.Selection(t.Context(), "alpha"); err == nil && len(selection.Policies) > 0 {
+					t.Errorf("the selection was saved: %+v", selection)
+				}
+				if ran, listed := f.manager.List(), f.server.opts.Hosts.List(); len(ran)+len(listed) > 0 {
+					t.Errorf("a job was made: %+v %+v", ran, listed)
+				}
+			})
+		}
+	}
 }
 
 type testBackupFit string

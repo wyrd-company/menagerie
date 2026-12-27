@@ -46,7 +46,6 @@ type Options struct {
 	// Hosts runs every job, on the host of its workspace, has the jobs of every
 	// host, and answers what else needs a host.
 	Hosts             *controller.Controller
-	Policies          PolicySource
 	PolicyApplication PolicyApplication
 	Provisioned       bool
 	// Registry registers and changes templates.

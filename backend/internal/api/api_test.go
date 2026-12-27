@@ -199,9 +199,8 @@ func (f *fixture) connect(t *testing.T, host string, dial agentsession.Dial, log
 		Assigned: controllertest.Assigned(f.data), Logf: logf}, dial, logf)
 }
 
-func (f *fixture) usePolicies(t *testing.T, source PolicySource) {
+func (f *fixture) usePolicies(t *testing.T, source agent.PolicySource) {
 	t.Helper()
-	f.server.opts.Policies = source
 	f.hostOptions.Policies = source
 	f.connectLocal(t)
 }

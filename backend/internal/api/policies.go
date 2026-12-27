@@ -21,11 +21,6 @@ import (
 	"github.com/wyrd-company/wyrwood/operator"
 )
 
-// PolicySource reads Wyrwood's current grant and policy list for each request.
-type PolicySource interface {
-	Policies(context.Context) (operator.Grant, []operator.Policy, error)
-}
-
 type policyRow struct {
 	Name         string   `json:"name"`
 	ValueNames   []string `json:"valueNames"`
