@@ -61,7 +61,8 @@
 //	                         and to read                  nothing. Then Ended is called.
 //	Started      both        makes the first requests     Started returns, then Ended is called.
 //	                         and reports
-//	Received     controller  takes one report             Received returns, then Ended is called.
+//	Received     controller  takes one report, beside     Received returns, then Ended is called.
+//	                         Started
 //	Answer       both        answers one request, beside  Answer returns, then Ended is called.
 //	                         Started and Received
 //	Ended        both        takes down what Starting     Ended returns. It is the one step that an
@@ -91,7 +92,13 @@
 //     but Ended. Two sides can therefore wait for each other's replies in Started.
 //     A request that arrives with the end is dropped.
 //   - Received is called with one report at a time, in the order they were sent,
-//     after Started returned.
+//     after Starting returned, so also while Started runs.
+//   - What the other side sent is handled in the order it came: a reply is given to whoever
+//     waits for it once Received has returned from each report that came before it, also to
+//     Started. So what a side reports before it answers is known where the answer is acted
+//     on. Received has to be quick therefore, and it cannot wait for a reply: that one can be
+//     behind the next report. A reply that is still behind a report as the session ends is
+//     lost, as one that never came.
 //   - Two sessions of one host never overlap: Starting of the next is called
 //     after Ended of the one before returned.
 //   - A connection that does not come as far as the replacement leaves the

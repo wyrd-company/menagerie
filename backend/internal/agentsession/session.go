@@ -72,7 +72,7 @@ type Session struct {
 	// pong asks the writer for a pong. The reader never waits for the writer:
 	// two sides that both write a long message would wait for each other.
 	pong chan struct{}
-	// arrived says that reports were added.
+	// arrived says that something was added to inbox.
 	arrived chan struct{}
 	// finished is closed when every call of the handler has returned.
 	finished chan struct{}
@@ -82,13 +82,21 @@ type Session struct {
 	open bool
 	// waiting are the requests this side made that have no reply, by ID.
 	waiting map[string]pending
-	// reports are those the handler has not had. They are not bounded, because
-	// the reader never waits: the controller keeps every job event in memory
-	// anyway.
-	reports []agentprotocol.Report
+	// inbox are the reports that the handler has not had, in the order they came, and between
+	// them the replies that came after one of them. It is not bounded, because the reader
+	// never waits: the controller keeps every job event in memory anyway. handing says that
+	// the handler has one.
+	inbox   []arrival
+	handing bool
 	// answers counts the requests being answered. None is added once done.
 	answers sync.WaitGroup
 	done    bool
+}
+
+// arrival is a report for the handler, or hands a reply to who waits for it.
+type arrival struct {
+	report agentprotocol.Report
+	hands  func()
 }
 
 type pending struct {
@@ -339,12 +347,21 @@ func (s *Session) run(welcome []byte, connected string) {
 	// Of a session that has ended they only tell the goodbye.
 	loops.Go(s.read)
 	loops.Go(s.write)
-	s.goesOn(stepStarted, func() error {
-		if s.handler.Started != nil {
-			s.handler.Started(s.ctx, s)
-		}
-		return nil
+	// Started waits for replies, and those for the reports before them.
+	var started sync.WaitGroup
+	begun := make(chan struct{})
+	begins := sync.OnceFunc(func() { close(begun) })
+	started.Go(func() {
+		defer begins()
+		s.goesOn(stepStarted, func() error {
+			begins()
+			if s.handler.Started != nil {
+				s.handler.Started(s.ctx, s)
+			}
+			return nil
+		})
 	})
+	<-begun
 	for report := s.next(); report != nil; report = s.next() {
 		s.goesOn(stepReceived, func() error {
 			if s.handler.Received != nil {
@@ -353,6 +370,7 @@ func (s *Session) run(welcome []byte, connected string) {
 			return nil
 		})
 	}
+	started.Wait()
 	s.mu.Lock()
 	s.done = true
 	s.mu.Unlock()
@@ -366,16 +384,22 @@ func (s *Session) run(welcome []byte, connected string) {
 	}
 }
 
-// next waits for a report. It returns nil when the session ended.
+// next waits for a report, and hands over the replies that come before it. Whoever calls it
+// is done with the last one. It returns nil when the session ended.
 func (s *Session) next() agentprotocol.Report {
 	for s.ctx.Err() == nil {
 		s.mu.Lock()
-		if len(s.reports) > 0 {
-			report := s.reports[0]
-			s.reports[0] = nil
-			s.reports = s.reports[1:]
-			s.mu.Unlock()
-			return report
+		s.handing = false
+		for len(s.inbox) > 0 && !s.handing {
+			next := s.inbox[0]
+			s.inbox[0] = arrival{}
+			s.inbox = s.inbox[1:]
+			if next.report != nil {
+				s.handing = true
+				s.mu.Unlock()
+				return next.report
+			}
+			next.hands()
 		}
 		s.mu.Unlock()
 		select {
@@ -422,28 +446,40 @@ func (s *Session) receive(line []byte) error {
 		s.answer(m)
 	case agentprotocol.Report:
 		s.mu.Lock()
-		s.reports = append(s.reports, m)
+		s.arrives(arrival{report: m})
 		s.mu.Unlock()
-		select {
-		case s.arrived <- struct{}{}:
-		default:
-		}
 	default:
 		return &agentprotocol.InvalidError{Path: "/type", Problem: "a first message in a running session"}
 	}
 	return nil
 }
 
-// deliver gives a reply to the request it answers.
+// arrives puts something behind what came before it. s.mu is held.
+func (s *Session) arrives(a arrival) {
+	s.inbox = append(s.inbox, a)
+	select {
+	case s.arrived <- struct{}{}:
+	default:
+	}
+}
+
+// deliver gives a reply to the request it answers, once the handler has had every report that
+// came before it: whoever waits for the reply can rely on what those said.
 func (s *Session) deliver(reply agentprotocol.Reply) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	request, ok := s.waiting[reply.ID]
 	delete(s.waiting, reply.ID)
-	s.mu.Unlock()
 	if !ok || request.method != reply.Method {
 		return &agentprotocol.InvalidError{Path: "/id", Problem: "a reply to no request"}
 	}
-	request.reply <- reply
+	// It has room for the one reply.
+	hands := func() { request.reply <- reply }
+	if len(s.inbox) == 0 && !s.handing {
+		hands()
+		return nil
+	}
+	s.arrives(arrival{hands: hands})
 	return nil
 }
 

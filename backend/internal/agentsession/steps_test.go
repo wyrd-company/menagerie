@@ -611,9 +611,6 @@ func (c *scene) judge() {
 				c.fail("%s: %q %d times", name, what, got)
 			}
 		}
-		if at := first(name, "Received called"); at >= 0 && (first(name, "Started returned") < 0 || at < first(name, "Started returned")) {
-			c.fail("Received of %s was called before Started returned", name)
-		}
 		if two := first(name, "report 2"); two >= 0 && (first(name, "report 1") < 0 || two < first(name, "report 1") || count(name, "Received returned") < 1 || first(name, "Received returned") > two) {
 			c.fail("Received of %s did not get one report at a time, in order", name)
 		}

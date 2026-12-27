@@ -292,6 +292,53 @@ func TestAnswerRunsBesideEachOtherCall(t *testing.T) {
 	}
 }
 
+// TestAReplyIsHandedOverAfterTheReportsBeforeIt has the other side report twice, answer and
+// report again, and holds Received open at each. Whoever waits for the reply, Started too, has
+// it once both reports before it were taken, and without waiting for the one after it.
+func TestAReplyIsHandedOverAfterTheReportsBeforeIt(t *testing.T) {
+	t.Parallel()
+	for name, inStarted := range map[string]bool{"to a call": false, "to Started": true} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, over transport) {
+				c := newRig(t)
+				release, called := make(chan struct{}), make(chan error, 1)
+				call := func(ctx context.Context, s *Session) {
+					_, err := Call(ctx, s, agentprotocol.CancelJob{JobID: jobA})
+					c.note("reply")
+					called <- err
+				}
+				open := make(chan *Session, 1)
+				c.started = func(ctx context.Context, s *Session) {
+					if open <- s; inStarted {
+						call(ctx, s)
+					}
+				}
+				c.received = func(context.Context, *Session, agentprotocol.Report) { <-release }
+				p := dialPeer(t, over.dial(t, c.Controller, testHost))
+				p.send(helloText)
+				p.expect(welcomeText)
+				if s := <-open; !inStarted {
+					go call(t.Context(), s)
+				}
+				var request struct{ ID string }
+				if err := json.Unmarshal([]byte(p.read()), &request); err != nil || request.ID == "" {
+					t.Fatalf("the request is %+v, %v", request, err)
+				}
+				p.sendAtOnce(reportText(1), reportText(2), `{"type":"reply","id":"`+request.ID+`","method":"cancel-job","result":{}}`, reportText(3))
+				for _, want := range [][]string{{"started"}, {"started", "event 1"}, {"started", "event 1", "event 2", "reply"}, {"started", "event 1", "event 2", "reply", "event 3"}} {
+					if len(want) > 1 {
+						release <- struct{}{}
+					}
+					c.expect(t, want...)
+				}
+				if err := <-called; err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
+}
+
 // TestReceivedRunsBesideAnswer holds Answer open and sends a report, which
 // Received has to take before the answer is given.
 func TestReceivedRunsBesideAnswer(t *testing.T) {
