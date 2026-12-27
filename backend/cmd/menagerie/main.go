@@ -171,18 +171,7 @@ func run(configPath string) error {
 	if err := policySteps.PrepareSelectionImports(ctx, root, log.Printf); err != nil {
 		return err
 	}
-	policyServer := api.New(api.Options{Root: root, Data: data, Jobs: manager, Policies: func() api.PolicySource { source, _ := clients.Bindings.(api.PolicySource); return source }(), PolicyApplication: policySteps})
-	policySource, _ := clients.Bindings.(api.PolicySource)
-	hosts, disconnect := connectAgent(ctx, agent.Options{
-		Host: func() agentprotocol.Host { return host(ctx, cfg, root, credentials) },
-		Logf: log.Printf,
-		HostRequests: agent.HostRequests{
-			Root: root, Status: runtime, PairingTokens: t3code.NewMinter(runtime.Docker()),
-			Policies: policySource, Credentials: credentials,
-			Templates: registry.AgentChecks{Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials},
-			Backups:   &backuprepos.Registry{Credentials: credentials},
-		},
-	})
+	hosts, disconnect := connectHostRequests(ctx, cfg, root, runtime, clients, credentials)
 	defer disconnect()
 	versions := &registry.Registry{Data: data, Hosts: hosts, Root: root}
 	handler, err := newHandler(cfg, root, data, credentials, runtime, clients, manager, parts.hooks, parts.images, versions, hosts)
@@ -198,6 +187,7 @@ func run(configPath string) error {
 		Handler:     handler,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
+	policyServer := api.New(api.Options{Root: root, Data: data, Jobs: manager, Hosts: hosts, PolicyApplication: policySteps})
 	return serveWorkspace(ctx, httpServer, hookErrors, func(ctx context.Context) error {
 		if err := policySteps.ImportSelections(ctx, root, log.Printf); err != nil {
 			return err
@@ -459,6 +449,20 @@ func hookRoutes(hooks *throwaway.HookRunner, apps githubapp.Apps) http.Handler {
 	})
 }
 
+func connectHostRequests(ctx context.Context, cfg *config.Config, root *workspace.Root, runtime *devcontainer.Runtime, clients provisioning.Clients, credentials *gitcreds.Source) (*controller.Controller, func()) {
+	policySource, _ := clients.Bindings.(api.PolicySource)
+	return connectAgent(ctx, agent.Options{
+		Host: func() agentprotocol.Host { return host(cfg, root) },
+		Logf: log.Printf,
+		HostRequests: agent.HostRequests{
+			Root: root, Status: runtime, PairingTokens: t3code.NewMinter(runtime.Docker()),
+			Policies: policySource, Credentials: credentials,
+			Templates: registry.AgentChecks{Templates: templates.New(cfg.TemplateService.Socket), Credentials: credentials},
+			Backups:   &backuprepos.Registry{Credentials: credentials},
+		},
+	})
+}
+
 // newHandler is the workspace service's whole HTTP surface: the workspace
 // API behind manager sign-in.
 func newHandler(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry, hosts *controller.Controller) (http.Handler, error) {
@@ -486,9 +490,6 @@ func signedIn(server *api.Server, c config.OIDC) (http.Handler, error) {
 func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, credentials *gitcreds.Source, runtime *devcontainer.Runtime, clients provisioning.Clients, manager *jobs.Manager, hooks *throwaway.HookRunner, images *throwaway.Images, versions *registry.Registry, hosts *controller.Controller) *api.Server {
 	service := templates.New(cfg.TemplateService.Socket)
 	backups := &backuprepos.Registry{Data: data, Credentials: credentials}
-	if versions == nil {
-		versions = &registry.Registry{Data: data, Templates: service, Credentials: credentials, Root: root}
-	}
 	var image func(context.Context, string) (string, error)
 	if images != nil {
 		image = images.ForTemplate
@@ -526,13 +527,6 @@ func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, cred
 		}
 		return func(ctx context.Context, run *jobs.Run) error { return steps.ApplyPolicies(ctx, folder, run) }, nil
 	}
-	backupCheck := backups
-	var minter api.PairingTokens
-	if hosts == nil {
-		minter = t3code.NewMinter(runtime.Docker())
-	} else {
-		backupCheck = &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository}
-	}
 	server := api.New(api.Options{
 		Hosts:             hosts,
 		PolicyApplication: steps,
@@ -544,10 +538,8 @@ func newServer(cfg *config.Config, root *workspace.Root, data *store.Store, cred
 		Jobs:              manager,
 		Operations:        operations,
 		Interviews:        flows,
-		PairingTokens:     minter,
 		Registry:          versions,
-		Backups:           backupCheck,
-		Credentials:       credentials,
+		Backups:           &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
 		AppliedRecord:     registry.Join,
 		UI:                web.FS,
 	})

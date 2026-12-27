@@ -11,16 +11,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
 // DefaultCheckWait bounds one version check of a template when the
 // Registry names no CheckWait.
-const DefaultCheckWait = 2 * time.Minute
+const DefaultCheckWait = agentsession.TemplateCheckWait
 
 // checkRun is one version check of a template, which every check of that
 // template asked for while it runs shares.
@@ -36,8 +38,8 @@ type checkRun struct {
 // records its time and reason: the template service's refusal kind, or
 // template-service-unavailable when the service cannot be reached, fails
 // or does not answer within the check's wait. Either way the answer is the
-// template with that record; only a template that is not registered, or
-// Menagerie's data failing, is an error. Two checks of one template at once
+// template with that record. With no eligible host it returns host-unavailable
+// and keeps the previous record. Two checks of one template at once
 // share one run, which a caller that goes away does not end.
 func (r *Registry) CheckVersions(ctx context.Context, id string) (store.Template, error) {
 	r.mu.Lock()
@@ -79,7 +81,7 @@ func (r *Registry) checkVersions(ctx context.Context, id string) (store.Template
 	if err != nil {
 		return store.Template{}, err
 	}
-	checks, err := r.checks(ctx, tpl.Credential, tpl.Workspaces, false)
+	checks, err := r.Hosts.SelectTemplateHost(ctx, tpl.Credential, tpl.Workspaces, false)
 	if err != nil {
 		return store.Template{}, err
 	}
@@ -146,6 +148,9 @@ func (r *Registry) checkAll(ctx context.Context, logf func(format string, args .
 			logf("menagerie: the template version checks could not read the templates: %v", err)
 		}
 		return
+	}
+	if slices.ContainsFunc(list, func(tpl store.Template) bool { return !tpl.Credential.IsZero() }) {
+		ctx = r.Hosts.CredentialRound(ctx)
 	}
 	for _, tpl := range list {
 		if ctx.Err() != nil {

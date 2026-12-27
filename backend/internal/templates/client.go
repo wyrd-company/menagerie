@@ -209,6 +209,12 @@ type UnavailableError struct{ Err error }
 func (e *UnavailableError) Error() string { return "template service unavailable: " + e.Err.Error() }
 func (e *UnavailableError) Unwrap() error { return e.Err }
 
+// RepositoryChecks lists releases and checks a specific ref.
+type RepositoryChecks interface {
+	ListVersions(context.Context, string, *Credential) (*Versions, error)
+	Check(context.Context, string, string, *Credential) (*Checked, error)
+}
+
 // Client calls the template service on its Unix socket.
 type Client struct {
 	http *http.Client

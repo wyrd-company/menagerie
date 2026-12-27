@@ -27,10 +27,10 @@ type PolicySource interface {
 }
 
 type policyRow struct {
-	Name         string    `json:"name"`
-	ValueNames   []string  `json:"valueNames"`
-	InGrant      bool      `json:"inGrant"`
-	NotGrantedOn *[]string `json:"notGrantedOn,omitempty"`
+	Name         string   `json:"name"`
+	ValueNames   []string `json:"valueNames"`
+	InGrant      bool     `json:"inGrant"`
+	NotGrantedOn []string `json:"notGrantedOn"`
 }
 
 func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +53,7 @@ func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request) {
 	for _, name := range names {
 		if !slices.ContainsFunc(policies, func(p policyRow) bool { return p.Name == name }) {
 			row := policyRow{Name: name, ValueNames: []string{}}
-			if s.opts.Hosts != nil {
-				row.NotGrantedOn = &hosts
-			}
+			row.NotGrantedOn = hosts
 			policies = append(policies, row)
 		}
 	}
@@ -153,22 +151,6 @@ func (s *Server) savePolicySettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readPolicies(ctx context.Context) (*operator.Grant, []policyRow, []string, error) {
 	rows := []policyRow{}
-	if s.opts.Hosts == nil {
-		if s.opts.Policies == nil {
-			return nil, rows, nil, nil
-		}
-		current, policies, err := s.opts.Policies.Policies(ctx)
-		if err != nil {
-			return nil, nil, nil, &agentprotocol.Error{Kind: "wyrwood-unavailable", Message: err.Error()}
-		}
-		current.Agents = append([]string{}, current.Agents...)
-		current.Policies = append([]string{}, current.Policies...)
-		current.Actions = append([]operator.Action{}, current.Actions...)
-		for _, p := range policies {
-			rows = append(rows, policyRow{Name: p.Name, ValueNames: append([]string{}, p.ValueNames...), InGrant: true})
-		}
-		return &current, rows, nil, nil
-	}
 	var grant *operator.Grant
 	hosts := []string{}
 	listed := map[string][]string{}
@@ -200,6 +182,9 @@ func (s *Server) readPolicies(ctx context.Context) (*operator.Grant, []policyRow
 			covered[p.Name] = append(covered[p.Name], host)
 		}
 	}
+	if len(hosts) == 0 {
+		return nil, nil, nil, controller.ErrOffline
+	}
 	for name, values := range listed {
 		missing := []string{}
 		for _, host := range hosts {
@@ -207,7 +192,7 @@ func (s *Server) readPolicies(ctx context.Context) (*operator.Grant, []policyRow
 				missing = append(missing, host)
 			}
 		}
-		rows = append(rows, policyRow{Name: name, ValueNames: values, InGrant: true, NotGrantedOn: &missing})
+		rows = append(rows, policyRow{Name: name, ValueNames: values, InGrant: true, NotGrantedOn: missing})
 	}
 	return grant, rows, hosts, nil
 }

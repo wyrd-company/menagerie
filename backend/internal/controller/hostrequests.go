@@ -5,10 +5,11 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
@@ -36,6 +37,8 @@ func (c *Controller) ReadAddress(ctx context.Context, address string) (*template
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, agentsession.TemplateCheckWait)
+	defer cancel()
 	out, err := checkCall(ctx, s, agentprotocol.ReadTemplateAddress{Address: address})
 	if err != nil {
 		return nil, err
@@ -44,7 +47,7 @@ func (c *Controller) ReadAddress(ctx context.Context, address string) (*template
 }
 
 // SelectTemplateHost selects a single session for all the repository reads of a check.
-func (c *Controller) SelectTemplateHost(ctx context.Context, credential store.Credential, workspaces []string, registration bool) (registry.RepositoryChecks, error) {
+func (c *Controller) SelectTemplateHost(ctx context.Context, credential store.Credential, workspaces []string, registration bool) (templates.RepositoryChecks, error) {
 	s, err := c.checkingHost(ctx, credential, workspaces)
 	if err != nil {
 		return nil, err
@@ -58,6 +61,8 @@ func (c *Controller) CheckBackupRepository(ctx context.Context, repo store.Backu
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, agentsession.BackupCheckWait)
+	defer cancel()
 	_, err = checkCall(ctx, s, agentprotocol.CheckBackupRepository{URL: repo.URL, Credential: wireCredential(repo.Credential)})
 	return err
 }
@@ -69,11 +74,93 @@ func wireCredential(c store.Credential) *agentprotocol.Credential {
 	return &agentprotocol.Credential{GitHubApp: c.App, SSHKey: c.Key}
 }
 
-func unavailableHost() error {
-	return &agentprotocol.Error{Kind: "host-unavailable", Message: "no connected host can run this check"}
+func unavailableHost(credential store.Credential) error {
+	message := "no connected host can run this check"
+	if !credential.IsZero() {
+		message = "no connected host offers " + strings.TrimPrefix(gitcreds.Phrase(credential), " with ")
+	}
+	return &agentprotocol.Error{Kind: "host-unavailable", Message: message}
+}
+
+// Credentials reads what the host offers now and records the last answer it gave.
+func (c *Controller) Credentials(ctx context.Context, host string) (agentprotocol.CredentialsResult, error) {
+	s, ok := c.sessions.Session(host)
+	if !ok {
+		return agentprotocol.CredentialsResult{}, ErrOffline
+	}
+	return c.readCredentials(ctx, s)
+}
+
+func (c *Controller) readCredentials(ctx context.Context, s *agentsession.Session) (agentprotocol.CredentialsResult, error) {
+	out, err := agentsession.Call(ctx, s, agentprotocol.Credentials{})
+	if errors.Is(err, agentsession.ErrEnded) {
+		return out, ErrOffline
+	}
+	if err == nil {
+		c.credentialsMu.Lock()
+		current, connected := c.sessions.Session(s.Host())
+		if !connected || current == s {
+			c.lastCredentials[s.Host()] = out
+		}
+		c.credentialsMu.Unlock()
+	}
+	return out, err
+}
+
+// LastCredentials returns the last answer from a host, including while it is away.
+func (c *Controller) LastCredentials(host string) (agentprotocol.CredentialsResult, bool) {
+	c.credentialsMu.Lock()
+	defer c.credentialsMu.Unlock()
+	out, ok := c.lastCredentials[host]
+	out.GitHubApps = slices.Clone(out.GitHubApps)
+	out.SSHKeys = slices.Clone(out.SSHKeys)
+	if out.SSHAgent != nil {
+		reason := *out.SSHAgent
+		out.SSHAgent = &reason
+	}
+	return out, ok
+}
+
+type credentialRoundKey struct{}
+
+// CredentialRound uses one round of live answers for a scheduled batch of checks.
+func (c *Controller) CredentialRound(ctx context.Context) context.Context {
+	return context.WithValue(ctx, credentialRoundKey{}, c.credentialOffers(ctx))
+}
+
+func (c *Controller) credentialOffers(ctx context.Context) map[*agentsession.Session]agentprotocol.CredentialsResult {
+	ctx, cancel := context.WithTimeout(ctx, agentsession.CredentialSelectionWait)
+	defer cancel()
+	offers := map[*agentsession.Session]agentprotocol.CredentialsResult{}
+	var mu sync.Mutex
+	var reads sync.WaitGroup
+	for _, host := range c.Hosts() {
+		s, ok := c.sessions.Session(host)
+		if !ok {
+			continue
+		}
+		reads.Go(func() {
+			out, err := c.readCredentials(ctx, s)
+			if err == nil {
+				mu.Lock()
+				offers[s] = out
+				mu.Unlock()
+			}
+		})
+	}
+	reads.Wait()
+	return offers
 }
 
 func (c *Controller) checkingHost(ctx context.Context, credential store.Credential, workspaces []string) (*agentsession.Session, error) {
+	var offers map[*agentsession.Session]agentprotocol.CredentialsResult
+	if !credential.IsZero() {
+		var batched bool
+		offers, batched = ctx.Value(credentialRoundKey{}).(map[*agentsession.Session]agentprotocol.CredentialsResult)
+		if !batched {
+			offers = c.credentialOffers(ctx)
+		}
+	}
 	preferred := map[string]bool{}
 	if credential.IsZero() {
 		for _, workspace := range workspaces {
@@ -91,9 +178,11 @@ func (c *Controller) checkingHost(ctx context.Context, credential store.Credenti
 			continue
 		}
 		if !credential.IsZero() {
-			if slices.ContainsFunc(session.Hello().Host.Credentials, func(offered agentprotocol.Credential) bool {
-				return credential.App != "" && strings.EqualFold(offered.GitHubApp, credential.App) ||
-					credential.Key != "" && offered.SSHKey == credential.Key
+			offered := offers[session]
+			if slices.ContainsFunc(offered.GitHubApps, func(app agentprotocol.GitHubAppChoice) bool {
+				return credential.App != "" && strings.EqualFold(app.Name, credential.App)
+			}) || slices.ContainsFunc(offered.SSHKeys, func(key agentprotocol.SSHKeyChoice) bool {
+				return credential.Key != "" && key.PublicKey == credential.Key
 			}) {
 				return session, nil
 			}
@@ -109,13 +198,13 @@ func (c *Controller) checkingHost(ctx context.Context, credential store.Credenti
 	if first != nil {
 		return first, nil
 	}
-	return nil, unavailableHost()
+	return nil, unavailableHost(credential)
 }
 
 func checkCall[R agentprotocol.Result](ctx context.Context, session *agentsession.Session, p agentprotocol.ParamsFor[R]) (R, error) {
 	result, err := agentsession.Call(ctx, session, p)
 	if errors.Is(err, agentsession.ErrEnded) {
-		return result, unavailableHost()
+		return result, unavailableHost(store.Credential{})
 	}
 	return result, err
 }
@@ -149,9 +238,11 @@ func (c templateChecks) Check(ctx context.Context, address, ref string, credenti
 }
 
 func (c templateChecks) check(ctx context.Context, address string, credential *templates.Credential, ref *string) (agentprotocol.CheckTemplateResult, error) {
-	p := agentprotocol.CheckTemplate{Address: address, Ref: ref, Registration: c.registration}
+	p := agentprotocol.CheckTemplate{Address: address, Ref: ref, Registration: c.registration && ref == nil}
 	if credential != nil {
 		p.Credential = &agentprotocol.Credential{GitHubApp: credential.GitHubApp, SSHKey: credential.SSHKey}
 	}
+	ctx, cancel := context.WithTimeout(ctx, agentsession.TemplateCheckWait)
+	defer cancel()
 	return checkCall(ctx, c.session, p)
 }

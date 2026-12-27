@@ -17,7 +17,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
-	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
@@ -29,10 +28,6 @@ type BackupRegistry interface {
 	// With check, it runs its checks alone and stores nothing.
 	SetCredential(ctx context.Context, id string, credential store.Credential, check bool) (store.BackupRepository, error)
 }
-
-// CredentialSource lists the credentials a backup repository can name.
-// *gitcreds.Source satisfies it.
-type CredentialSource = gitcreds.ChoiceSource
 
 // BackupRepository is a registered backup repository as the browser sees
 // it.
@@ -184,10 +179,6 @@ func (s *Server) setBackupCredential(w http.ResponseWriter, r *http.Request) {
 // the configured GitHub Apps, and the keys the SSH agent offers, or why it
 // listed none.
 func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
-	if s.opts.Hosts == nil {
-		writeJSON(w, http.StatusOK, gitcreds.Choices(r.Context(), s.opts.Credentials))
-		return
-	}
 	type app struct {
 		agentprotocol.GitHubAppChoice
 		Hosts []string `json:"hosts"`
@@ -203,7 +194,7 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 	}{GitHubApps: []app{}, SSHKeys: []key{}}
 	apps, keys := map[[2]string]int{}, map[string]int{}
 	for _, host := range s.opts.Hosts.Hosts() {
-		choices, err := controller.Ask(r.Context(), s.opts.Hosts, host, agentprotocol.Credentials{})
+		choices, err := s.opts.Hosts.Credentials(r.Context(), host)
 		if errors.Is(err, controller.ErrOffline) {
 			continue
 		}

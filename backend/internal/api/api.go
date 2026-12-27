@@ -46,9 +46,7 @@ type Options struct {
 	Jobs       *jobs.Manager
 	Operations Operations
 	// Interviews takes answers for interview jobs. Nil takes none.
-	Interviews Interviews
-	// PairingTokens mints T3 Code pairing tokens. Nil mints none.
-	PairingTokens     PairingTokens
+	Interviews        Interviews
 	Policies          PolicySource
 	PolicyApplication PolicyApplication
 	Provisioned       bool
@@ -56,9 +54,6 @@ type Options struct {
 	Registry Registry
 	// Backups registers backup repositories. Nil registers none.
 	Backups BackupRegistry
-	// Credentials lists the credentials a backup repository can name. Nil
-	// lists none.
-	Credentials CredentialSource
 	// AppliedRecord is the source a workspace folder's applied record
 	// names, or "", and the applied version it gives a template of that
 	// source; a folder listed for the first time joins the registered

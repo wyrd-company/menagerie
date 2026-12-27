@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
@@ -13,14 +14,13 @@ import (
 
 // AgentChecks reads and checks templates with the agent's template service and credential source.
 type AgentChecks struct {
-	Templates interface {
-		TemplateService
-		CheckSince(context.Context, string, string, string, *templates.Credential) (*templates.Checked, error)
-	}
+	Templates   TemplateService
 	Credentials Credentials
 }
 
 func (a AgentChecks) ReadAddress(ctx context.Context, p agentprotocol.ReadTemplateAddress) (agentprotocol.ReadTemplateAddressResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, agentsession.TemplateCheckWait+agentsession.AgentCheckGrace)
+	defer cancel()
 	address, err := a.Templates.ReadAddress(ctx, p.Address)
 	if err != nil {
 		return agentprotocol.ReadTemplateAddressResult{}, templateRefusal(CheckAddress, err, "")
@@ -34,18 +34,22 @@ func (a AgentChecks) CheckTemplate(ctx context.Context, p agentprotocol.CheckTem
 	if p.Credential != nil {
 		credential = store.Credential{App: p.Credential.GitHubApp, Key: p.Credential.SSHKey}
 	}
-	address, err := a.Templates.ReadAddress(ctx, p.Address)
-	if err != nil {
-		return out, templateRefusal(CheckAddress, err, "")
-	}
-	if p.Registration || p.Credential != nil {
-		if credential, err = fit(ctx, a.Credentials, address.URL, credential); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, agentsession.TemplateCheckWait+agentsession.AgentCheckGrace)
+	defer cancel()
+	address := p.Address
+	if p.Registration {
+		read, err := a.Templates.ReadAddress(ctx, address)
+		if err != nil {
+			return out, templateRefusal(CheckAddress, err, "")
+		}
+		address = read.Base
+		if credential, err = fit(ctx, a.Credentials, read.URL, credential); err != nil {
 			return out, templateRefusal(CheckCredential, err, "")
 		}
 	}
 	phrase := gitcreds.Phrase(credential)
 	if p.Ref == nil {
-		listed, err := a.Templates.ListVersions(ctx, address.Base, requested(credential))
+		listed, err := a.Templates.ListVersions(ctx, address, requested(credential))
 		if err != nil {
 			return out, templateRefusal(CheckFetch, err, phrase)
 		}
@@ -56,10 +60,11 @@ func (a AgentChecks) CheckTemplate(ctx context.Context, p agentprotocol.CheckTem
 		return out, nil
 	}
 	var checked *templates.Checked
+	var err error
 	if p.Since == nil {
-		checked, err = a.Templates.Check(ctx, address.Base, *p.Ref, requested(credential))
+		checked, err = a.Templates.Check(ctx, address, *p.Ref, requested(credential))
 	} else {
-		checked, err = a.Templates.CheckSince(ctx, address.Base, *p.Ref, *p.Since, requested(credential))
+		checked, err = a.Templates.CheckSince(ctx, address, *p.Ref, *p.Since, requested(credential))
 	}
 	if err != nil {
 		return out, templateRefusal(CheckFetch, err, phrase)
@@ -82,7 +87,11 @@ func templateRefusal(check string, err error, phrase string) error {
 	case errors.As(mapped, &failed):
 		return &agentprotocol.Error{Kind: kind, Check: failed.Check, Message: failed.Message}
 	case errors.As(mapped, &unavailable):
-		return &agentprotocol.Error{Kind: store.CheckServiceUnavailable, Message: "the template service could not be reached or failed the request; try again"}
+		message := "the template service could not be reached or failed the request; try again"
+		if refused != nil {
+			message = unavailable.Err.Error()
+		}
+		return &agentprotocol.Error{Kind: store.CheckServiceUnavailable, Message: message}
 	default:
 		return &agentprotocol.Error{Kind: "internal-error", Message: "the template check could not be completed"}
 	}

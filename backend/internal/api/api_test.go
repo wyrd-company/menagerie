@@ -16,6 +16,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registrycreds"
@@ -77,13 +78,15 @@ func (f *fakeRuntime) Rebuild(ctx context.Context, folder string, p devcontainer
 }
 
 type fixture struct {
-	root    string
-	rt      *fakeRuntime
-	manager *jobs.Manager
-	server  *Server
-	http    *httptest.Server
-	tokens  *fakeMinter
-	data    *store.Store
+	root        string
+	rt          *fakeRuntime
+	manager     *jobs.Manager
+	server      *Server
+	http        *httptest.Server
+	tokens      *fakeMinter
+	hostOptions agent.HostRequests
+	stopLocal   func()
+	data        *store.Store
 }
 
 func newFixture(t *testing.T, ui fsFS) *fixture {
@@ -112,12 +115,11 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 	}
 	t.Cleanup(func() { _ = data.Close() })
 	opts := Options{
-		Root:          root,
-		Data:          data,
-		Status:        rt,
-		Jobs:          manager,
-		Operations:    ContainerOperations(root, rt),
-		PairingTokens: tokens,
+		Root:       root,
+		Data:       data,
+		Status:     rt,
+		Jobs:       manager,
+		Operations: ContainerOperations(root, rt),
 	}
 	if ui != nil {
 		opts.UI = ui
@@ -125,7 +127,26 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 	server := New(opts)
 	hs := httptest.NewServer(server)
 	t.Cleanup(hs.Close)
-	return &fixture{root: dir, rt: rt, manager: manager, server: server, http: hs, tokens: tokens, data: data}
+	f := &fixture{root: dir, rt: rt, manager: manager, server: server, http: hs, tokens: tokens, data: data,
+		hostOptions: agent.HostRequests{Root: root, Status: rt, PairingTokens: tokens}}
+	hostController(t, f, nil, nil)
+	f.connectLocal(t)
+	return f
+}
+
+func (f *fixture) connectLocal(t *testing.T) {
+	t.Helper()
+	if f.stopLocal != nil {
+		f.stopLocal()
+	}
+	f.stopLocal = connectHost(t, f.server.opts.Hosts, "local", f.hostOptions, nil, nil, nil)
+}
+
+func (f *fixture) usePolicies(t *testing.T, source PolicySource) {
+	t.Helper()
+	f.server.opts.Policies = source
+	f.hostOptions.Policies = source
+	f.connectLocal(t)
 }
 
 type fsFS = fstest.MapFS

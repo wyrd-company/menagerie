@@ -18,7 +18,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
-	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
@@ -51,15 +50,8 @@ func connectAgent(ctx context.Context, opts agent.Options) (c *controller.Contro
 }
 
 // host is what this process's host is.
-func host(ctx context.Context, cfg *config.Config, root *workspace.Root, credentials *gitcreds.Source) agentprotocol.Host {
+func host(cfg *config.Config, root *workspace.Root) agentprotocol.Host {
 	out := agentprotocol.Host{MenagerieVersion: version(), Architecture: runtime.GOARCH, WorkspaceRoot: root.Path()}
-	choices := gitcreds.Choices(ctx, credentials)
-	for _, a := range choices.GitHubApps {
-		out.Credentials = append(out.Credentials, agentprotocol.Credential{GitHubApp: a.Name})
-	}
-	for _, k := range choices.SSHKeys {
-		out.Credentials = append(out.Credentials, agentprotocol.Credential{SSHKey: k.PublicKey})
-	}
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(root.Path(), &stat); err != nil {
 		log.Printf("menagerie: reading the free space of the workspace root: %v", err)

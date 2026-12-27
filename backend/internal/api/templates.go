@@ -351,12 +351,8 @@ func (s *Server) registering(w http.ResponseWriter) bool {
 const KindUnknownTemplate = "unknown-template"
 
 func writeRegistryError(w http.ResponseWriter, err error) {
-	var remote *agentprotocol.Error
-	if errors.As(err, &remote) {
-		writeHostError(w, remote)
-		return
-	}
 	var (
+		remote      *agentprotocol.Error
 		check       *registry.CheckError
 		invalid     *registry.InvalidError
 		exists      *store.TemplateExistsError
@@ -378,6 +374,8 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, apiError{Kind: KindUnknownTemplate, Message: "no registered template has this id"})
 	case errors.As(err, &unavailable):
 		writeError(w, http.StatusServiceUnavailable, apiError{Kind: "template-service-unavailable", Message: "the template service could not be reached or failed the request; try again"})
+	case errors.As(err, &remote):
+		writeHostError(w, remote)
 	default:
 		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
 	}

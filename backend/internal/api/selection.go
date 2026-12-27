@@ -112,7 +112,7 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send unique policies and a non-negative revision in one JSON document."})
 		return
 	}
-	if s.opts.Hosts == nil && s.opts.Policies == nil || s.opts.PolicyApplication == nil {
+	if s.opts.PolicyApplication == nil {
 		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
 		return
 	}
@@ -153,16 +153,6 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) workspacePolicyNames(ctx context.Context, name string) ([]string, error) {
 	var names []string
-	if s.opts.Hosts == nil {
-		_, policies, err := s.opts.Policies.Policies(ctx)
-		if err != nil {
-			return nil, &agentprotocol.Error{Kind: "wyrwood-unavailable", Message: err.Error()}
-		}
-		for _, p := range policies {
-			names = append(names, p.Name)
-		}
-		return names, nil
-	}
 	host, err := s.opts.Hosts.WorkspaceHost(ctx, name)
 	if err != nil {
 		return nil, err

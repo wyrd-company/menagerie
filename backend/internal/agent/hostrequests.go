@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/wyrd-company/wyrwood/operator"
@@ -36,11 +37,11 @@ type HostRequests struct {
 }
 
 func (a *Agent) pairingToken(ctx context.Context, _ *agentsession.Session, p agentprotocol.PairingToken) (agentprotocol.PairingTokenResult, error) {
-	return a.opts.HostRequests.MintWorkspaceToken(ctx, p.Workspace)
+	return a.opts.HostRequests.mintWorkspaceToken(ctx, p.Workspace)
 }
 
-// MintWorkspaceToken gets a token once from the workspace's running container.
-func (h HostRequests) MintWorkspaceToken(ctx context.Context, name string) (agentprotocol.PairingTokenResult, error) {
+// mintWorkspaceToken gets a token once from the workspace's running container.
+func (h HostRequests) mintWorkspaceToken(ctx context.Context, name string) (agentprotocol.PairingTokenResult, error) {
 	var out agentprotocol.PairingTokenResult
 	folder, err := h.Root.Folder(name)
 	switch {
@@ -61,15 +62,21 @@ func (h HostRequests) MintWorkspaceToken(ctx context.Context, name string) (agen
 		return out, &agentprotocol.Error{Kind: "workspace-not-running", Message: t3code.ErrNotRunning.Error()}
 	}
 	token, err := h.PairingTokens.Mint(ctx, status.ContainerID)
-	switch {
-	case errors.Is(err, t3code.ErrNotRunning):
-		return out, &agentprotocol.Error{Kind: "workspace-not-running", Message: t3code.ErrNotRunning.Error()}
-	case errors.Is(err, t3code.ErrNotInstalled):
-		return out, &agentprotocol.Error{Kind: "t3-code-not-installed", Message: t3code.ErrNotInstalled.Error()}
-	case errors.Is(err, t3code.ErrFailed):
-		return out, &agentprotocol.Error{Kind: "pairing-token-failed", Message: t3code.ErrFailed.Error()}
-	case err != nil:
-		return out, &agentprotocol.Error{Kind: "docker-unavailable", Message: "Docker could not mint the pairing token"}
+	if err != nil {
+		message := err.Error()
+		if token.Token != "" {
+			message = strings.ReplaceAll(message, token.Token, "[redacted]")
+		}
+		kind := "docker-unavailable"
+		switch {
+		case errors.Is(err, t3code.ErrNotRunning):
+			kind = "workspace-not-running"
+		case errors.Is(err, t3code.ErrNotInstalled):
+			kind = "t3-code-not-installed"
+		case errors.Is(err, t3code.ErrFailed):
+			kind = "pairing-token-failed"
+		}
+		return out, &agentprotocol.Error{Kind: kind, Message: message}
 	}
 	expires, err := time.Parse(time.RFC3339Nano, token.ExpiresAt)
 	if err != nil || token.Token == "" {
@@ -115,10 +122,9 @@ func (a *Agent) checkBackupRepository(ctx context.Context, _ *agentsession.Sessi
 	if p.Credential != nil {
 		credential = store.Credential{App: p.Credential.GitHubApp, Key: p.Credential.SSHKey}
 	}
-	err := backuprepos.ValidURL(p.URL)
-	if err == nil {
-		err = a.opts.HostRequests.Backups.Check(ctx, store.BackupRepository{URL: p.URL, Credential: credential})
-	}
+	ctx, cancel := context.WithTimeout(ctx, agentsession.BackupCheckWait+agentsession.AgentCheckGrace)
+	defer cancel()
+	err := a.opts.HostRequests.Backups.Check(ctx, store.BackupRepository{URL: p.URL, Credential: credential})
 	var failed *backuprepos.CheckError
 	if errors.As(err, &failed) {
 		err = &agentprotocol.Error{Kind: "backup-repository-check-failed", Check: failed.Check, Message: failed.Message}

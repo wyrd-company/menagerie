@@ -10,6 +10,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -33,8 +34,10 @@ type Options struct {
 
 // Controller is the controller's side of the sessions of all hosts.
 type Controller struct {
-	workspaceHost func(context.Context, string) (string, error)
-	sessions      *agentsession.Controller
+	workspaceHost   func(context.Context, string) (string, error)
+	sessions        *agentsession.Controller
+	credentialsMu   sync.Mutex
+	lastCredentials map[string]agentprotocol.CredentialsResult
 	// requests has the function of each kind of request an agent makes.
 	requests agentsession.Requests
 }
@@ -42,7 +45,7 @@ type Controller struct {
 // New returns a Controller no agent is connected to. When ctx ends, every
 // session does and no other starts.
 func New(ctx context.Context, opts Options) *Controller {
-	c := &Controller{requests: agentsession.Requests{}, workspaceHost: opts.WorkspaceHost}
+	c := &Controller{requests: agentsession.Requests{}, workspaceHost: opts.WorkspaceHost, lastCredentials: map[string]agentprotocol.CredentialsResult{}}
 	// Each kind of request gets its function here.
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
 		Version: opts.Version,

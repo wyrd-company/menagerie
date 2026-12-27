@@ -170,7 +170,7 @@ func TestAFailedCheckKeepsTheFoundVersionsAndRecordsWhy(t *testing.T) {
 func TestACheckThatGetsNoAnswerFailsWithinItsWait(t *testing.T) {
 	r, _, _ := world(t)
 	registered(t, r, "")
-	r.Templates = stalled{r.Templates}
+	r.Hosts.(*testHosts).agent.Templates = stalled{r.Hosts.(*testHosts).agent.Templates}
 	r.CheckWait = 50 * time.Millisecond
 	// The test's own deadline: a check its wait does not end fails here,
 	// by name, not at the test binary's limit.
@@ -441,8 +441,8 @@ func TestChecksOfOneTemplateAtOnceShareOneRun(t *testing.T) {
 	r, f, _ := world(t)
 	registered(t, r, "")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
-	held := &heldService{TemplateService: r.Templates, started: make(chan struct{}, 2), release: make(chan struct{})}
-	r.Templates = held
+	held := &heldService{TemplateService: r.Hosts.(*testHosts).agent.Templates, started: make(chan struct{}, 2), release: make(chan struct{})}
+	r.Hosts.(*testHosts).agent.Templates = held
 	var release sync.Once
 	free := func() { release.Do(func() { close(held.release) }) }
 	t.Cleanup(free)
@@ -630,7 +630,7 @@ func TestAMalformedListingIsRecordedAsUnavailable(t *testing.T) {
 	})}
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	r.Templates = templates.New(socket)
+	r.Hosts.(*testHosts).agent.Templates = templates.New(socket)
 	later := testNow.Add(time.Hour)
 	r.Now = func() time.Time { return later }
 	tpl, err := r.CheckVersions(context.Background(), "sample-kit")

@@ -51,19 +51,15 @@ const (
 // TemplateService is the template service. *templates.Client satisfies it.
 type TemplateService interface {
 	ReadAddress(ctx context.Context, address string) (*templates.Address, error)
-	RepositoryChecks
-}
-
-// RepositoryChecks reads a template repository using the selected host.
-type RepositoryChecks interface {
-	ListVersions(ctx context.Context, address string, credential *templates.Credential) (*templates.Versions, error)
-	Check(ctx context.Context, address, ref string, credential *templates.Credential) (*templates.Checked, error)
+	CheckSince(context.Context, string, string, string, *templates.Credential) (*templates.Checked, error)
+	templates.RepositoryChecks
 }
 
 // HostChecks selects agent sessions for checks the controller cannot do locally.
 type HostChecks interface {
 	ReadAddress(context.Context, string) (*templates.Address, error)
-	SelectTemplateHost(context.Context, store.Credential, []string, bool) (RepositoryChecks, error)
+	SelectTemplateHost(context.Context, store.Credential, []string, bool) (templates.RepositoryChecks, error)
+	CredentialRound(context.Context) context.Context
 }
 
 // Credentials checks that a credential fits a template's URL and
@@ -101,14 +97,9 @@ var ErrNotNewer = errors.New("the version is not a found version of the template
 // Registry registers and changes templates in Menagerie's data, and checks
 // them for new versions.
 type Registry struct {
-	Data      *store.Store
-	Templates TemplateService
-	Hosts     HostChecks
-	// Credentials checks a registration's credential; nil, which only a
-	// version check's Registry has, refuses every credential but the zero
-	// one.
-	Credentials Credentials
-	Root        *workspace.Root
+	Data  *store.Store
+	Hosts HostChecks
+	Root  *workspace.Root
 	// Now is the clock of the version checks; nil is time.Now.
 	Now func() time.Time
 	// CheckWait bounds one version check; zero is DefaultCheckWait.
@@ -171,11 +162,11 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 	if err := ValidRunnerImage(runnerImage); err != nil {
 		return store.Template{}, err
 	}
-	read, err := r.readAddress(ctx, address)
+	read, err := r.Hosts.ReadAddress(ctx, address)
 	if err != nil {
 		return store.Template{}, refusal(CheckAddress, err, "")
 	}
-	if credential, err = r.registrationCredential(ctx, read.URL, credential); err != nil {
+	if credential, err = normalizedCredential(credential); err != nil {
 		return store.Template{}, err
 	}
 	existing, err := r.Data.Templates(ctx)
@@ -187,7 +178,7 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 			return store.Template{}, &store.TemplateExistsError{ID: t.ID, Name: t.Name}
 		}
 	}
-	checks, err := r.checks(ctx, credential, nil, true)
+	checks, err := r.Hosts.SelectTemplateHost(ctx, credential, nil, true)
 	if err != nil {
 		return store.Template{}, err
 	}
@@ -228,27 +219,6 @@ func (r *Registry) Register(ctx context.Context, name, address, runnerImage stri
 		record = r.Data.TryRegisterTemplate
 	}
 	return record(ctx, tpl, joins)
-}
-
-func (r *Registry) readAddress(ctx context.Context, address string) (*templates.Address, error) {
-	if r.Hosts != nil {
-		return r.Hosts.ReadAddress(ctx, address)
-	}
-	return r.Templates.ReadAddress(ctx, address)
-}
-
-func (r *Registry) checks(ctx context.Context, credential store.Credential, workspaces []string, registration bool) (RepositoryChecks, error) {
-	if r.Hosts != nil {
-		return r.Hosts.SelectTemplateHost(ctx, credential, workspaces, registration)
-	}
-	return r.Templates, nil
-}
-
-func (r *Registry) registrationCredential(ctx context.Context, url string, credential store.Credential) (store.Credential, error) {
-	if r.Hosts == nil {
-		return fit(ctx, r.Credentials, url, credential)
-	}
-	return normalizedCredential(credential)
 }
 
 func normalizedCredential(c store.Credential) (store.Credential, error) {
@@ -307,7 +277,7 @@ func (r *Registry) now() time.Time {
 // the commit its listing found: a fetch that resolves the tag to another
 // commit means the tag moved since, which fails version, and again says
 // what to do then.
-func checkVersion(ctx context.Context, checks RepositoryChecks, address string, credential store.Credential, v templates.Version, again string) (*templates.Checked, error) {
+func checkVersion(ctx context.Context, checks templates.RepositoryChecks, address string, credential store.Credential, v templates.Version, again string) (*templates.Checked, error) {
 	checked, err := checks.Check(ctx, address, v.Tag, requested(credential))
 	if err != nil {
 		return nil, refusal(CheckFetch, err, gitcreds.Phrase(credential))
@@ -358,7 +328,7 @@ func (r *Registry) Upgrade(ctx context.Context, id, version string, check bool) 
 	if !ok || !again && !Newer(target.Version, tpl.CurrentVersion) {
 		return store.Template{}, ErrNotNewer
 	}
-	checks, err := r.checks(ctx, tpl.Credential, tpl.Workspaces, false)
+	checks, err := r.Hosts.SelectTemplateHost(ctx, tpl.Credential, tpl.Workspaces, false)
 	if err != nil {
 		return store.Template{}, err
 	}
@@ -398,7 +368,7 @@ func (r *Registry) Edit(ctx context.Context, id string, name, runnerImage *strin
 // fit, once the template service admits it, reaching no network; a refused
 // address fails the address check.
 func (r *Registry) URL(ctx context.Context, address string) (string, error) {
-	read, err := r.readAddress(ctx, address)
+	read, err := r.Hosts.ReadAddress(ctx, address)
 	if err != nil {
 		return "", refusal(CheckAddress, err, "")
 	}
@@ -416,18 +386,10 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 	if err != nil {
 		return store.Template{}, err
 	}
-	var url string
-	if r.Hosts == nil {
-		read, err := r.readAddress(ctx, tpl.Address)
-		if err != nil {
-			return store.Template{}, refusal(CheckAddress, err, "")
-		}
-		url = read.URL
-	}
-	if tpl.Credential, err = r.registrationCredential(ctx, url, credential); err != nil {
+	if tpl.Credential, err = normalizedCredential(credential); err != nil {
 		return store.Template{}, err
 	}
-	checks, err := r.checks(ctx, tpl.Credential, tpl.Workspaces, true)
+	checks, err := r.Hosts.SelectTemplateHost(ctx, tpl.Credential, tpl.Workspaces, true)
 	if err != nil {
 		return store.Template{}, err
 	}
@@ -463,8 +425,16 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 // fetch names the credential it used by phrase, gitcreds.Phrase's.
 func refusal(check string, err error, phrase string) error {
 	var remote *agentprotocol.Error
-	if errors.As(err, &remote) && remote.Check != "" {
-		return &CheckError{Check: remote.Check, Message: remote.Message}
+	if errors.As(err, &remote) {
+		if remote.Kind == store.CheckServiceUnavailable {
+			return &templates.UnavailableError{Err: remote}
+		}
+		if remote.Check != "" {
+			return &CheckError{Check: remote.Check, Message: remote.Message}
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &templates.UnavailableError{Err: err}
 	}
 	var unavailable *templates.UnavailableError
 	if errors.As(err, &unavailable) {
