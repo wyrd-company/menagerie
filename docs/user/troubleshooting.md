@@ -149,11 +149,33 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `unknown-template` | Template ID is not registered. |
 | `invalid-workspace-name` | Illegal folder name, dot-prefixed name, or invalid provisioning workspace name. |
 | `workspace-not-found` | No folder or record for that workspace. |
-| `docker-unavailable` | The host's Docker daemon, or its workspace root, did not answer. |
+| `docker-unavailable` | The host's Docker daemon did not answer. |
+| `workspace-root-unreadable` | The host cannot use its workspace root. See [The workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). |
+| `assignment-outdated` | The host has the workspace in another state than Menagerie's data. Nothing was run. The message says what differs. Wait until the workspace list shows the change, then retry. |
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |
+
+### The workspace root is not the one it was
+
+Menagerie remembers which folder `workspace-root` is and which workspaces were in it. When it finds another folder there with none of these workspaces, it does not take them for deleted. It keeps all their settings, runs no job and makes no commit on that host, and answers requests with `workspace-root-unreadable`. The log has a line that begins:
+
+```text
+menagerie: the workspace root /srv/menagerie/workspaces is another folder than before and has none of the 3 workspaces that were in it
+```
+
+This usually means that a disk or share is not mounted, so that Docker made an empty folder in its place. Mount it again, and restart Menagerie so that its container sees the mount. Menagerie then goes on as before.
+
+If you replaced the folder on purpose and the earlier workspaces are gone, make one empty folder in it with the name of an earlier workspace. The end of the log line has a name you can use:
+
+```bash
+mkdir /srv/menagerie/workspaces/sample-service
+```
+
+Within seconds Menagerie accepts the folder as its workspace root and drops the other earlier workspaces. One that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds, and then the one whose folder you made.
+
+When the message says instead that the folder cannot be read or does not answer, check that the disk or share works and that the owner of `workspace-root` may list it.
 
 ### Sign-in pages
 
@@ -170,6 +192,7 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | Log line | What to do |
 | --- | --- |
 | `the workspace root ... is not mounted` | Mount `workspace-root` at the same host and container path. |
+| `this start has to read what the workspaces have, and nothing was changed: ...` | The [workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). Mount the right folder and start Menagerie again. |
 | `... is not readable by uid N` | Make `/etc/menagerie/config.yml` readable by the workspace root's owner. |
 | `/var/lib/menagerie belongs to uid N ...` | Stop Menagerie and transfer ownership of the volume and its contents to the workspace root's owner (`chown -R <uid>:<gid>`), or use a fresh volume only if no state in `state/` needs to be preserved. |
 | `/var/lib/menagerie/... is a symbolic link` / `is not a folder` | Replace the invalid entry with a real folder owned by the workspace root's owner. |

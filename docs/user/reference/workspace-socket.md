@@ -69,7 +69,7 @@ Type: object.
 | --- | --- | --- | --- | --- | --- |
 | `error` | object |  |  | Yes |  |
 | `error.kind` | string | `invalid-request`, `invalid-message`, `rate-limited`, `workspace-busy`, `workspace-not-found`, `not-found`, `method-not-allowed`, `internal-error`, `shutting-down` |  | Yes |  |
-| `error.activeJobId` | string |  |  | No | Present with workspace-busy when a job holds the workspace. |
+| `error.activeJobId` | string |  |  | No | Present with workspace-busy when a job holds the workspace. Without it, Menagerie does not know yet where the workspace's backups go, or cannot use its workspace root now. |
 | `error.retryAfterSeconds` | integer |  |  | No | Present with rate-limited. |
 | `error.jobId` | string |  |  | No | Present with shutting-down when the request had started a job. |
 

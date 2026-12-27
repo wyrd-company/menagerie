@@ -43,7 +43,7 @@ The workflow recording below includes registering a backup repository (`Client b
 
 ![Recording of Menagerie workflows including registering a backup repository and moving a workspace's backups](assets/demo.gif)
 
-If a move fails or times out before `switch` records the change, the workspace continues backing up to its earlier repository. The earlier repository always retains its previous backup branch for recovery.
+If a move fails or times out before `switch` records the change, the workspace continues backing up to its earlier repository. So does one whose new repository was removed, or removed and registered again, while the move ran. The earlier repository always retains its previous backup branch for recovery.
 
 ## Restore a workspace from a backup branch
 

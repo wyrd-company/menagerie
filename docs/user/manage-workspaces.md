@@ -15,7 +15,7 @@ Every direct child folder of `workspace-root` whose name does not start with a d
 - **Template and version:** the registered template name (or **Unregistered template**), the applied version (such as **1.0.0 applied** or **Unknown version**), and **Needs upgrade** when the template's current version is newer.
 - **Policies:** selected policy names (or **No policies**), **Needs choice** for incomplete policy groups, and apply status (**Policies applied**, **Policies pending**, **Policies failed**, or **Policy import pending**).
 
-Menagerie notices a folder or a container that you change by hand within seconds; choose **Refresh** to show it. While any job runs on a workspace, its row is busy and runs one job at a time while other workspaces remain usable. Open any row in **Jobs since Menagerie started** to view its live console (job history stays in memory until Menagerie restarts).
+Menagerie notices a folder or a container that you change by hand within seconds; choose **Refresh** to show it. When the disk with `workspace-root` is not mounted, Menagerie [keeps its workspaces](troubleshooting.md#the-workspace-root-is-not-the-one-it-was) and lists none until it is back. While any job runs on a workspace, its row is busy and runs one job at a time while other workspaces remain usable. Open any row in **Jobs since Menagerie started** to view its live console (job history stays in memory until Menagerie restarts).
 
 ![The workspace list with one stopped and two running workspaces](assets/list.png)
 

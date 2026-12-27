@@ -74,7 +74,7 @@ Bind the container `menagerie` to this policy during host installation below, gi
 
 ### Prepare the host for workspace provisioning
 
-To let Menagerie automatically provision Wyrwood bindings and Xolotl client keys for templates that declare `customizations.menagerie`, prepare the host once. Keep Menagerie's `/var/lib/menagerie` volume in host backups because its `state/menagerie.db` records every binding and key Menagerie provisioned.
+To let Menagerie automatically provision Wyrwood bindings and Xolotl client keys for templates that declare `customizations.menagerie`, prepare the host once. Keep Menagerie's `/var/lib/menagerie` volume in host backups because its `state` folder records every binding and key Menagerie provisioned.
 
 1. Create an Ed25519 Transit key (for example `menagerie-operator`) and add it plus read access for Xolotl's scoped key secret to Menagerie's Wyrwood policy:
 
@@ -202,6 +202,13 @@ Before it changes anything, that start keeps a copy of the earlier database as `
 3. Start `0.6.2`.
 
 Changes you made in the newer release, such as registrations, policy selections and new workspaces' backup repositories, are not in the copy. When you upgrade again, Menagerie divides that database anew and keeps the earlier `agent.db` as `agent.db.replaced`.
+
+### One of the two databases is lost
+
+Restore the whole `/var/lib/menagerie` volume from a backup when you have one. Without one, start Menagerie with the database that is left. It keeps that one, makes the other anew, and leaves every container running:
+
+- **`menagerie.db` is lost:** every workspace is found again with its container, its bindings, its key and the policies its binding has. Templates, backup repositories, required policies and policy groups are gone. Register the templates and repositories again, then use **Move backups** to give each workspace its backup repository. When `config.yml` still has `workspace-repository`, that repository is registered and used without a step by hand.
+- **`agent.db` is lost:** registrations, settings and selections stay. Menagerie finds the bindings and keys again from each workspace's definition and containers. A binding or key that no definition names any more stays until you remove it in the Wyrwood or Xolotl web interface.
 
 ### Roll back from 0.6.0 to 0.5.x
 
