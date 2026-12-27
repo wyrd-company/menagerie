@@ -87,6 +87,8 @@ type waiting struct {
 	docker   *sampleDocker
 	// place is that of the last job.
 	place jobs.Place
+	// asked are the jobs that were asked for with ask.
+	asked map[string]bool
 }
 
 // block is the declaration of a workspace that has one.
@@ -94,7 +96,7 @@ const block = `{"wyrwood":{"accessGroup":1000}}`
 
 func newWaiting(t *testing.T, declares bool) *waiting {
 	t.Helper()
-	w := &waiting{waits: &waits{}, t: t, declares: declares}
+	w := &waiting{waits: &waits{}, t: t, declares: declares, asked: map[string]bool{}}
 	w.docker = &sampleDocker{waits: w.waits, containers: map[string]*sampleContainer{}}
 	w.world = newComposed(t, jobs.Options{}, func(on *world, root *workspace.Root, opts *jobs.Options, flows *Options) agent.Operations {
 		places := opts.Place
@@ -642,7 +644,34 @@ func (w *waiting) ask(request string) *controller.Job {
 	if !ok {
 		w.t.Fatalf("job %s not found", snap.JobID)
 	}
+	w.asked[snap.JobID] = true
 	return job
+}
+
+// unasked are the jobs with this operation that nobody asked for with ask.
+func (w *waiting) unasked(operation string) (out []*controller.Job) {
+	for _, snap := range w.hosts.List() {
+		if job, ok := w.hosts.Get(snap.JobID); ok && snap.Operation == operation && !w.asked[snap.JobID] {
+			out = append(out, job)
+		}
+	}
+	return out
+}
+
+// applied waits for the job with which the controller applies the policies by itself once the root
+// is back, as the job that was asked for failed because it went. It has the workspace until it
+// ends, so the same request is busy meanwhile.
+func (w *waiting) applied() {
+	w.t.Helper()
+	for deadline := time.Now().Add(time.Minute); len(w.unasked("apply-policies")) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			w.t.Fatal("the policies are not applied once the root is back")
+		}
+	}
+	job := w.unasked("apply-policies")[0]
+	if s := waitEnded(w.t, job); s.State != jobs.Succeeded {
+		w.t.Errorf("applying the policies once the root is back comes to %+v\n%s", s.Error, logText(job))
+	}
 }
 
 // interviewed is ask for a job whose interview a person answers after a while.
@@ -698,8 +727,16 @@ var waitingJobs = map[string]struct {
 	"stop":           {run: asks("stop")},
 	"rebuild":        {run: asks("rebuild")},
 	"rebuild, plain": {plain: true, run: asks("rebuild")},
-	"apply-policies": {before: (*waiting).selects, run: asks("apply-policies")},
-	"commit":         {before: (*waiting).changes, run: asks("commit")},
+	"apply-policies": {before: (*waiting).selects, run: asks("apply-policies"), repeats: func(w *waiting) *controller.Job {
+		w.applied()
+		job := w.ask(`{"operation":"apply-policies","workspace":"alpha"}`)
+		waitEnded(w.t, job)
+		if n := len(w.unasked("apply-policies")); n != 1 {
+			w.t.Errorf("the controller applied them %d times by itself", n)
+		}
+		return job
+	}},
+	"commit": {before: (*waiting).changes, run: asks("commit")},
 	"commit, by the host": {before: (*waiting).changes, run: func(w *waiting) *controller.Job {
 		root, err := workspace.NewRoot(w.root)
 		if err != nil {
