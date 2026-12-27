@@ -39,6 +39,7 @@ A failed job displays its stable error `kind` and descriptive message at the end
 | `apply-failed` | Writing files during **Apply branch** failed partway. The devcontainer remains stopped; recover from the commit and `.menagerie-apply-…` paths named in the console. |
 | `commit-failed` | Staging or committing workspace files failed. Inspect the console message for filesystem or Git errors. |
 | `delete-unfinished` | A previous delete already removed the workspace folder; choose **Delete** again to finish cleanup. |
+| `workspace-root-unreadable` | The workspace root went away or was replaced while the job ran or waited for an answer. Nothing that Menagerie has of a workspace was removed. Bring the root back as [The workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was) says, then run the job again. When the message names a folder in the folder that was there instead, it holds only what the job or Docker wrote meanwhile. |
 | `operation-failed` | Another Docker, Wyrwood, or Xolotl failure occurred; inspect the console message for the underlying cause. |
 | `internal-error` | Unexpected Menagerie defect; inspect container logs and report an issue. |
 
@@ -159,21 +160,29 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 
 ### The workspace root is not the one it was
 
-Menagerie remembers which folder `workspace-root` is and which workspaces were in it. When it finds another folder there with none of these workspaces, it does not take them for deleted. It keeps all their settings, runs no job and makes no commit on that host, and answers requests with `workspace-root-unreadable`. The log has a line that begins:
+Menagerie remembers which folder `workspace-root` is and which workspaces were in it. When it finds another folder there in which none of these workspaces has its Git repository, it does not take them for deleted. It keeps all their settings, runs no job and makes no commit on that host, and answers requests with `workspace-root-unreadable`. The log has a line that begins:
 
 ```text
-menagerie: the workspace root /srv/menagerie/workspaces is another folder than before and has none of the 3 workspaces that were in it
+menagerie: the workspace root /srv/menagerie/workspaces is another folder than before, and none of the 3 workspaces that were in it has its repository there
 ```
 
 This usually means that a disk or share is not mounted, so that Docker made an empty folder in its place. Mount it again, and restart Menagerie so that its container sees the mount. Menagerie then goes on as before.
 
-If you replaced the folder on purpose and the earlier workspaces are gone, make one empty folder in it with the name of an earlier workspace. The end of the log line has a name you can use:
+Docker starts containers that have a restart policy by itself, also when the disk is not mounted yet. A workspace that it started that way has an empty folder instead of its files, and keeps it when the disk is back. Choose **Stop** and then **Start** for each of these workspaces. Docker may also have made empty folders with the names of your workspaces. Once the disk is mounted, they are hidden below it. You may leave them there: they are harmless.
+
+#### Accept another folder as the workspace root
+
+**Accepting a folder gives up workspaces.** Menagerie then forgets every workspace that is not in the new folder, with its settings, its policies and the backup repository that it uses. Its branch in the backup repository stays. Do this only when those workspaces are gone for good.
+
+If you replaced the folder on purpose, make an empty file `.menagerie-workspace-root` in the new one:
 
 ```bash
-mkdir /srv/menagerie/workspaces/sample-service
+touch /srv/menagerie/workspaces/.menagerie-workspace-root
 ```
 
-Within seconds Menagerie accepts the folder as its workspace root and drops the other earlier workspaces. One that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds, and then the one whose folder you made.
+Within seconds Menagerie accepts the folder as its workspace root and removes the file. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
+
+You do not need the file to move your workspaces to another disk. Stop Menagerie, copy the whole folder with every `.git` folder in it, mount the new disk at the same path, and start Menagerie again. It knows the workspaces by their repositories. Only when none of your workspaces has a repository do you need the file, also after a restart of the host that gives the disk another device number.
 
 When the message says instead that the folder cannot be read or does not answer, check that the disk or share works and that the owner of `workspace-root` may list it.
 

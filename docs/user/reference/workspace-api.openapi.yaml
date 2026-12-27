@@ -1364,6 +1364,7 @@ components:
             - not-applicable
             - apply-failed
             - delete-unfinished
+            - workspace-root-unreadable
         message:
           type: string
     StateEvent:

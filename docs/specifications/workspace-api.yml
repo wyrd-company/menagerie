@@ -69,7 +69,7 @@ description: >-
   `activeJob` names the workspace's unfinished job. While Docker cannot
   answer the agent, the request fails with `docker-unavailable` (503), and while the agent cannot
   use its workspace root, with `workspace-root-unreadable` (500), also when no workspace is known:
-  the root cannot be listed, or it is another folder that has none of the workspaces that were in it.
+  the root cannot be listed, or it is another folder in which none of the workspaces that were in it has its repository.
   With several hosts, one that cannot say does not fail the request. Its workspaces are listed as it last reported them.
 
 
@@ -416,7 +416,7 @@ description: >-
   `runner-image-unavailable`, `provisioning-invalid`, `provisioning-unavailable`,
   `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`,
   `binding-changed`, `binding-pending`, `binding-refused`, `host-prerequisites-missing`,
-  `delete-unfinished`, `operation-failed` or
+  `delete-unfinished`, `workspace-root-unreadable`, `operation-failed` or
   `internal-error`, and for interview operations
   `workspace-exists`, `template-refused`, `template-service-unavailable`,
   `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`
@@ -426,6 +426,14 @@ description: >-
   `not-applicable`, `template-service-unavailable` or `apply-failed`, and
   for `move-backup` `backup-move-failed` or `backup-branch-conflict`. Its message says what was written and
   what recovery is needed.
+
+
+  Workspace root. A job works in the workspace root that it began in. When that root goes away or is
+  replaced while the job runs or waits, the job fails as `workspace-root-unreadable`, whatever step it was in.
+  It begins no further change, nothing that Menagerie's data have of a workspace goes, and its message names what is
+  left in the folder that came instead. The same request succeeds when the root is back. Only the record that
+  `switch` makes stands, because it is the last step. The design's section `a-check-before-a-wait-is-no-check` in
+  `controller-and-agents` has the rule.
 
 
   Move backup. `move-backup` names an existing workspace folder and a
@@ -576,7 +584,9 @@ description: >-
   malformed body 400 `invalid-request`, an unknown job 404. A template
   service refusal answers with its status and kind, such as 409
   `session-mismatch`, and an unreachable template service 503
-  `template-service-unavailable`; in both cases the job keeps waiting. A
+  `template-service-unavailable`; in both cases the job keeps waiting. An
+  answer to a job whose workspace root went meanwhile is 500
+  `workspace-root-unreadable`, and the job fails. A
   flow `stop` or `abort` ends the job as `ended` with nothing written.
 
   `POST /api/jobs/{id}/cancel` takes no body. For a create interview that is waiting for answers, with the same one-request-at-a-time rule as answers, it returns 204 once its host has said that it cancelled the job, the job has ended as `ended`, and the workspace name is available again. When the job ended by itself first, also as `ended`, it returns 409 `job-not-waiting`. For a `move` it answers as the section "Moves" says, and the workspace keeps its name. An unknown job returns 404 `job-not-found`; a job that is neither a create waiting for answers nor a move returns 409 `job-not-waiting`.
@@ -640,7 +650,8 @@ description: >-
   holds for the workspace that the definition no longer declares, and revokes
   each key it no longer declares, every name and key when the definition has
   no declaration, and removes each from the data once Wyrwood or Xolotl
-  confirms it gone. An unbind names the binding by the agent and container
+  confirms it gone. A definition that is missing or cannot be read says nothing of that:
+  the job fails in `read-definition` and retires nothing. An unbind names the binding by the agent and container
   name the data recorded, never by what a read shows, and a recorded agent
   stays until its binding is confirmed gone: when the data holds the declared
   name on another agent than `provisioning.wyrwood.agent`, `bind` first

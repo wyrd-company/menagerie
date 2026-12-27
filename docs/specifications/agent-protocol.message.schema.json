@@ -234,7 +234,7 @@
               "type": "null"
             }
           ],
-          "description": "Why the host's workspace root cannot be used now, null while it can: it cannot be listed, or it is another folder than before that has none of the host's workspaces. The state of every workspace is `unknown` then."
+          "description": "Why the host's workspace root cannot be used now, null while it can: it cannot be listed, or it is another folder than before in which none of the host's workspaces has its repository. The state of every workspace is `unknown` then."
         },
         "xolotlKeyPolicy": {
           "anyOf": [

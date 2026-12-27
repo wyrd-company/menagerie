@@ -829,7 +829,7 @@ Type: object.
 
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
-| `kind` | string | Examples: `timed-out`, `agent-restarted`, `operation-failed`, `initialize-command-failed`, `registry-credentials-unavailable`, `runner-image-unavailable`, `host-prerequisites-missing`, `provisioning-invalid`, `provisioning-unavailable`, `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`, `binding-changed`, `binding-pending`, `binding-refused`, `internal-error`, `workspace-exists`, `template-refused`, `template-service-unavailable`, `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`, `backup-failed`, `backup-move-failed`, `backup-branch-conflict`, `commit-failed`, `branch-not-found`, `fetch-failed`, `not-applicable`, `apply-failed`, `delete-unfinished` |  | Yes |  |
+| `kind` | string | Examples: `timed-out`, `agent-restarted`, `operation-failed`, `initialize-command-failed`, `registry-credentials-unavailable`, `runner-image-unavailable`, `host-prerequisites-missing`, `provisioning-invalid`, `provisioning-unavailable`, `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`, `binding-changed`, `binding-pending`, `binding-refused`, `internal-error`, `workspace-exists`, `template-refused`, `template-service-unavailable`, `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`, `backup-failed`, `backup-move-failed`, `backup-branch-conflict`, `commit-failed`, `branch-not-found`, `fetch-failed`, `not-applicable`, `apply-failed`, `delete-unfinished`, `workspace-root-unreadable` |  | Yes |  |
 | `message` | string |  |  | Yes |  |
 
 ### `StateEvent` schema
