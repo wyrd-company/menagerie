@@ -207,7 +207,7 @@ Changes you made in the newer release, such as registrations, policy selections 
 
 Restore the whole `/var/lib/menagerie` volume from a backup when you have one. Without one, start Menagerie with the database that is left. It keeps that one, makes the other anew, and leaves every container running:
 
-- **`menagerie.db` is lost:** every workspace is found again with its container, its bindings, its key and the policies its binding has. Templates, backup repositories, required policies and policy groups are gone. Register the templates and repositories again, then use **Move backups** to give each workspace its backup repository. When `config.yml` still has `workspace-repository`, that repository is registered and used without a step by hand.
+- **`menagerie.db` is lost:** every workspace is found again with its container, its bindings, its key and the policies its binding has. One without a binding begins with no policies. Templates, backup repositories, required policies and policy groups are gone. Register the templates and repositories again, then use **Move backups** to give each workspace its backup repository. When `config.yml` still has `workspace-repository`, that repository is registered and used without a step by hand.
 - **`agent.db` is lost:** registrations, settings and selections stay. Menagerie finds the bindings and keys again from each workspace's definition and containers. A binding or key that no definition names any more stays until you remove it in the Wyrwood or Xolotl web interface.
 
 ### Roll back from 0.6.0 to 0.5.x
