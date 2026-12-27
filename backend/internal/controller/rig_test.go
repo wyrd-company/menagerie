@@ -405,32 +405,33 @@ func (h hearing) JobFailed(s jobs.Snapshot, attempted func(context.Context)) {
 	if h.r.failing != nil {
 		h.r.failing()
 	}
-	h.r.mu.Lock()
-	defer h.r.mu.Unlock()
-	if h.r.deaf {
-		return
-	}
 	kind := "without an error"
 	if s.Error != nil {
 		kind = s.Error.Kind
 	}
-	h.r.heard = append(h.r.heard, fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, kind))
-	if h.r.unrecorded {
-		h.r.attempts = append(h.r.attempts, attempted)
-		return
+	if h.hears(fmt.Sprintf("failed %s %s %s", s.Operation, s.Workspace, kind), attempted) {
+		attempted(h.r.Context())
 	}
-	attempted(h.r.Context())
 }
 
 func (h hearing) JobLongRunning(s jobs.Snapshot, attempted func(context.Context)) {
+	if h.hears(fmt.Sprintf("long-running %s %s in %q", s.Operation, s.Workspace, s.Phase), attempted) {
+		attempted(h.r.Context())
+	}
+}
+
+// hears says whether the attempt is to be recorded now.
+func (h hearing) hears(alert string, attempted func(context.Context)) bool {
 	h.r.mu.Lock()
 	defer h.r.mu.Unlock()
-	h.r.heard = append(h.r.heard, fmt.Sprintf("long-running %s %s in %q", s.Operation, s.Workspace, s.Phase))
+	if h.r.deaf {
+		return false
+	}
+	h.r.heard = append(h.r.heard, alert)
 	if h.r.unrecorded {
 		h.r.attempts = append(h.r.attempts, attempted)
-		return
 	}
-	attempted(h.r.Context())
+	return !h.r.unrecorded
 }
 
 // interviews is the agent's: an answer is given to the job of the workspace that

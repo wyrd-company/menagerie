@@ -292,7 +292,12 @@ func TestACommandSentAgainAfterAMoveBacksUpToTheNewRepository(t *testing.T) {
 	writeFile(t, folder, "local.txt", "first: operator\n")
 
 	w.network.Reconnect(t, w.hosts)
-	job := <-upgrading
+	var job *controller.Job
+	select {
+	case job = <-upgrading:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the upgrade does not start with the repository that the workspace has now")
+	}
 	waitWaiting(t, job, 0)
 	repo, _ := git.PlainOpen(folder)
 	head, _ := repo.Reference(plumbing.NewBranchReferenceName("alpha"), false)
