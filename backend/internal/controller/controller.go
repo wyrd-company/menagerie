@@ -68,7 +68,7 @@ type Controller struct {
 	enrollment enrollment
 
 	credentialsMu   sync.Mutex
-	lastCredentials map[string]heardCredentials
+	lastCredentials map[string]agentprotocol.CredentialsResult
 	// requests has the function of each kind of request an agent makes.
 	requests agentsession.Requests
 	policies *policies
@@ -115,7 +115,7 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
-	c := &Controller{ctx: ctx, opts: opts, requests: agentsession.Requests{}, lastCredentials: map[string]heardCredentials{},
+	c := &Controller{ctx: ctx, opts: opts, requests: agentsession.Requests{}, lastCredentials: map[string]agentprotocol.CredentialsResult{},
 		arrived: make(chan struct{}), hosts: map[string]*presence{}, removed: map[string]bool{}, jobs: map[string]*Job{}, raised: map[store.Alert]bool{}, recorded: map[jobOf]bool{}}
 	sent, err := opts.Data.Alerts(ctx)
 	if err != nil {
@@ -301,7 +301,7 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	// No later controller gets the events of a job of an earlier process, so nobody misses
 	// the records of its alerts. This one remembers them. What this session has recorded
 	// by now is of the process that is there.
-	if err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID); err != nil && ctx.Err() == nil {
+	if err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Key(), s.Hello().ProcessID); err != nil && ctx.Err() == nil {
 		c.opts.Logf("menagerie: forgetting the records of the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
 	c.policies.tryOn(ctx, s.Host())

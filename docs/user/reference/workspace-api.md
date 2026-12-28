@@ -1010,7 +1010,7 @@ Type: object.
 | `menagerieVersion` | string or null |  |  | Yes |  |
 | `architecture` | string or null | Examples: `amd64`, `arm64` |  | Yes |  |
 | `freeBytes` | integer or null |  |  | Yes | The free space of the workspace root's file system. |
-| `credentials` | null or object |  |  | Yes | What the host offers, as it last answered. It is null after the controller started, until the host has connected. |
+| `credentials` | null or object |  |  | Yes | What the host offers, as it last answered. It is null after the controller started, or once another key was approved for the host, until the host has connected. |
 | `credentials.githubApps` | array of object |  |  | Yes |  |
 | `credentials.githubApps[].name` | string |  |  | Yes |  |
 | `credentials.githubApps[].server` | string |  |  | Yes |  |

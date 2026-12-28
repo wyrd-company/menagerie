@@ -182,7 +182,9 @@ func (c *Controller) enroll(ctx context.Context, h enrolling, key PendingKey) (k
 		case h == isApproved && is.key != approved:
 			return tx.SetKey(key.Name, key.Fingerprint)
 		case h == isRemoved && found:
-			return tx.RemoveHost(key.Name)
+			// In this transaction, so that no other host gets a workspace of such a name
+			// meanwhile.
+			return errors.Join(tx.RemoveHost(key.Name), c.policies.forgetGone(tx))
 		}
 		return nil
 	}); err != nil {
@@ -200,11 +202,21 @@ func (c *Controller) enroll(ctx context.Context, h enrolling, key PendingKey) (k
 	if d.ends != "" {
 		// Whoever dials from here on is asked again, and is refused.
 		c.sessions.End(key.Name, d.ends)
-	}
-	if d.ends == agentprotocol.HostRemoved {
-		c.leave(key.Name)
+		c.forgets(key.Name, d.ends == agentprotocol.HostRemoved)
 	}
 	return d.then.key, nil
+}
+
+// forgets drops what the controller has in memory of the agent whose sessions with a host
+// have ended; the package's documentation says what that is.
+func (c *Controller) forgets(host string, removed bool) {
+	c.credentialsMu.Lock()
+	delete(c.lastCredentials, host)
+	c.credentialsMu.Unlock()
+	c.reports.forget(host)
+	if removed {
+		c.leave(host)
+	}
 }
 
 // approved says whether an agent that dials has the key of its host. Any other key is
@@ -301,7 +313,7 @@ func (c *Controller) Enrolled(ctx context.Context) (hosts []EnrolledHost, waitin
 	}
 	for i, h := range hosts {
 		_, hosts[i].Connected = c.sessions.Session(h.Name)
-		if last, known := c.LastCredentials(h.Name, h.Key); known {
+		if last, known := c.LastCredentials(h.Name); known {
 			hosts[i].Credentials = &last
 		}
 	}

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 )
 
@@ -25,3 +26,16 @@ func ProtocolDiffers(c *Controller, peer agentsession.Peer, version int) {
 
 // Beginning calls beginning as each session is set up.
 func Beginning(c *Controller, beginning func()) { c.beginning = beginning }
+
+// Brings has a session bring what it was asked for, or sent, before it ended: which
+// credentials its host offers, and that its first inventory was recorded.
+func Brings(c *Controller, s *agentsession.Session, offers agentprotocol.CredentialsResult) {
+	c.offers(s, offers)
+	c.reports.first(s, nil)
+}
+
+// SessionOf is the session of a host.
+func SessionOf(c *Controller, host string) *agentsession.Session {
+	s, _ := c.sessions.Session(host)
+	return s
+}

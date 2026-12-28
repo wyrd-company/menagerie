@@ -32,6 +32,7 @@ REQUESTS = CONTROLLER + "/hostrequests.go"
 COMMANDS = CONTROLLER + "/jobs.go"
 LIFE = CONTROLLER + "/life.go"
 JOB = CONTROLLER + "/job.go"
+POLICIES = CONTROLLER + "/policies.go"
 HOSTS = STORE + "/enrollment.go"
 
 # The cases made from the tables in the package documentation of controller.
@@ -42,6 +43,7 @@ SAID = "TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts"
 WORD = "TestNothingIsStoredOnTheWordOfARetiredAgent"
 FIRST = "TestTheFirstAssignmentsSayWhatAnAgentHasToHave"
 COMES = "TestTheFirstAssignmentsComeWhileTheRootIsDecidedOn"
+HEARD = "TestAHostWhoseSessionsEndedIsHeardOfForTheFirstTime"
 VERSION = "TestAnotherVersionOfTheProtocolIsShown"
 SHOWN = "TestTheHostsAreShownAsTheyLastAnswered"
 
@@ -57,6 +59,7 @@ MUTANTS = [
     ("another-end-starts-the-wait-again", DIALS, "told.Reason == agentprotocol.Replaced) {", "told != nil || err != nil) {", "TestAnAgentDialsAtOnceAfterAnotherEnd"),
     ("the-log-says-the-key", KEY, "ssh.FingerprintSHA256(key.PublicKey()), d.Name)", '"a key", d.Name)', "TestAnAgentSaysWhichKeyItHas"),
     ("a-key-that-cannot-be-read-is-kept", KEY, "if errors.Is(err, fs.ErrNotExist) {", "if err != nil || errors.Is(err, fs.ErrNotExist) {", "TestAKeyIsKept"),
+    ("a-link-to-nothing-is-kept", KEY, "if _, there := os.Lstat(path); !errors.Is(there, fs.ErrNotExist) {", "if _, there := os.Lstat(path); false && !errors.Is(there, fs.ErrNotExist) {", "TestAKeyIsKept"),
     # The table of keys.
     ("a-dial-makes-a-key-pending", ENROLL, "\t\t\tdone.then.key = pending\n", "\t\t\t_ = pending\n", KEYS),
     ("only-a-pending-key-is-approved", ENROLL, "\t\tcase s.key == unknown:\n\t\t\treturn refused(ErrUnknownKey)\n", "", KEYS),
@@ -74,7 +77,7 @@ MUTANTS = [
     ("one-decision-at-a-time", ENROLL, "\te := &c.enrollment\n\te.mu.Lock()\n\tdefer e.mu.Unlock()\n", "\te := &c.enrollment\n", "TestDecisionsAtOnceLeaveOneStanding"),
     ("a-session-needs-the-key", SESSIONS, "Approved: c.approved,", "Approved: func(ctx context.Context, peer agentsession.Peer) (bool, error) { _, err := c.approved(ctx, peer); return true, err },", KEYS),
     # What follows for the jobs.
-    ("a-removed-host-takes-its-jobs", ENROLL, "\t\tc.leave(key.Name)\n", "", REMOVED),
+    ("a-removed-host-takes-its-jobs", ENROLL, "\t\tc.leave(host)\n", "", REMOVED),
     ("only-once-it-is-removed", ENROLL, "\tat := e.find(key.Name, key.Fingerprint)\n", "\tif h == isRemoved {\n\t\tc.leave(key.Name)\n\t}\n\tat := e.find(key.Name, key.Fingerprint)\n", REMOVED),
     ("a-job-that-has-ended-stays", LIFE, "\t\tif s.over() {\n\t\t\treturn ended\n\t\t}\n\t\treturn gone\n", "\t\treturn gone\n", REMOVED),
     ("who-waits-for-the-job-hears", LIFE, "if from.unsent(x.h) || x.h == losesHost {", "if from.unsent(x.h) {", JOBS),
@@ -103,9 +106,17 @@ MUTANTS = [
     ("a-session-takes-it-back", HOSTS, "SET described = ?, protocol = NULL WHERE", "SET described = ? WHERE", VERSION, CONTROLLER),
     ("another-key-takes-it-back", HOSTS, "DO UPDATE SET key = excluded.key, protocol = NULL", "DO UPDATE SET key = excluded.key", VERSION, CONTROLLER),
     ("credentials-are-asked-for-as-a-session-opens", SESSIONS, "\tc.spawn(func() { _, _ = c.readCredentials(ctx, s) })\n", "", SHOWN),
-    ("credentials-are-of-the-agent-with-the-key", REQUESTS, "if !ok || last.key != key {", "if !ok {", SHOWN),
+    # What is forgotten of a host whose sessions have ended.
+    ("credentials-go-with-the-sessions", ENROLL, "\tdelete(c.lastCredentials, host)\n", "", HEARD),
+    ("a-late-answer-brings-none-back", REQUESTS, "\tif !s.Over() {\n", "\tif true {\n", HEARD),
+    ("the-next-inventory-is-the-first", ENROLL, "\tc.reports.forget(host)\n", "", HEARD),
+    ("a-late-inventory-is-not-the-first", REPORTS, "\tif s.Over() {\n", "\tif false {\n", HEARD),
+    ("what-is-queued-goes-with-the-host", POLICIES, "\t\t} else if on == \"\" {\n", "\t\t} else if false && on == \"\" {\n", "TestWhatIsQueuedGoesWithTheHost"),
+    ("what-another-host-has-queued-stays", POLICIES, "\t\t} else if on == \"\" {\n", "\t\t} else if true || on == \"\" {\n", "TestWhatIsQueuedGoesWithTheHost"),
+    ("so-does-what-is-queued-since", POLICIES, "\tif !q.wanted && p.queued[workspace] == q {\n", "\tif !q.wanted {\n", "TestWhatIsQueuedSinceStays"),
+    ("a-retired-agent-forgets-no-job", STORE + "/alerts.go", "err != nil || !speaks {\n", "err != nil || false && !speaks {\n", "TestOnlyWhoSpeaksForAHostForgetsItsJobs"),
     ("a-report-says-when", REPORTS, "\t\t\t\treturn tx.SetReportedAt(host, at)\n\t\t\t},\n\t\t\tthen: func() {\n\t\t\t\tr.c.followed(out)\n", "\t\t\t\treturn nil\n\t\t\t},\n\t\t\tthen: func() {\n\t\t\t\tr.c.followed(out)\n", SHOWN),
-    ("a-first-inventory-is-that-of-an-agent", REPORTS, "r.first(speaker{host, s.Key()}, out)", "r.first(speaker{host, \"\"}, out)", "TestThePoliciesOfAReplacedAgentAreAppliedAgain"),
+    ("a-new-agents-policies-are-applied", ENROLL, "\tc.reports.forget(host)\n", "", "TestThePoliciesOfAReplacedAgentAreAppliedAgain"),
     # An agent whose data are new.
     ("the-first-assignments-say-what-is-there", FOLDERS, "\tif len(names) > 0 {\n\t\tif _, err := t.exec(`DELETE FROM folders`)", "\tif false {\n\t\tif _, err := t.exec(`DELETE FROM folders`)", FIRST, AGENT),
     ("what-else-is-there-proves-nothing", FOLDERS, "`DELETE FROM folders`", "`DELETE FROM folders WHERE false`", FIRST, AGENT),

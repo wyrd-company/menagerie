@@ -101,7 +101,7 @@ func connectAgent(t *testing.T, c *controller.Controller, name string, opts agen
 	controllertest.Recorded(t, data, name, a, opts.Data)
 	if opts.HostRequests.Credentials != nil {
 		// The controller asks for them as the session opens.
-		if !await(func() bool { _, known := c.LastCredentials(name, ""); return known }) {
+		if !await(func() bool { _, known := c.LastCredentials(name); return known }) {
 			t.Fatalf("host %s did not say which credentials it offers", name)
 		}
 	}
@@ -633,7 +633,7 @@ func TestSSHOffersChangeDuringAnOpenSession(t *testing.T) {
 		t.Fatalf("read live choices: %d", resp.StatusCode)
 	}
 	stop()
-	if last, known := c.LastCredentials("local", ""); !known || len(last.SSHKeys) != 1 || last.SSHKeys[0].PublicKey != sampleTemplateKey {
+	if last, known := c.LastCredentials("local"); !known || len(last.SSHKeys) != 1 || last.SSHKeys[0].PublicKey != sampleTemplateKey {
 		t.Fatal("the controller did not retain the disconnected host's last answer")
 	}
 	refused()

@@ -28,14 +28,11 @@ type reports struct {
 	// waiting has those of each host that are not recorded, the one that is being recorded
 	// first. A host with one has a goroutine that records them.
 	waiting map[string][]*report
-	// inventoried are the agents whose inventory this controller has recorded. The channel
+	// inventoried are the hosts whose inventory this controller has recorded. The channel
 	// is closed, and replaced, when one more is.
-	inventoried map[speaker]bool
+	inventoried map[string]bool
 	arrived     chan struct{}
 }
-
-// speaker is an agent by its host and its key, "" for the one in this process.
-type speaker struct{ host, key string }
 
 // report is one change of the data that a host calls for.
 type report struct {
@@ -48,7 +45,7 @@ type report struct {
 }
 
 func newReports(c *Controller) *reports {
-	return &reports{c: c, waiting: map[string][]*report{}, inventoried: map[speaker]bool{}, arrived: make(chan struct{})}
+	return &reports{c: c, waiting: map[string][]*report{}, inventoried: map[string]bool{}, arrived: make(chan struct{})}
 }
 
 // put has a change recorded after those of the host that wait.
@@ -164,7 +161,7 @@ func (r *reports) received(s *agentsession.Session, message agentprotocol.Report
 			},
 			then: func() {
 				r.c.followed(out)
-				r.first(speaker{host, s.Key()}, out)
+				r.first(s, out)
 				if m.Host.WorkspaceRootProblem == nil {
 					r.c.spawn(func() { r.c.policies.hasRoot(host) })
 				}
@@ -207,14 +204,20 @@ func (c *Controller) imported(name string) {
 	c.policies.want(name, nil)
 }
 
-// first applies, once the first inventory of an agent is recorded in this controller, the
+// first applies, once the first inventory of a host is recorded in this controller, the
 // selection of each of its workspaces whose binding does not have it. A failed
-// attempt is not repeated until something else calls for it.
-func (r *reports) first(of speaker, names map[string]settled) {
-	host := of.host
+// attempt is not repeated until something else calls for it. An inventory that is recorded
+// once its session is over is not the first: the next one is, of whichever agent has the
+// host then.
+func (r *reports) first(s *agentsession.Session, names map[string]settled) {
+	host := s.Host()
 	r.mu.Lock()
-	again := r.inventoried[of]
-	r.inventoried[of] = true
+	if s.Over() {
+		r.mu.Unlock()
+		return
+	}
+	again := r.inventoried[host]
+	r.inventoried[host] = true
 	close(r.arrived)
 	r.arrived = make(chan struct{})
 	r.mu.Unlock()
@@ -257,12 +260,19 @@ func (r *reports) first(of speaker, names map[string]settled) {
 	}
 }
 
-// AwaitInventory waits until the first inventory of the agent in this process, on host, is
-// recorded, ctx ends or the controller stops, which is ErrOffline.
+// forget has the next inventory of a host be its first, once its sessions have ended.
+func (r *reports) forget(host string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inventoried, host)
+}
+
+// AwaitInventory waits until the first inventory of a host is recorded, ctx ends or the
+// controller stops, which is ErrOffline.
 func (c *Controller) AwaitInventory(ctx context.Context, host string) error {
 	for {
 		c.reports.mu.Lock()
-		there, arrived := c.reports.inventoried[speaker{host: host}], c.reports.arrived
+		there, arrived := c.reports.inventoried[host], c.reports.arrived
 		c.reports.mu.Unlock()
 		if there {
 			return nil

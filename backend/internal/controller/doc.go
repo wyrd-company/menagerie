@@ -340,7 +340,8 @@
 // an agent said, or what follows from what it answered, looks whether its session's key is
 // still that one. What came before the key was retired and is not stored by then is dropped:
 // a report, an inventory, what the host is, the version of its protocol and a repository
-// that a job asked to record. A change that a manager asked for and that relies on an agent's
+// that a job asked to record. An agent that begins a session has the records of its host's
+// earlier processes forgotten in the same way. A change that a manager asked for and that relies on an agent's
 // answer, such as the policies that its grant covers or the check of a repository, is refused
 // then; see store.Relying. What an agent says of a job is in memory alone, and goes with the
 // host. That a create has ended or was refused gives its name back whoever has the host by
@@ -350,6 +351,14 @@
 // session of the agent before has ended when the one of the new agent begins, so its jobs are
 // those of an earlier process. The agent does not take its workspace root for the host's unless
 // it has one of these workspaces; its package says how.
+//
+// With the sessions of the agent before, whether its key was replaced or the host removed,
+// the controller forgets what it has of that agent in memory: the credentials that it last
+// answered, and that its inventory came. The next agent of the host is asked for its
+// credentials as any other, and its inventory is the host's first, which applies the policies
+// again. An answer or an inventory of an ended session that is recorded after that brings
+// nothing back. When the host was removed, its jobs go too, and so does what is queued for a
+// workspace that no host has any more.
 //
 // The version of the protocol for which an agent was refused is recorded in the order of the
 // host's reports, for the key that it dialed with. A session takes it back, and so does another

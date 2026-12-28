@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -658,6 +659,101 @@ func TestTheKeyThatDialedLongestAgoGoes(t *testing.T) {
 	}
 }
 
+// TestAHostWhoseSessionsEndedIsHeardOfForTheFirstTime has an agent say what it offers and that it
+// has applied the policies of its workspace. Then its host is removed, or gets another key,
+// and the same agent is approved for it again, with an agent.db that is new. Nothing of what it
+// said before is left, also when its ended session still brings that: no credentials are shown
+// until it has connected, and its first inventory has the policies applied.
+func TestAHostWhoseSessionsEndedIsHeardOfForTheFirstTime(t *testing.T) {
+	t.Parallel()
+	for name, goes := range map[string]func(e *enrolling) error{
+		"its host was removed": func(e *enrolling) error {
+			e.changes(func(tx *store.Tx) error { return tx.RemoveWorkspace("sample") })
+			return e.hosts.RemoveHost(e.Context(), e.name)
+		},
+		"another key was approved": func(e *enrolling) error {
+			_ = e.dials(e.other)
+			return e.hosts.Approve(e.Context(), e.name, e.other.fingerprint)
+		},
+	} {
+		for how, late := range map[string]bool{"": false, "/and its session still brings something": true} {
+			t.Run(name+how, func(t *testing.T) {
+				t.Parallel()
+				e := newEnrolling(t)
+				e.this.offers = agentprotocol.CredentialsResult{GitHubApps: []agentprotocol.GitHubAppChoice{{Name: "app", Server: "https://git.example.invalid"}}}
+				e.enrolls(e.this)
+				if !eventually(func() bool { host, _ := e.list(); return host.Credentials != nil }) {
+					t.Fatal("the host does not say what it offers")
+				}
+				e.selects("sample")
+				revision := e.selection("sample")
+				e.inventories(e.this, "sample", &revision)
+				if !eventually(func() bool { host, _ := e.list(); return !host.ReportedAt.IsZero() }) {
+					t.Fatal("the inventory is not recorded")
+				}
+				ended := controller.SessionOf(e.hosts, e.name)
+				if err := goes(e); err != nil {
+					t.Fatal(err)
+				}
+				if late {
+					controller.Brings(e.hosts, ended, e.this.offers)
+				}
+				if err := e.dials(e.this); err == nil {
+					t.Fatal("the agent is let in")
+				}
+				if err := e.hosts.Approve(t.Context(), e.name, e.this.fingerprint); err != nil {
+					t.Fatal(err)
+				}
+				if host, _ := e.list(); host.Connected || host.Credentials != nil {
+					t.Errorf("before it has connected the host is %+v, with the credentials %+v", host, host.Credentials)
+				}
+				if name == "its host was removed" {
+					e.selects("sample")
+				}
+				if err := e.dials(e.this); err != nil {
+					t.Fatal(err)
+				}
+				if !eventually(func() bool { host, _ := e.list(); return host.Credentials != nil }) {
+					t.Error("once it has connected it shows no credentials")
+				}
+				e.inventories(e.this, "sample", nil)
+				if !eventually(func() bool { return e.this.starts.Load() > 0 }) {
+					t.Error("the agent is not asked to apply the policies")
+				}
+			})
+		}
+	}
+}
+
+// selects gives the host a workspace with a policy.
+func (e *enrolling) selects(workspace string) {
+	e.Helper()
+	e.changes(func(tx *store.Tx) error {
+		return errors.Join(tx.AddWorkspace(workspace, e.name), tx.SetCreateSelection(workspace, []string{"read"}, []string{"read"}))
+	})
+}
+
+func (e *enrolling) selection(workspace string) (revision int64) {
+	e.Helper()
+	selection, err := e.data.Selection(e.Context(), workspace)
+	if err != nil {
+		e.Fatal(err)
+	}
+	return selection.Revision
+}
+
+// inventories has an agent send an inventory with one workspace, to whose binding it has applied
+// this revision.
+func (e *enrolling) inventories(a *dialing, workspace string, applied *int64) {
+	e.Helper()
+	var id string
+	e.changes(func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID(workspace); return err })
+	if err := a.visit.session.Send(e.Context(), agentprotocol.Inventory{Host: agentprotocol.Host{MenagerieVersion: "1.2.3", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"},
+		Workspaces: []agentprotocol.ReportedWorkspace{{Workspace: workspace, WorkspaceID: &id, State: agentprotocol.StateStopped, BoundNames: []string{}, Values: map[string]string{}, AppliedRevision: applied}}}); err != nil {
+		e.Fatal(err)
+	}
+}
+
 // TestThePoliciesOfAReplacedAgentAreAppliedAgain approves another key for a host whose workspace
 // has its policies applied. The agent that takes its place, whose data are new, does not know
 // that, so the controller has it apply them once its first inventory is there.
@@ -665,27 +761,9 @@ func TestThePoliciesOfAReplacedAgentAreAppliedAgain(t *testing.T) {
 	t.Parallel()
 	e := newEnrolling(t)
 	e.enrolls(e.this)
-	var id string
-	var revision int64
-	e.changes(func(tx *store.Tx) (err error) {
-		if err := errors.Join(tx.AddWorkspace("sample", e.name), tx.SetCreateSelection("sample", []string{"read"}, []string{"read"})); err != nil {
-			return err
-		}
-		if id, err = tx.WorkspaceID("sample"); err != nil {
-			return err
-		}
-		selection, err := tx.Selection("sample")
-		revision = selection.Revision
-		return err
-	})
-	reports := func(a *dialing, applied *int64) {
-		t.Helper()
-		if err := a.visit.session.Send(t.Context(), agentprotocol.Inventory{Host: agentprotocol.Host{MenagerieVersion: "1.2.3", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"},
-			Workspaces: []agentprotocol.ReportedWorkspace{{Workspace: "sample", WorkspaceID: &id, State: agentprotocol.StateStopped, BoundNames: []string{}, Values: map[string]string{}, AppliedRevision: applied}}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reports(e.this, &revision)
+	e.selects("sample")
+	revision := e.selection("sample")
+	e.inventories(e.this, "sample", &revision)
 	if !eventually(func() bool { host, _ := e.list(); return !host.ReportedAt.IsZero() }) {
 		t.Fatal("the inventory is not recorded")
 	}
@@ -696,13 +774,106 @@ func TestThePoliciesOfAReplacedAgentAreAppliedAgain(t *testing.T) {
 	if err := e.dials(e.other); err != nil {
 		t.Fatal(err)
 	}
-	reports(e.other, nil)
+	e.inventories(e.other, "sample", nil)
 	if !eventually(func() bool { return e.other.starts.Load() > 0 }) {
 		t.Error("the agent is not asked to apply the policies")
 	}
 	if e.this.starts.Load() != 0 {
 		t.Error("the agent that had applied them was asked again")
 	}
+}
+
+// TestWhatIsQueuedGoesWithTheHost has policies wait for the end of the delete of a host's last
+// workspace, and removes the host. When another host gets a workspace of the name, they are
+// not applied there. What waits for a workspace that another host has by then stays.
+func TestWhatIsQueuedGoesWithTheHost(t *testing.T) {
+	for name, elsewhere := range map[string]bool{"no host has the name": false, "another host has the name by then": true} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				p, q := r.peerOn(otherHost), r.peerOn("host-c")
+				r.has(mine)
+				synctest.Wait()
+				id := agentprotocol.NewID()
+				p.tells(id, mine, "delete", 1, "state", running)
+				queued := make(chan error, 1)
+				go func() { _, err := r.hosts.ApplyPolicies(r.Context(), mine); queued <- err }()
+				_, a := next[agentprotocol.StartJob](p)
+				a.with(nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: id})
+				if err := <-queued; err != nil {
+					r.Fatal(err)
+				}
+				on := func(host string) {
+					r.Helper()
+					if err := r.data.Update(r.Context(), func(tx *store.Tx) error {
+						return errors.Join(tx.RemoveWorkspace(mine), tx.AddWorkspace(mine, host))
+					}); err != nil {
+						r.Fatal(err)
+					}
+				}
+				q.cut()
+				if elsewhere {
+					on("host-c")
+					if err := r.hosts.RemoveHost(r.Context(), otherHost); err != nil {
+						r.Fatal(err)
+					}
+				} else {
+					r.removesHost(otherHost, mine)
+					on("host-c")
+				}
+				p.cut()
+				q.returns()
+				if asked := len(q.asked) > 0; asked != elsewhere {
+					r.Errorf("the other host is asked to apply policies: %t", asked)
+				}
+			})
+		})
+	}
+}
+
+// TestWhatIsQueuedSinceStays has a command for policies that were forgotten with their host still
+// find out that nobody has the workspace, once the same name waits for policies on another
+// host. That does not take those away.
+func TestWhatIsQueuedSinceStays(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		r.peerOn(otherHost)
+		q := r.peerOn("host-c")
+		q.cut()
+		if err := r.data.AddHost(r.Context(), otherHost); err != nil {
+			r.Fatal(err)
+		}
+		reached, goes := make(chan struct{}), make(chan struct{})
+		var held atomic.Bool
+		r.mu.Lock()
+		r.looks = func(string) {
+			if !held.Swap(true) {
+				close(reached)
+				<-goes
+			}
+		}
+		r.mu.Unlock()
+		r.has(mine)
+		first := make(chan error, 1)
+		go func() { _, err := r.hosts.ApplyPolicies(r.Context(), mine); first <- err }()
+		<-reached
+		r.removesHost(otherHost, mine)
+		if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(mine, "host-c") }); err != nil {
+			r.Fatal(err)
+		}
+		if _, err := r.hosts.ApplyPolicies(r.Context(), mine); err != nil {
+			r.Fatal(err)
+		}
+		r.locate(workspace.ErrNotFound)
+		close(goes)
+		if err := <-first; !errors.Is(err, workspace.ErrNotFound) {
+			r.Errorf("the first: %v", err)
+		}
+		r.locate(nil)
+		synctest.Wait()
+		q.returns()
+		if len(q.asked) != 1 {
+			r.Error("the other host is not asked to apply the policies of its workspace")
+		}
+	})
 }
 
 // noRuntime is a host without a container and without a definition.

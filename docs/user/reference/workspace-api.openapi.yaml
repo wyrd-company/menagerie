@@ -1646,7 +1646,8 @@ components:
         credentials:
           description: >-
             What the host offers, as it last answered. It is null after the
-            controller started, until the host has connected.
+            controller started, or once another key was approved for the host,
+            until the host has connected.
           oneOf:
             - type: "null"
             - type: object

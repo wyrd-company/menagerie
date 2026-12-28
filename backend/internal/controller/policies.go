@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // policies are the workspaces whose policies wait to be applied.
@@ -108,6 +109,25 @@ func (p *policies) hasRoot(host string) {
 	}
 }
 
+// forgetGone forgets what is queued for workspaces that no host has. A workspace that later
+// gets such a name on another host is not the one it was queued for. A command that is under
+// way still answers whoever waits for it.
+func (p *policies) forgetGone(tx *store.Tx) error {
+	p.mu.Lock()
+	waiting := slices.Collect(maps.Keys(p.queued))
+	p.mu.Unlock()
+	for _, workspace := range waiting {
+		if on, err := tx.Host(workspace); err != nil {
+			return err
+		} else if on == "" {
+			p.mu.Lock()
+			delete(p.queued, workspace)
+			p.mu.Unlock()
+		}
+	}
+	return nil
+}
+
 // on are the workspaces of a host whose policies are queued.
 func (p *policies) on(ctx context.Context, host string) (out []string) {
 	p.mu.Lock()
@@ -164,7 +184,7 @@ func (p *policies) run(workspace string, q *queued) {
 		}
 	}
 	q.trying = false
-	if !q.wanted {
+	if !q.wanted && p.queued[workspace] == q {
 		delete(p.queued, workspace)
 	}
 }
