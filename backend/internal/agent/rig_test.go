@@ -19,6 +19,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -34,6 +35,8 @@ type rig struct {
 	root       *workspace.Root
 	controller *agentsession.Controller
 	interviews *interviews
+
+	credentials gitcreds.ChoiceSource
 	// release ends the jobs that wait. steps, run and cancelled are what a test
 	// makes of them. Each is made in the bubble, which could not wait on another.
 	release   chan struct{}
@@ -156,7 +159,7 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 			Host: func() agentprotocol.Host {
 				return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"}
 			},
-			HostRequests: agent.HostRequests{Root: r.root, Status: r}, Data: r.data, Records: r.records, Binding: r.binding,
+			HostRequests: agent.HostRequests{Root: r.root, Status: r, Credentials: r.credentials}, Data: r.data, Records: r.records, Binding: r.binding,
 			Containers: func(ctx context.Context, changed func(string)) {
 				for {
 					select {

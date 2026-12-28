@@ -92,7 +92,7 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 	// even while the old and new assignments differ.
 	if active, ok := a.opts.Jobs.Active(name); recording != "" && ok && active.ID() == recording {
 		busy := &jobs.BusyError{Workspace: name, ActiveJobID: recording}
-		return &agentprotocol.Error{Kind: KindWorkspaceBusy, Message: busy.Error(), ActiveJobID: recording}
+		return workspaceBusy(busy)
 	}
 	part := outdated(given, stored, named, a.record(name))
 	if another {

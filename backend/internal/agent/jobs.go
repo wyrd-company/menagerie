@@ -75,12 +75,15 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 	if err := a.usable(ctx); err != nil {
 		return err
 	}
-	if err := a.checkJobCredentials(ctx, p); err != nil {
-		return err
-	}
 	for {
 		ended := a.opts.Jobs.Ended(workspace)
 		if err := a.current(ctx, p.Operation, p.Assignment); err != nil {
+			return err
+		}
+		if active, ok := a.opts.Jobs.Active(workspace); ok {
+			return workspaceBusy(&jobs.BusyError{Workspace: workspace, ActiveJobID: active.ID()})
+		}
+		if err := a.checkJobCredentials(ctx, p); err != nil {
 			return err
 		}
 		runner, err := operation(ctx, p)
@@ -93,10 +96,14 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 		}
 		var busy *jobs.BusyError
 		if errors.As(err, &busy) {
-			return &agentprotocol.Error{Kind: KindWorkspaceBusy, Message: busy.Error(), ActiveJobID: busy.ActiveJobID}
+			return workspaceBusy(busy)
 		}
 		return err
 	}
+}
+
+func workspaceBusy(busy *jobs.BusyError) error {
+	return &agentprotocol.Error{Kind: KindWorkspaceBusy, Message: busy.Error(), ActiveJobID: busy.ActiveJobID}
 }
 
 // usable refuses a command while the workspace root cannot be used.
