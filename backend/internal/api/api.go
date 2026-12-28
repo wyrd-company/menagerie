@@ -84,6 +84,7 @@ func (s *Server) routes() []struct {
 		{Route{http.MethodDelete, "/api/hosts/{name}"}, s.removeHost},
 		{Route{http.MethodPost, "/api/hosts/{name}/approvals"}, s.approveHost},
 		{Route{http.MethodDelete, "/api/hosts/{name}/approvals/{fingerprint}"}, s.rejectHost},
+		{Route{http.MethodPost, "/api/hosts/{name}/takeover"}, s.confirmTakeover},
 		{Route{http.MethodGet, "/api/jobs"}, s.listJobs},
 		{Route{http.MethodPost, "/api/jobs"}, s.startJob},
 		{Route{http.MethodGet, "/api/jobs/{id}"}, s.getJob},
@@ -345,7 +346,7 @@ func optional(s string) *string {
 
 // withJob names the workspace's unfinished job on its row.
 func (s *Server) withJob(row workspaceRow) workspaceRow {
-	if snap, ok := s.opts.Hosts.Active(row.Name); ok {
+	if snap, ok := s.opts.Hosts.Active(row.Host.Name, row.Name); ok {
 		row.ActiveJob = &activeJob{JobID: snap.JobID, Operation: snap.Operation, State: snap.State}
 	}
 	return row
@@ -390,9 +391,15 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, &RequestError{400, "invalid-request", "backupRepositoryId is only accepted for create and move-backup."})
 		return
 	}
-	if req.Host != "" && req.Operation != agentprotocol.OperationCreate {
-		s.writeRequestError(w, &RequestError{400, "invalid-request", "host is only accepted for create."})
+	if req.Host != "" && req.Operation != agentprotocol.OperationCreate && req.Operation != agentprotocol.OperationRemoveCopy {
+		s.writeRequestError(w, &RequestError{400, "invalid-request", "host is only accepted for create and remove-copy."})
 		return
+	}
+	if req.Host != "" && req.Operation == agentprotocol.OperationRemoveCopy {
+		if _, err := s.createHost(r.Context(), req.Host); err != nil {
+			s.writeRequestError(w, err)
+			return
+		}
 	}
 	asked := jobRequest{JobRequest: req}
 	if req.Operation == agentprotocol.OperationCreate {

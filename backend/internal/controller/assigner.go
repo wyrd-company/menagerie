@@ -114,13 +114,17 @@ func (c *Controller) keepAssigned(ctx context.Context, s *agentsession.Session, 
 	}
 }
 
-// changed says to each session's assigner that the data changed.
+// changed says to each session's assigner, and to an offer that waits, that the data changed.
 func (c *Controller) changed() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, p := range c.hosts {
 		select {
 		case p.assigner.changed <- struct{}{}:
+		default:
+		}
+		select {
+		case p.stirred <- struct{}{}:
 		default:
 		}
 	}

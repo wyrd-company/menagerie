@@ -43,50 +43,50 @@ func (t *Tx) revision() (revision int64, err error) {
 // earlier one asked the controller to record is decided by a document that comes after
 // it, and what this one asks is decided by the answer.
 func (s *Store) Assign(ctx context.Context, revision int64, assignments []agentprotocol.Assignment, process string) (stored int64, added []string, err error) {
-	err = s.Update(ctx, func(t *Tx) error {
-		added = nil
-		if stored, err = t.revision(); err != nil || revision <= stored {
-			return err
-		}
-		if err := t.tell(assignments); err != nil {
-			return err
-		}
-		before := map[string]string{}
-		if err := t.rows(`SELECT workspace, workspace_id FROM assignments`, nil, func(r *sql.Rows) error {
-			var name, id string
-			err := r.Scan(&name, &id)
-			before[name] = id
-			return err
-		}); err != nil {
-			return err
-		}
-		if _, err := t.exec(`DELETE FROM assignments`); err != nil {
-			return err
-		}
-		for _, a := range assignments {
-			raw, err := encode(a)
-			if err != nil {
-				return err
-			}
-			if _, err := t.exec(`INSERT INTO assignments (workspace, workspace_id, role, document) VALUES (?, ?, ?, ?)`, a.Workspace, a.WorkspaceID, a.Role, raw); err != nil {
-				return err
-			}
-			taken, err := t.Take(a.Workspace, a.WorkspaceID, a.Role)
-			if err != nil {
-				return err
-			}
-			if taken || before[a.Workspace] != a.WorkspaceID {
-				added = append(added, a.Workspace)
-			}
-		}
-		if _, err := t.exec(`UPDATE workspaces SET recording_job = NULL, recording_process = NULL WHERE recording_process IS NOT ?`, process); err != nil {
-			return err
-		}
-		_, err := t.exec(`UPDATE host SET assignment_revision = ?`, revision)
-		stored = revision
-		return err
-	})
+	err = s.Update(ctx, func(t *Tx) error { stored, added, err = t.assign(revision, assignments, process); return err })
 	return stored, added, err
+}
+
+func (t *Tx) assign(revision int64, assignments []agentprotocol.Assignment, process string) (stored int64, added []string, err error) {
+	if stored, err = t.revision(); err != nil || revision <= stored {
+		return stored, nil, err
+	}
+	if err := t.tell(assignments); err != nil {
+		return stored, nil, err
+	}
+	before := map[string]string{}
+	if err := t.rows(`SELECT workspace, workspace_id FROM assignments`, nil, func(r *sql.Rows) error {
+		var name, id string
+		err := r.Scan(&name, &id)
+		before[name] = id
+		return err
+	}); err != nil {
+		return stored, nil, err
+	}
+	if _, err := t.exec(`DELETE FROM assignments`); err != nil {
+		return stored, nil, err
+	}
+	for _, a := range assignments {
+		raw, err := encode(a)
+		if err != nil {
+			return stored, nil, err
+		}
+		if _, err := t.exec(`INSERT INTO assignments (workspace, workspace_id, role, document) VALUES (?, ?, ?, ?)`, a.Workspace, a.WorkspaceID, a.Role, raw); err != nil {
+			return stored, nil, err
+		}
+		taken, err := t.Take(a.Workspace, a.WorkspaceID, a.Role)
+		if err != nil {
+			return stored, nil, err
+		}
+		if taken || before[a.Workspace] != a.WorkspaceID {
+			added = append(added, a.Workspace)
+		}
+	}
+	if _, err := t.exec(`UPDATE workspaces SET recording_job = NULL, recording_process = NULL WHERE recording_process IS NOT ?`, process); err != nil {
+		return stored, nil, err
+	}
+	_, err = t.exec(`UPDATE host SET assignment_revision = ?`, revision)
+	return revision, added, err
 }
 
 // Assignment is what this host knows of a workspace that the controller assigned to

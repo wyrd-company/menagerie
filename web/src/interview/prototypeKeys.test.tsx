@@ -119,6 +119,7 @@ describe.each(names)("a workspace or state named %s", (name) => {
     expect(screen.getByText(name)).toBeInTheDocument();
     const job = {
       jobId: "j",
+      host: "local",
       workspace: "sample",
       operation: name,
       state: "running",

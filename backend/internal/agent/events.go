@@ -36,7 +36,9 @@ type connection struct {
 func (a *Agent) starting(s *agentsession.Session) {
 	c := &connection{session: s, logf: a.opts.Logf, settle: a.looks.settle, senders: map[string]context.CancelFunc{}}
 	c.ctx, c.end = context.WithCancel(context.Background())
-	a.looks.starting(s)
+	if s.Hello().Takeover == nil {
+		a.looks.starting(s)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.connection = c
@@ -52,9 +54,20 @@ func (a *Agent) ended(*agentsession.Session, error) {
 }
 
 // started sends what the host has, and what each job does from here on. The controller
-// asks for what it lacks of what came before.
+// asks for what it lacks of what came before. What the host has it sends only once what it
+// hands over is settled.
 func (a *Agent) started(ctx context.Context, s *agentsession.Session) {
-	a.looks.started(ctx)
+	if s.Hello().Takeover == nil {
+		a.looks.started(ctx)
+	}
+	a.sendJobs(s)
+	if s.Hello().Takeover != nil && a.handsOver(ctx, s) {
+		a.looks.starting(s)
+		a.looks.started(ctx)
+	}
+}
+
+func (a *Agent) sendJobs(s *agentsession.Session) {
 	if a.opts.Records != nil {
 		a.opts.Records.started(s)
 	}

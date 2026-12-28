@@ -20,6 +20,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -1047,6 +1048,48 @@ func (r *Runtime) ContainerNames(ctx context.Context, folder string) ([]string, 
 	}
 	slices.Sort(names)
 	return names, nil
+}
+
+// anonymousVolume is the name that Docker gives a volume that has none. It goes with its
+// container.
+var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// NamedVolumes returns the named volumes that the workspace's containers mount, for Compose
+// those of its whole project, in name order. RemoveContainers leaves them.
+func (r *Runtime) NamedVolumes(ctx context.Context, folder string, p Progress) ([]string, error) {
+	list, err := r.client.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", labelLocalFolder+"="+folder))})
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, c := range list {
+		ids = append(ids, c.ID)
+	}
+	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
+	if err != nil && !errors.Is(err, dockercompose.ErrProjectNotFound) {
+		return nil, err
+	} else if err == nil {
+		for _, c := range project.Containers {
+			ids = append(ids, c.ID)
+		}
+	}
+	var names []string
+	for _, id := range ids {
+		info, err := r.client.ContainerInspect(ctx, id)
+		if dockerclient.IsErrNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range info.Mounts {
+			if m.Type == mount.TypeVolume && !anonymousVolume.MatchString(m.Name) {
+				names = append(names, m.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 // Mounting returns the short ids of the running containers, other than

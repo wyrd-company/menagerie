@@ -291,6 +291,9 @@ type EnrolledHost struct {
 	// NamesTaken the folders there whose name a workspace of another host has. Each is in
 	// name order.
 	Workspaces, NamesTaken []string
+	// Takeover is what became of what it had registered as an install of its own, nil for a host
+	// that was none.
+	Takeover *HostTakeover
 }
 
 // Enrolled are the hosts, and the keys that are pending, both in the order of the hosts' names.
@@ -309,6 +312,9 @@ func (c *Controller) Enrolled(ctx context.Context) (hosts []EnrolledHost, waitin
 				return err
 			}
 			if host.NamesTaken, err = tx.NamesTaken(h.Name); err != nil {
+				return err
+			}
+			if host.Takeover, err = takeoverOf(tx, h.Name); err != nil {
 				return err
 			}
 			hosts = append(hosts, host)

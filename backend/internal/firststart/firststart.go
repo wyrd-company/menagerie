@@ -93,12 +93,65 @@
 //
 //	menagerie.db  The controller alone  An agent alone
 //	missing       makes a new one       goes on
-//	undivided     stops                 stops
-//	divided       goes on               stops
+//	undivided     stops                 hands it over
+//	divided       goes on               hands it over
 //
-// Only a start with both roles divides an earlier database, because the agent's part would be
-// lost. An agent alone stops where there are data of a controller: they have the backup
-// repository of each workspace here, which its new controller does not know.
+// A controller alone does not divide an earlier database, because the agent's part would be
+// lost.
+//
+// # An install that becomes an agent
+//
+// An agent alone that finds the data of a controller was an install of its own. They have the
+// backup repository and the policies of each workspace here, which its new controller does not
+// know: its first assignments would take them from every one. So the agent hands them over. It
+// divides the database first, as a start with both roles does, unless that was done. These steps
+// follow, of which the controller does one:
+//
+//	Step         On which side   What it does                                   menagerie.db      The offer in agent.db
+//	offered      the agent       stores an ID for the offer, with assignments   the controller's  open
+//	taken        the controller  takes all of it, with a report, in one change  the controller's  open
+//	settled      the agent       stores that the answer has come                the controller's  settled
+//	put away     the agent       renames menagerie.db                           -                 settled
+//	handed over  the agent       forgets the offer                              -                 -
+//
+// The assignments are made of the same data. The host works from them until the controller sends
+// its own, so its commits and backups go on while its key waits for an approval and its offer
+// for a manager. They are stored with the ID in one transaction and never again, because once
+// the controller has taken the offer its own leave out each workspace whose name another host
+// has: assignments that were made anew would back that folder up over the other workspace.
+//
+// The offer has an ID before anybody hears of it, and the controller stores the report with the
+// ID in the transaction that takes it. So the same offer can be made again whenever nobody knows
+// what became of it:
+//
+//	The process stops               The next start finds       and
+//	before an ID is stored          divided, no offer          makes an offer
+//	with the offer open             divided, an open offer     makes the same offer again
+//	after the answer is stored      divided, a settled offer   renames menagerie.db
+//	after menagerie.db is put away  missing, a settled offer   forgets the offer
+//	after the last step             missing, no offer          has nothing to do
+//
+// The controller can stop at any point too. Before it took the offer nothing of it is there, and
+// the agent makes it again. After that it answers with the report. When the answer is lost on its
+// way, it is the same. A start that finds an undivided database divides it anew, whatever offer
+// agent.db has: an earlier release has run since, and what it has is another offer.
+//
+// Three starts stop, and change nothing:
+//
+//	menagerie.db  agent.db       Because
+//	damaged       any            what cannot be read is not what is not there
+//	divided       any            it has workspaces of other hosts, which this agent cannot hand over
+//	missing       an open offer  what was to be handed over is lost
+//
+// In the last case a copy of menagerie.db is the way out. Without one, a start without agent.db
+// too goes on as the agent of a host that nobody knows: the controller finds the workspaces, and
+// they have no backup repository, template or policy settings but what their bindings say.
+//
+// There are two ways back. menagerie.db.before-split has what the earlier release had. And
+// menagerie.db.taken-over has what this release divided: under its old name, with the
+// configuration of both roles, the install is its own controller again, with everything as it
+// was handed over. A start with both roles forgets an offer that is open. The other controller
+// keeps the host with its workspaces until it hears of them again.
 //
 // Without menagerie.db, an agent alone has this agent.db then:
 //
@@ -205,6 +258,15 @@ const (
 	stepInPlace  = "in place"
 )
 
+// The steps after which an agent alone has handed its install over. The controller's one is
+// between the first two.
+const (
+	stepOffered    = "offered"
+	stepSettled    = "settled"
+	stepPutAway    = "put away"
+	stepHandedOver = "handed over"
+)
+
 func (o Options) reach(step string) error {
 	if o.reached == nil {
 		return nil
@@ -217,6 +279,19 @@ func Run(ctx context.Context, o Options) (*store.Store, *agentstore.Store, error
 	if err := o.stillOwn(ctx); err != nil {
 		return nil, nil, err
 	}
+	decided, held, err := o.open(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	// An install that is its own controller again hands nothing over.
+	if err := held.ForgetOffer(ctx); err != nil {
+		return nil, nil, errors.Join(err, held.Close(), decided.Close())
+	}
+	return decided, held, nil
+}
+
+// open divides a database that has the data of both roles, and opens the two.
+func (o Options) open(ctx context.Context) (*store.Store, *agentstore.Store, error) {
 	if err := o.settle(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -512,20 +587,12 @@ func (o Options) setAside(there bool) error {
 	if !there {
 		return remove(o.Agent)
 	}
-	to := o.Agent + ".replaced"
-	for n := 2; ; n++ {
-		if _, err := os.Stat(to); errors.Is(err, os.ErrNotExist) {
-			break
-		} else if err != nil {
-			return fmt.Errorf("the agent's data: %w", err)
-		}
-		to = fmt.Sprintf("%s.replaced-%d", o.Agent, n)
+	to, err := free(o.Agent + ".replaced")
+	if err == nil {
+		err = move(o.Agent, to)
 	}
-	// Its log goes first, so that it never stands beside the new database.
-	for _, of := range []string{"-shm", "-wal", ""} {
-		if err := os.Rename(o.Agent+of, to+of); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("the agent's data: %w", err)
-		}
+	if err != nil {
+		return fmt.Errorf("the agent's data: %w", err)
 	}
 	o.Logf("menagerie: the agent's database of an earlier upgrade is kept as %s; this start made a new one from the database of the earlier release", to)
 	return nil

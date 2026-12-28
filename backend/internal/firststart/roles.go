@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -43,11 +44,41 @@ func RunController(ctx context.Context, o Options) (*store.Store, error) {
 	return decided, nil
 }
 
-// RunAgent opens the agent's database for a process that is not the controller.
-func RunAgent(ctx context.Context, o Options) (*agentstore.Store, error) {
-	if err := o.leftByAController(); err != nil {
-		return nil, err
+// RunAgent opens the agent's database for a process that is not the controller. An install that
+// was its own controller until now also has what it registered to hand over, which is nil
+// otherwise.
+func RunAgent(ctx context.Context, o Options) (*agentstore.Store, *agent.HandOver, error) {
+	stage, err := store.StageOf(o.Controller)
+	if err != nil {
+		return nil, nil, err
 	}
+	var held *agentstore.Store
+	var offer *agent.HandOver
+	if stage == store.Missing {
+		held, err = o.agentAlone(ctx)
+	} else {
+		held, offer, err = o.handOver(ctx)
+	}
+	if err != nil || offer != nil {
+		return held, offer, err
+	}
+	made, err := held.Offer(ctx)
+	switch {
+	case err != nil:
+	case made.Open():
+		err = o.lost()
+	case made.Settled:
+		// The process stopped right after its controller had answered.
+		err = o.putAway(ctx, held)
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, held.Close())
+	}
+	return held, nil, nil
+}
+
+// agentAlone opens the data of an agent beside no database of a controller.
+func (o Options) agentAlone(ctx context.Context) (*agentstore.Store, error) {
 	// A division that was stopped right before its end left the agent's part here.
 	unfinished := o.Agent + ".new"
 	whole, err := agentstore.Whole(unfinished)
@@ -66,18 +97,6 @@ func RunAgent(ctx context.Context, o Options) (*agentstore.Store, error) {
 		return nil, err
 	}
 	return OpenAgent(ctx, o, nil)
-}
-
-// leftByAController refuses to start an agent alone where there are data of a controller. They
-// have the backup repository of each workspace here, and the agent's controller does not know
-// it: its first assignments would take it from every one of them. Handing the data over takes
-// the place of this function.
-func (o Options) leftByAController() error {
-	stage, err := store.StageOf(o.Controller)
-	if err != nil || stage == store.Missing {
-		return err
-	}
-	return fmt.Errorf("%s has the templates, the backup repositories and the settings of this host's workspaces, which this release cannot hand over to another controller, and nothing was changed: start with both roles as before, with oidc and without controller", o.Controller)
 }
 
 // hostsIn are the hosts that a controller's database has.

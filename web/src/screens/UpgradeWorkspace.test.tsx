@@ -9,6 +9,7 @@ import { UpgradeWorkspace } from "./UpgradeWorkspace.tsx";
 
 const job = {
   jobId: "j1",
+  host: "local",
   workspace: "sample",
   operation: "upgrade",
   state: "running",

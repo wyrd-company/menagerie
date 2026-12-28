@@ -124,7 +124,7 @@ func TestAHostKeepsItsWorkspacesWithAnAgentOfItsOwn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if held, err = firststart.RunAgent(t.Context(), at(own)); err != nil {
+			if held, _, err = firststart.RunAgent(t.Context(), at(own)); err != nil {
 				t.Fatal(err)
 			}
 			defer held.Close()

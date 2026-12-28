@@ -583,7 +583,7 @@ func (t *Tx) advanceTemplate(id, version, tag, commit string, newer func(a, b st
 	if !again && !newer(version, current.CurrentVersion) {
 		return Template{}, ErrNotNewer
 	}
-	if _, err := t.exec(`UPDATE templates SET current_version = ?, current_tag = ?, current_commit = ? WHERE id = ?`, version, tag, commit, id); err != nil {
+	if _, err := t.exec(`UPDATE templates SET current_version = ?, current_tag = ?, current_commit = ? WHERE id = ?`, version, tag, nullable(commit), id); err != nil {
 		return Template{}, err
 	}
 	return t.Template(id)

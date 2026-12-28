@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -564,5 +565,91 @@ func TestAFreeSlotIsTaken(t *testing.T) {
 			}
 		}
 		m.Wait()
+	}
+}
+
+// TestAJobThatIsStoppedSaysWhenItHasEnded stops the job of a workspace. Whoever does so hears when
+// the runner has returned and the slot is free, and the job fails with the reason that was given,
+// unless it had done its work by then. A job of another operation or workspace goes on.
+func TestAJobThatIsStoppedSaysWhenItHasEnded(t *testing.T) {
+	why := Error{Kind: "name-taken", Message: "another host has the name"}
+	for name, tt := range map[string]struct {
+		returns func(ctx context.Context) error
+		state   State
+		error   *Error
+	}{
+		"it fails for the end of its context":  {func(ctx context.Context) error { return context.Cause(ctx) }, Failed, &why},
+		"it ends as one that nobody waits for": {func(context.Context) error { return ErrEnded }, Failed, &why},
+		"it had done its work":                 {func(context.Context) error { return nil }, Succeeded, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewManager(t.Context(), Options{})
+			if m.Stop("alpha", "commit", why) != nil {
+				t.Error("there is a job to stop")
+			}
+			began, returned := make(chan struct{}), false
+			job, err := m.Start("alpha", "commit", func(ctx context.Context, _ *Run) error {
+				close(began)
+				<-ctx.Done()
+				returned = true
+				return tt.returns(ctx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := m.Start("beta", "commit", func(ctx context.Context, _ *Run) error { <-ctx.Done(); return ctx.Err() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-began
+			if m.Stop("alpha", "remove-copy", why) != nil || job.Snapshot().State != Running {
+				t.Error("a job of another operation is stopped")
+			}
+			<-m.Stop("alpha", "commit", why)
+			snap := job.Snapshot()
+			if !returned || snap.State != tt.state || (snap.Error == nil) != (tt.error == nil) || snap.Error != nil && *snap.Error != *tt.error {
+				t.Errorf("returned %t, and the job is %+v, %+v", returned, snap, snap.Error)
+			}
+			if _, busy := m.Active("alpha"); busy {
+				t.Error("the workspace is busy")
+			}
+			if state := other.Snapshot().State; state != Running {
+				t.Errorf("the job of another workspace is %s", state)
+			}
+		})
+	}
+}
+
+// TestAJobThatIsStoppedDoesNotTimeOut has a time limit pass while a job that was stopped ends, and
+// one that has timed out be stopped. Each says what came first.
+func TestAJobThatIsStoppedDoesNotTimeOut(t *testing.T) {
+	why := Error{Kind: "name-taken", Message: "another host has the name"}
+	for name, stopsFirst := range map[string]bool{"stopped before": true, "stopped after": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := NewManager(t.Context(), Options{Limits: Limits{Phases: map[string]time.Duration{"backup": time.Minute}}})
+				job, err := m.Start("alpha", "commit", func(ctx context.Context, run *Run) error {
+					_ = run.Phase("backup")
+					<-ctx.Done()
+					time.Sleep(2 * time.Minute)
+					return ctx.Err()
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if !stopsFirst {
+					time.Sleep(90 * time.Second)
+				}
+				<-m.Stop("alpha", "commit", why)
+				want := KindTimedOut
+				if stopsFirst {
+					want = why.Kind
+				}
+				if snap := job.Snapshot(); snap.State != Failed || snap.Error.Kind != want {
+					t.Errorf("the job is %+v, %+v, not %s", snap, snap.Error, want)
+				}
+			})
+		})
 	}
 }

@@ -26,6 +26,24 @@ type presence struct {
 	assigner   *assigner
 	assigned   chan struct{}
 	isAssigned func()
+	// joined is closed, by joins, once the host has nothing that is still to be taken over. Until
+	// then it is sent no assignments, nothing that it reports is recorded, and no manager's
+	// command goes to it. stirred has something when the data changed since the offer was looked at.
+	joined  chan struct{}
+	joins   func()
+	stirred chan struct{}
+	// offered says that the hello named an offer, also once that is settled.
+	offered bool
+}
+
+// hasJoined says that the host has nothing that is still to be taken over.
+func (p *presence) hasJoined() bool {
+	select {
+	case <-p.joined:
+		return true
+	default:
+		return false
+	}
 }
 
 // on returns what a host is known to be from its session, nil while there is none. That

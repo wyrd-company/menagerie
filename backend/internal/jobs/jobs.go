@@ -84,7 +84,9 @@ var ErrEnded = errors.New("job ended")
 
 // Snapshot is the public view of a job.
 type Snapshot struct {
-	JobID       string     `json:"jobId"`
+	JobID string `json:"jobId"`
+	// Host is the one that runs the job, which the controller knows. It is "" on the host.
+	Host        string     `json:"host"`
 	Workspace   string     `json:"workspace"`
 	Operation   string     `json:"operation"`
 	State       State      `json:"state"`
@@ -281,6 +283,22 @@ func (m *Manager) Active(workspace string) (*Job, bool) {
 	return job, ok
 }
 
+// Stop cancels the workspace's unfinished job of this operation, and gives what is closed once it
+// has ended, with all that it was doing, and has given back the workspace's slot. It fails with why,
+// unless it succeeds nevertheless because it had done its work by then, or had passed a time limit
+// before. It is nil without such a job.
+func (m *Manager) Stop(workspace, operation string, why Error) (ended <-chan struct{}) {
+	job, ok := m.Active(workspace)
+	if !ok || job.operation != operation {
+		return nil
+	}
+	job.mu.Lock()
+	job.stopped = &why
+	job.mu.Unlock()
+	job.cancel(errors.New(why.Message))
+	return job.done
+}
+
 // All returns every job of this process, in the order they started.
 func (m *Manager) All() []*Job {
 	m.mu.Lock()
@@ -326,6 +344,8 @@ type Job struct {
 	deadline *time.Time
 	limit    *Limit
 	timedOut *Error
+	// stopped is why someone stopped it (Manager.Stop), nil while nobody has.
+	stopped *Error
 	// final says that the runner's final step has begun (Run.Final), or the runner has
 	// returned: no time limit counts from then on, so the outcome is the step's.
 	final bool

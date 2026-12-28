@@ -334,6 +334,9 @@
             },
             "move-backup": {
               "$ref": "#/$defs/duration"
+            },
+            "remove-copy": {
+              "$ref": "#/$defs/duration"
             }
           }
         },

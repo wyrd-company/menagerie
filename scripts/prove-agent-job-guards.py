@@ -139,7 +139,7 @@ MUTANTS = [
     ("a-command-is-sent-again", COMMANDS, "if !errors.Is(err, agentsession.ErrEnded) && !errors.Is(err, agentsession.ErrNotSent) {", "if true {", "TestACommandOnASessionThatEndsIsNotLost"),
     ("a-lost-command-is-sent-again", COMMANDS, "\tif errors.Is(err, agentsession.ErrEnded) {\n", "\tif false {\n", "TestALostStartRunsOnce"),
     ("an-answer-only-to-the-same-process", COMMANDS, "\t\tif s.Hello().ProcessID != job.process {\n", "\t\tif false {\n", "TestARequestAboutAJobOfAGoneProcessIsRefused"),
-    ("a-command-has-the-present-assignment", COMMANDS, "\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = c.present(job.workspace)\n", "\tfirst, unread := c.present(job.workspace)\n\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = first, unread\n", "TestARepeatedCommandHasThePresentAssignment"),
+    ("a-command-has-the-present-assignment", COMMANDS, "\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tif job.operation == agentprotocol.OperationRemoveCopy {\n\t\t\tstart.Assignment, err = c.copyOn(job.host, job.workspace)\n\t\t} else {\n\t\t\tstart.Assignment, err = c.present(job.workspace)\n\t\t}\n", "\tfirst, unread := c.present(job.workspace)\n\tsend := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {\n\t\ts = on\n\t\tstart := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}\n\t\tstart.Assignment, err = first, unread\n", "TestARepeatedCommandHasThePresentAssignment"),
     ("an-outdated-command-is-sent-again", COMMANDS, "refused.Kind == agentprotocol.KindAssignmentOutdated && job.again():", "refused.Kind == \"\" && job.again():", TABLE),
     ("it-is-sent-each-time", LIFE, "\t\t\t\t\tc.sendStart(job, x.session)\n", "", "TestARepeatedCommandHasThePresentAssignment"),
     ("a-busy-database-delays-a-command", COMMANDS, "\tif err := retry.Until(c.ctx, c.logged(\"reading the assignment", "\t_ = retry.Until\n\tonce := func(ctx context.Context, _ func(error), do func(context.Context) error) error { return do(ctx) }\n\tif err := once(c.ctx, c.logged(\"reading the assignment", "TestACommandWaitsForItsAssignment"),
@@ -151,12 +151,12 @@ MUTANTS = [
     ("asks-for-the-events-it-lacks", SESSIONS, "\t\tif !lacks {\n", "\t\tif after >= 0 || !lacks {\n", "TestTheStreamGoesOnAcrossACut"),
     ("a-restarted-controller-asks-too", SESSIONS, "\t\tif !lacks {\n", "\t\tif after == 0 || !lacks {\n", "TestARestartedControllerGetsTheJobsBack"),
     ("only-its-own-hosts-jobs", SESSIONS, "if job == nil || job.host != host || job.process != process {", "if false {", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
-    ("only-its-own-workspaces", SESSIONS, "!listed && c.holds(ctx, host, workspace)", "!listed", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
+    ("only-its-own-workspaces", SESSIONS, "operation == agentprotocol.OperationRemoveCopy || agentprotocol.HostBegins(operation) && p != nil && p.offered || c.holds(ctx, host, workspace)", "p == nil || p != nil", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
     # What the API says of a job is of one moment.
     ("shown-with-its-first-event", COMMANDS, "\t_, known := job.look()\n\treturn job, known\n", "\t_, _ = job.look()\n\treturn job, true\n", "TestALostStartRunsOnce"),
     ("the-active-job-has-not-ended", COMMANDS, "known && !snap.State.Terminal() &&", "known &&", "TestAJobIsShownAsItsAgentHasIt"),
     ("the-active-job-is-read-once", COMMANDS, "active, ok = snap, true", "active, ok = job.Snapshot(), true", "TestTheActiveJobIsUnfinished"),
-    ("the-active-job-is-looked-for-in-its-workspace", COMMANDS, "return job.workspace == workspace", "return true", "TestTheActiveJobIsLookedForInItsWorkspaceAlone"),
+    ("the-active-job-is-looked-for-in-its-workspace", COMMANDS, "return job.host == host && job.workspace == workspace", "return true", "TestTheActiveJobIsLookedForInItsWorkspaceAlone"),
     ("the-newest-job-is-the-active-one", COMMANDS, "b.CreatedAt.Compare(a.CreatedAt)", "a.CreatedAt.Compare(b.CreatedAt)", "TestTheNewestUnfinishedJobIsTheActiveOne"),
     # What is queued.
     ("policies-are-tried-after-a-job", LIFE, "\tif to.over() && !from.over() || from == toldEnded && to == gone {\n", "\tif from == toldEnded && to == gone {\n", TABLE),
@@ -229,7 +229,7 @@ MUTANTS = [
     ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreate(req.asked, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     ("a-folder-has-its-name-before-it-is-found", REQUESTS, "\tcase there && report.HasFolder() && (on == \"\" || on == req.asked.Host):\n", "\tcase false && there && report.HasFolder():\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     # What is chosen for a workspace is checked against its host's grant.
-    ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
+    ("a-selection-asks-its-own-host", SELECTION, "s.grantedPolicies(r.Context(), host)", "s.grantedPolicies(r.Context(), s.opts.Hosts.Hosts()[0])", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
     ("a-create-asks-its-own-host", SELECTION, "s.grantedPolicies(ctx, req.Host)", "s.grantedPolicies(ctx, \"local\")", "TestACreateIsForTheHostThatItNames"),
     ("a-create-needs-its-hosts-answer", SELECTION, "\tif err != nil {\n\t\treturn nil, err\n\t}\n\tif !granted && len(selected) > 0 {\n", "\tif !granted && len(selected) > 0 {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-create-needs-wyrwood-to-choose", SELECTION, "\tif !granted && len(selected) > 0 {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),

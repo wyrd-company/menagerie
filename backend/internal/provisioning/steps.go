@@ -71,6 +71,7 @@ type Runtime interface {
 	ContainerHolder(ctx context.Context, name string) (folder string, found bool, err error)
 	BeginStart(folder string, p devcontainer.Progress) (BringUp, error)
 	BeginRebuild(folder string, p devcontainer.Progress) (BringUp, error)
+	NamedVolumes(ctx context.Context, folder string, p devcontainer.Progress) ([]string, error)
 	RemoveContainers(ctx context.Context, folder string, p devcontainer.Progress) error
 	RemoveFolder(ctx context.Context, folder string, p devcontainer.Progress, emptied func() error) error
 }

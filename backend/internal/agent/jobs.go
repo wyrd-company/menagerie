@@ -78,7 +78,12 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 	checkedCredentials := false
 	for {
 		ended := a.opts.Jobs.Ended(workspace)
-		if err := a.current(ctx, p.Operation, p.Assignment); err != nil {
+		if p.Operation == agentprotocol.OperationRemoveCopy {
+			// Its assignment says whose the name is, and gives this host nothing.
+			if err := a.seen(ctx, workspace); err != nil {
+				return err
+			}
+		} else if err := a.current(ctx, p.Operation, p.Assignment); err != nil {
 			return err
 		}
 		// Local validation still decides whether the workspace exists during a create.
@@ -104,6 +109,19 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 		}
 		return err
 	}
+}
+
+// seen has the data say what is at a folder's place now, and refuses a command while that cannot
+// be said.
+func (a *Agent) seen(ctx context.Context, name string) error {
+	state, _, _, ok := a.looks.folder(ctx, name)
+	switch {
+	case !ok:
+		return ctx.Err()
+	case state == agentprotocol.StateUnknown:
+		return &agentprotocol.Error{Kind: workspace.KindUnusable, Message: fmt.Sprintf("the workspace root does not say what the folder %s is", name)}
+	}
+	return nil
 }
 
 // usable refuses a command while the workspace root cannot be used.

@@ -20,7 +20,7 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | the backup repository | yes | Before the next step. The push itself is from the repository that is held open, so it can only be the workspace's. |
 | the controller's record | yes | Not checked. It is the last step of a move, and stands whatever happens after it. |
 | Docker shows the container | no | Before the next step that changes something. |
-| Docker lists the containers | no | Before the branch is written into the folder. |
+| Docker lists the containers | no | Before the branch is written into the folder, and before it is decided that a folder of a taken name goes. |
 | Docker checks the host | no | Before the key is issued. |
 | Docker begins to build | yes | Before the folders of bind mounts are made, before `initializeCommand` runs, and when Docker has built. |
 | Docker has built | no | Before the container is created. Docker is also asked whether it has the definition that Menagerie read. |
@@ -64,6 +64,7 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | commit, by the host | its turn; the backup repository |
 | delete | its turn; Docker stops the container; the backup repository; Wyrwood removes the binding; Docker removes the container; Xolotl revokes the key; a container begins to empty the folder; a container has emptied the folder |
 | delete, of a folder that is gone | its turn; Wyrwood removes the binding; Docker removes the container; Xolotl revokes the key |
+| remove-copy | its turn; Docker lists the containers; Wyrwood removes the binding; Docker removes the container; a container begins to empty the folder; a container has emptied the folder |
 | move-backup | its turn; the backup repository; the backup repository; the backup repository; the backup repository; the backup repository; the controller's record |
 
 ## Outside jobs
@@ -92,6 +93,7 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | The repository, after a delete that stopped | The folder is the one in which that delete began, before and after the look, and `.git` is not in it. | The repeated delete makes no second backup, and a start is refused. |
 | The mark of an unfinished create | The file is not there, or `.git` is no folder. Any other error fails the start or the push. | A push replaces the branch without keeping a deleted workspace's. |
 | The branch's commit | The repository was read, and has no such reference. | The first commit is made. |
+| A workspace in a folder of a taken name | The controller's data have the name with another host's workspace, looked up right before the command is sent. This host's data have the folder, no assignment of the name and no offer that waits, in the transaction that stores that the folder goes. The folder is the one that was there when the command was taken, by its device and inode, and no other one of the name had begun to go. | A `remove-copy` removes the folder without a backup. |
 | A name or key that the host holds | A row of the agent's data. A file of an earlier release that cannot be read stops the first start. | A delete removes only what is held. |
 
 ## What no check covers

@@ -26,6 +26,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/commits"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
@@ -333,6 +334,10 @@ func (d *sampleDocker) Stop(_ context.Context, folder string, p devcontainer.Pro
 		c.state = devcontainer.StateStopped
 	}
 	return nil
+}
+func (d *sampleDocker) NamedVolumes(context.Context, string, devcontainer.Progress) ([]string, error) {
+	d.waits.pass("Docker lists the containers")
+	return []string{"sample-data"}, nil
 }
 func (d *sampleDocker) RemoveContainers(_ context.Context, folder string, p devcontainer.Progress) error {
 	if err := p.Phase("remove-container"); err != nil {
@@ -818,6 +823,16 @@ var waitingJobs = map[string]struct {
 		w.contributeRecord(w.t, "alpha", "review", toha(sampleTemplate.Source, "1.1.0", laterCommit))
 	}, run: func(w *waiting) *controller.Job {
 		return w.ask(`{"operation":"apply-branch","workspace":"alpha","branch":"review"}`)
+	}},
+	"remove-copy": {removes: true, before: func(w *waiting) {
+		// Another host has a workspace of the name.
+		if err := errors.Join(w.data.AddHost(w.t.Context(), "host-b"), w.data.Update(w.t.Context(), func(tx *store.Tx) error {
+			return errors.Join(tx.RemoveWorkspace("alpha"), tx.AddWorkspace("alpha", "host-b"))
+		})); err != nil {
+			w.t.Fatal(err)
+		}
+	}, run: func(w *waiting) *controller.Job {
+		return w.ask(`{"operation":"remove-copy","workspace":"alpha","host":"` + controllertest.Host + `"}`)
 	}},
 	"move-backup": {before: (*waiting).registers, run: func(w *waiting) *controller.Job {
 		return w.ask(`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"other"}`)

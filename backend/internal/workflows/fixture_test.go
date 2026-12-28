@@ -364,6 +364,12 @@ func (r *fakeRuntime) Create(ctx context.Context, folder string, p devcontainer.
 
 // Delete runs as provisioning does with no declaration: the stop, the save,
 // then what removes the folder.
+func (r *fakeRuntime) Copy(context.Context, string) (string, error) { return "a folder", nil }
+
+func (r *fakeRuntime) RemoveCopy(_ context.Context, folder, _ string, p devcontainer.Progress) error {
+	return r.do("remove-copy", folder, p)
+}
+
 func (r *fakeRuntime) Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
 	if err := r.do("stop", folder, p); err != nil {
 		return err

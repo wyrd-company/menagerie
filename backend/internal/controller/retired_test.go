@@ -111,6 +111,11 @@ func TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts(t *testing.T) {
 			return err
 		},
 	}
+	says["an offer"] = func(p *peer) error {
+		_, err := agentsession.Call(p.Context(), p.session, agentprotocol.TakeOver{OfferID: agentprotocol.NewID(), PolicySettings: json.RawMessage(`{"required":[],"groups":[],"revision":0}`),
+			Workspaces: []agentprotocol.OfferedWorkspace{{Assignment: agentprotocol.Assignment{Workspace: "fresh", WorkspaceID: agentprotocol.NewID(), Role: agentprotocol.RoleActive, SelectionImported: true}}}})
+		return err
+	}
 	retired := map[string]func(tx *store.Tx) error{
 		"":                   nil,
 		"the key is retired": func(tx *store.Tx) error { return tx.SetKey(otherHost, "SHA256:another") },
@@ -151,8 +156,8 @@ func TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts(t *testing.T) {
 					if change != nil && p.assigned.Revision != assigned {
 						r.Errorf("the agent is still sent assignments: %s", text(p.assigned))
 					}
-					// The agent hears nothing of a record until its session has ended.
-					if waits := len(said) == 0; waits != (change != nil && name == "a repository to record") {
+					// The agent hears nothing of a record or of an offer until its session has ended.
+					if waits := len(said) == 0; waits != (change != nil && (name == "a repository to record" || name == "an offer")) {
 						r.Errorf("the agent waits for an answer: %t", waits)
 					}
 					p.cut()
@@ -260,7 +265,7 @@ func TestARemovedHostTakesItsUnfinishedJobsWithIt(t *testing.T) {
 				if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(mine, "host-c") }); err != nil {
 					r.Fatal(err)
 				}
-				if job, ok := r.hosts.Active(mine); ok {
+				if job, ok := r.hosts.Active("host-c", mine); ok {
 					r.Errorf("the workspace of another host has the job %+v", job)
 				}
 				if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(mine) }); err != nil {

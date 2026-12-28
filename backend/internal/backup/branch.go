@@ -32,7 +32,7 @@ func (r *Remote) BranchCommit(ctx context.Context, workspace string) (commit plu
 	}
 	defer s.close()
 	remote := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: remoteName, URLs: []string{r.URL}})
-	refs, err := remote.ListContext(s.ctx, &git.ListOptions{Auth: s.auth})
+	refs, err := remote.ListContext(s.ctx, &git.ListOptions{Auth: s.auth, ProxyOptions: s.proxy})
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return plumbing.ZeroHash, false, nil
 	}

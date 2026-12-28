@@ -522,6 +522,34 @@ Responses:
 | `404` | `unknown-host`: the key is not pending, because it is approved for the host. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
+### `POST /api/hosts/{name}/takeover`
+
+**Take over a host that was a Menagerie of its own although workspaces of other hosts have some of its names. Its folders with these names stay as they are, and nobody backs them up from then on.**
+
+Operation ID: `confirmTakeover`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+
+Request body (required):
+
+| Content type | Schema |
+| --- | --- |
+| `application/json` | object |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Confirmed, or the takeover is done. It goes on once nothing else is in its way. |  |  |
+| `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `404` | `unknown-host`: no approved host has the name, or `unknown-offer`: the host does not make this offer. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `409` | `takeover-changed`: more names belong to workspaces of other hosts by now. Read the list again. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
 ## Jobs
 
 ### `GET /api/jobs`
@@ -872,9 +900,9 @@ Type: object.
 
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
-| `operation` | string | `start`, `stop`, `rebuild`, `create`, `upgrade`, `commit`, `apply-branch`, `delete`, `apply-policies`, `move-backup` |  | Yes |  |
-| `workspace` | string |  |  | Yes |  |
-| `host` | string |  |  | No | Create only: the name of the approved host on which the workspace is created. Absent, it is the only approved host, and the create is refused as invalid-request when none or several are approved. An empty text counts as absent. A name that no approved host has is unknown-host, and a host that is not connected host-offline, both before any job. |
+| `operation` | string | `start`, `stop`, `rebuild`, `create`, `upgrade`, `commit`, `apply-branch`, `delete`, `apply-policies`, `move-backup`, `remove-copy` |  | Yes |  |
+| `workspace` | string |  |  | Yes | For remove-copy, the name of the folder, which a workspace of another host has. |
+| `host` | string |  |  | No | For create, the name of the approved host on which the workspace is created. Absent, it is the only approved host, and the create is refused as invalid-request when none or several are approved. An empty text counts as absent. Required by remove-copy: the host that has the folder. Refused on every other operation. A name that no approved host has is unknown-host, and a host that is not connected host-offline, both before any job. |
 | `policies` | [`PolicyNames`](#policynames-schema) | Unique items |  | No | Create only. Group choices and ordinary policies; absent is empty. Required policies are added by Menagerie. |
 | `templateId` | string |  |  | No | Required by create, and refused on upgrade: a registered template's id, whose current version and commit the create's job pins. An upgrade applies the current version of the workspace's own template. |
 | `backupRepositoryId` | string |  |  | No | For create, the registered backup repository the workspace backs up to, recorded from the create's start; absent, the create takes the only registered repository, and is refused when none or several are registered. Required by move-backup: the registered repository, other than the workspace's own, that its backups move to. Refused on every other operation. |
@@ -894,6 +922,7 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `jobId` | string |  |  | Yes |  |
+| `host` | string |  |  | Yes | The host that runs the job. A job is on what that host has under the name in workspace. While a workspace of another host has the name, it is no job of that workspace. |
 | `workspace` | string |  |  | Yes |  |
 | `operation` | string |  |  | Yes |  |
 | `state` | [`JobState`](#jobstate-schema) | `running`, `waiting-for-answers`, `succeeded`, `failed`, `ended` |  | Yes |  |
@@ -922,7 +951,7 @@ Type: object.
 
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
-| `kind` | string | Examples: `timed-out`, `agent-restarted`, `operation-failed`, `initialize-command-failed`, `registry-credentials-unavailable`, `runner-image-unavailable`, `host-prerequisites-missing`, `provisioning-invalid`, `provisioning-unavailable`, `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`, `binding-changed`, `binding-pending`, `binding-refused`, `internal-error`, `workspace-exists`, `template-refused`, `template-service-unavailable`, `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`, `backup-failed`, `backup-move-failed`, `backup-branch-conflict`, `commit-failed`, `branch-not-found`, `fetch-failed`, `not-applicable`, `apply-failed`, `delete-unfinished`, `workspace-root-unreadable` |  | Yes |  |
+| `kind` | string | Examples: `timed-out`, `agent-restarted`, `operation-failed`, `initialize-command-failed`, `registry-credentials-unavailable`, `runner-image-unavailable`, `host-prerequisites-missing`, `provisioning-invalid`, `provisioning-unavailable`, `provisioning-not-ready`, `binding-outside-grant`, `policy-outside-grant`, `binding-changed`, `binding-pending`, `binding-refused`, `internal-error`, `workspace-exists`, `template-refused`, `template-service-unavailable`, `generation-failed`, `upgrade-failed`, `not-applied`, `merge-conflicted`, `backup-failed`, `backup-move-failed`, `backup-branch-conflict`, `commit-failed`, `branch-not-found`, `fetch-failed`, `not-applicable`, `apply-failed`, `delete-unfinished`, `workspace-root-unreadable`, `name-taken` |  | Yes |  |
 | `message` | string |  |  | Yes |  |
 
 ### `StateEvent` schema
@@ -1029,7 +1058,70 @@ Type: object.
 | `credentials.sshKeys[].publicKey` | string |  |  | Yes |  |
 | `credentials.sshAgent` | string or null |  |  | Yes | Why the host could not list its SSH keys, or null. |
 | `workspaces` | array of string |  |  | Yes | The names of its workspaces, those that are being created there included. |
-| `nameTaken` | array of string |  |  | Yes | The names of its folders whose name a workspace of another host has. They are left as they are, and are neither committed nor backed up. |
+| `nameTaken` | array of string |  |  | Yes | The names of its folders whose name a workspace of another host has, which is the host in this list whose `workspaces` has it. They are left as they are, and are neither committed nor backed up. A `remove-copy` removes one. |
+| `takeover` | null or [`WaitingTakeover`](#waitingtakeover-schema) or [`FinishedTakeover`](#finishedtakeover-schema) |  |  | Yes | What became of what the host had registered as a Menagerie of its own, or null for one that was none. |
+
+### `WaitingTakeover` schema
+
+An offer of which nothing is taken yet. The workspaces of the host run and are backed up as before, and a job or a pairing token for the host is refused as `takeover-waiting`. It waits while `nameTaken` has names that no manager has confirmed, while `lacksCredentials` has something, and while there is a `problem`.
+
+Type: object.
+
+| Field | Type | Accepted values | Default | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `state` | string | `"waiting"` |  | Yes |  |
+| `offerId` | string |  |  | Yes |  |
+| `brings` | object |  |  | Yes | What managers had registered on the host, by name. |
+| `brings.workspaces` | array of string |  |  | Yes | Those whose name is taken included. |
+| `brings.templates` | array of string |  |  | Yes |  |
+| `brings.backupRepositories` | array of string |  |  | Yes |  |
+| `brings.policySettings` | boolean |  |  | Yes | A manager had changed the policy settings there. |
+| `nameTaken` | array of object |  |  | Yes | The workspaces that it brings and whose name a workspace of another host has now. Their folders are no longer backed up once the host is taken over. |
+| `nameTaken[].name` | string |  |  | Yes |  |
+| `nameTaken[].host` | string |  |  | Yes | The host whose workspace has the name. |
+| `confirmed` | boolean |  |  | Yes | A manager has left every name of `nameTaken` to the other hosts. |
+| `lacksCredentials` | array of object |  |  | Yes | The registrations here that the host uses too and whose credential it does not offer. Give the host the credential, or choose another one for the registration. |
+| `lacksCredentials[].kind` | any | `template`, `backup-repository` |  | Yes |  |
+| `lacksCredentials[].name` | string |  |  | Yes |  |
+| `lacksCredentials[].credential` | [`RecordedCredential`](#recordedcredential-schema) |  |  | Yes | A recorded credential: a GitHub App by its configured name, or an SSH key with its fingerprint; null for none recorded. |
+| `lacksCredentials[].credential.githubApp` | string |  |  | Yes | The configured name of the App. |
+| `lacksCredentials[].credential.sshKey` | string |  |  | Yes | The key's public key in authorized-keys form with no comment. |
+| `lacksCredentials[].credential.fingerprint` | string |  |  | Yes | The key's SHA256 fingerprint. |
+| `problem` | string or null |  |  | Yes | Why the host cannot say which credentials it offers, or null. It is asked again every 30 seconds. |
+
+### `FinishedTakeover` schema
+
+What was taken from the host, and what was kept instead.
+
+Type: object.
+
+| Field | Type | Accepted values | Default | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `state` | string | `"done"` |  | Yes |  |
+| `offerId` | string |  |  | Yes |  |
+| `at` | string (date-time) |  |  | Yes | When it was taken, by the controller's clock. Once the host's reportedAt is later, the commits that ran there on a name in nameTaken have ended. Then a commit of the workspace that keeps the name puts its backup branch right. |
+| `workspaces` | array of string |  |  | Yes | The workspaces that the host has here since. |
+| `replaced` | array of string |  |  | Yes | Those of them that the host had here before as other workspaces. What managers had decided of those here went. |
+| `unfinishedCreates` | array of string |  |  | Yes | The workspaces whose create had not finished. They were not taken. A folder that is there is found, without a backup repository. |
+| `templates` | array of string |  |  | Yes | The names of the templates that are new here. |
+| `backupRepositories` | array of string |  |  | Yes | The names of the backup repositories that are new here. |
+| `policySettings` | boolean |  |  | Yes | The policy settings are those of the host. They are only when nobody had changed them here and no other host had a workspace. |
+| `nameTaken` | array of object |  |  | Yes | The folders that stayed as they are, with the hosts whose workspaces had their names then. |
+| `nameTaken[].name` | string |  |  | Yes |  |
+| `nameTaken[].host` | string |  |  | Yes | The host whose workspace has the name. |
+| `kept` | array of object |  |  | Yes | What was here and stayed, where the host had it otherwise. |
+| `kept[].kind` | any | `template`, `backup-repository`, `policy-settings` |  | Yes |  |
+| `kept[].name` | string |  |  | Yes |  |
+| `kept[].message` | string |  |  | Yes | What was kept, and what the host had, in sentences. |
+
+### `TakenName` schema
+
+Type: object.
+
+| Field | Type | Accepted values | Default | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | string |  |  | Yes |  |
+| `host` | string |  |  | Yes | The host whose workspace has the name. |
 
 ### `PendingHost` schema
 
@@ -1049,7 +1141,7 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `error` | object |  |  | Yes |  |
-| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `unknown-host`, `host-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `host-lacks-credential`, `internal-error` |  | Yes |  |
+| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `unknown-host`, `host-in-use`, `takeover-waiting`, `takeover-changed`, `unknown-offer`, `unknown-copy`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `host-lacks-credential`, `internal-error` |  | Yes |  |
 | `error.message` | string |  |  | Yes |  |
 | `error.activeJobId` | string |  |  | No | Present with workspace-busy, when that job can be opened. |
 | `error.check` | string | `address`, `fetch`, `version`, `read`, `definition`, `url`, `credential`, `write` |  | No | Present with template-check-failed and backup-repository-check-failed: the first registration check that failed. A template's are address, credential, fetch, version, read and definition; a backup repository's are url, credential and write. |

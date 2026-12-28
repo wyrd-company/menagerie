@@ -18,6 +18,7 @@ A failed job displays its stable error `kind` and descriptive message at the end
 | `upgrade-failed` | Toha or a hook failed during upgrade. Pre-upgrade state is preserved on the backup branch named in the message; upgrade hooks run in a candidate copy so failed hooks do not touch the workspace folder. |
 | `merge-conflicted` | The upgrade wrote conflict markers and backed them up. Resolve the conflicts in the named files, then choose **Rebuild**. |
 | `backup-failed` | Committing or pushing the workspace branch failed. Check the backup repository URL, credential, and branch rules; see [Backup repository credentials](#backup-repository-credentials). |
+| `name-taken` | The job was stopped, because this host was taken over and a workspace on another host has the name and the backup branch. The folder stays as it is, and nothing backs it up any more. Send a `commit` job once for the workspace that keeps the name, or run `workspace-commit` in it, so that the branch has its work and not what this host pushed last. |
 | `backup-move-failed` | Moving a workspace's backups failed during `verify`, `commit`, or `backup`, or the workspace's create has not finished. The workspace remains on its earlier repository; fix the reported step and retry. |
 | `backup-branch-conflict` | The destination backup repository already has a branch with the workspace's name from another history. Nothing was pushed; rename or remove that branch, or pick another repository. |
 | `timed-out` | The job passed a configured [time limit](configure-operations.md#configure-job-time-limits-and-webhook-alerts). Any running hook container was killed and removed. Choose **Start** to reuse or **Rebuild** to recreate a half-built container. |
@@ -156,6 +157,10 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
 | `host-lacks-credential` | The workspace host does not offer the GitHub App or SSH key named in the message. No job started. Configure the App or grant the key in [that host's Wyrwood policy](install.md#write-the-wyrwood-policy), or select a template or backup repository with a credential the host offers. When creating a workspace, you can instead choose a host that offers both credentials. |
 | `unknown-host` | For an approval or a rejection: the key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. For a create: no approved host has the name in `host`. |
+| `takeover-waiting` | The host was a Menagerie of its own, and what it had is not taken over yet. Its workspaces run and are backed up as before. `GET /api/hosts` says in `takeover` what that waits for: names that you have to confirm, or a credential that the host does not offer. |
+| `takeover-changed` | Since you read the list of hosts, more names of this host belong to workspaces of other hosts. Nothing was confirmed. Read the list again. |
+| `unknown-offer` | The host does not make the offer that you confirm. Read the list of hosts again. |
+| `unknown-copy` | The host has no folder of that name that you can remove so: there is none, or its name is that of one of the host's own workspaces, which you delete instead. |
 | `host-in-use` | The host still has a workspace, or it is the host of the Menagerie that you are signed in to, which is neither removed nor replaced while that Menagerie also works on its workspaces. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
@@ -221,7 +226,8 @@ The keys of the configuration decide whether a Menagerie is the controller, an a
 | `... is a key of an agent, and without workspace-root this process is only the controller` | Remove the key, or give `workspace-root`. The same line exists for a key of the controller and `oidc`. |
 | `controller is required in an agent without oidc` | Name the controller that the agent belongs to, or give `oidc` when this Menagerie is the controller. |
 | `.../menagerie.db is the database of an earlier release` | Start this release once with the earlier configuration, which has both roles, before you take `workspace-root` out. |
-| `.../menagerie.db has the templates, the backup repositories and the settings of this host's workspaces` | This Menagerie was a controller. Start it with `oidc` and without `controller`, as before. |
+| `.../menagerie.db is the data of a controller with the workspaces of other hosts` | This Menagerie is the controller of the hosts that the line names. Start it with `oidc` and without `controller`, as before, or give the agent of this host a data volume of its own. |
+| `what managers had registered in this install is still to be handed over, and its database ... is gone` | This install was about to join another Menagerie. Put `state/menagerie.db` back from a backup, or copy `state/menagerie.db.before-split` to that name. Without either, move `state/agent.db` away too. The workspaces and their containers then stay, but the other Menagerie finds them without a backup repository and without their template. Register the backup repository there and choose **Move backups** for each workspace. |
 | `the host NAME has an agent of its own` | A manager approved a separate agent for this host. Take `workspace-root` and the agent's other keys out of this configuration, and run that agent beside this Menagerie. |
 | `this host has no name that a manager could approve its key for` | Set `controller.name`. |
 

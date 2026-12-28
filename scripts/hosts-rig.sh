@@ -84,7 +84,14 @@ case "$cmd" in
     exit 1
     ;;
   scenario)
-    run_tests "${3:-^TestHosts(Approve|Work|Return|Settings)\$}"
+    if [ -n "${3:-}" ]; then
+      run_tests "$3"
+    else
+      # The takeover comes first: only while nobody has changed the policy settings of the
+      # controller are those of an install taken, and the other scenarios change them.
+      run_tests '^TestHostsTakeOver$'
+      run_tests '^TestHosts(Approve|Work|Return|Settings)$'
+    fi
     ;;
   show)
     run_tests '^TestHostsShow$'

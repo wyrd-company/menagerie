@@ -96,6 +96,8 @@ type rig struct {
 	found func()
 	// unlocated is why the host of a workspace cannot be told, nil when it can.
 	unlocated error
+	// mute has no peer say which credentials its host offers.
+	mute bool
 	// stopPeers disconnect the peers of the test.
 	stopPeers []func()
 }
@@ -530,7 +532,7 @@ func (r *rig) result(asked <-chan started) started {
 }
 
 // whole checks that the controller shows a job as the agent's engine has it,
-// with each of its events.
+// with each of its events, and names the host.
 func (r *rig) whole(id string) {
 	r.Helper()
 	synctest.Wait()
@@ -542,7 +544,9 @@ func (r *rig) whole(id string) {
 	if !ok {
 		r.Fatalf("the controller does not show job %s", id)
 	}
-	if a, b := text(ours.Snapshot()), text(theirs.Snapshot()); a != b {
+	has := theirs.Snapshot()
+	has.Host = controllertest.Host
+	if a, b := text(ours.Snapshot()), text(has); a != b {
 		r.Errorf("the controller shows\n%s\nand the agent has\n%s", a, b)
 	}
 	copied, ended, _ := ours.EventsAfter(0)

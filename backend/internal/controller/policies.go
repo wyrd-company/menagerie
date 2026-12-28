@@ -171,7 +171,8 @@ func (p *policies) run(name string, q *queued) {
 		a := appliedPolicies{job: job}
 		rootless := false
 		if err := p.c.settled(p.c.ctx, job); err != nil {
-			// The controller stops, which whoever waits hears of too.
+			// The controller stops, which whoever waits hears of too. The job is not decided,
+			// so what it was refused for is not to be read.
 			a = appliedPolicies{}
 		} else if job.stays {
 			rootless = lacksRoot(job.refusal)

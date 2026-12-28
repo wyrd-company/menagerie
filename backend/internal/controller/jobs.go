@@ -38,8 +38,8 @@ var errOver = errors.New("the job has ended")
 type Command struct {
 	Workspace string
 	Operation string
-	// Host is where a create is to make the workspace. The data say where any other
-	// workspace is, for which it is "".
+	// Host is where a create is to make the workspace, and where a remove-copy finds the folder.
+	// The data say where any other workspace is, for which it is "".
 	Host string
 	// Prepare checks the request against the data, records what has to stand
 	// before the host is asked, and returns the operation's parameters. What it
@@ -113,7 +113,17 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
 		return job
 	}
-	if p := c.on(host); command.Queued && p != nil {
+	p := c.on(host)
+	if p != nil && !p.hasJoined() {
+		refusal := waits(host)
+		if command.Queued {
+			// It is tried again once the host was taken over, as when it is back.
+			refusal = ErrOffline
+		}
+		c.happen(job, happened{h: cannotBeSent, refusal: refusal})
+		return job
+	}
+	if command.Queued && p != nil {
 		select {
 		case <-p.assigned:
 		case <-c.ctx.Done():
@@ -150,7 +160,11 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 	send := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {
 		s = on
 		start := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
-		start.Assignment, err = c.present(job.workspace)
+		if job.operation == agentprotocol.OperationRemoveCopy {
+			start.Assignment, err = c.copyOn(job.host, job.workspace)
+		} else {
+			start.Assignment, err = c.present(job.workspace)
+		}
 		if err == nil && job.of != "" && job.of != start.Assignment.WorkspaceID {
 			err = fmt.Errorf("%w: %s, whose folder has gone; another of the name is there by now", workspace.ErrNotFound, job.workspace)
 		}
@@ -209,6 +223,26 @@ func (c *Controller) present(name string) (out agentprotocol.Assignment, err err
 		return out, err
 	}
 	return out, gone
+}
+
+// copyOn is what the command to remove a folder of a host carries: whose the name of the folder
+// is. That is a workspace of another host, now as when a manager asked for it, or there is no such
+// copy; see Copy.
+func (c *Controller) copyOn(host, name string) (out agentprotocol.Assignment, err error) {
+	var none error
+	if err := retry.Until(c.ctx, c.logged("reading whose the name "+name+" is"), func(ctx context.Context) error {
+		return c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
+			var holder string
+			if holder, err = Copy(tx, host, name); isUnknownCopy(err) {
+				none, err = err, nil
+			}
+			out = agentprotocol.Assignment{Workspace: name, WorkspaceID: holder, Role: agentprotocol.RoleOldCopy, SelectionImported: true}
+			return err
+		})
+	}); err != nil {
+		return out, err
+	}
+	return out, none
 }
 
 // openable returns the refusal of a job once the job it names can be opened, and
@@ -348,11 +382,12 @@ func (c *Controller) List() []jobs.Snapshot {
 	return out
 }
 
-// Active returns the workspace's unfinished job, the newest when the end of the
+// Active returns the unfinished job of a host's workspace, the newest when the end of the
 // one before it has not come yet. It looks at no job of another workspace: the
-// workspace list asks for each of its rows.
-func (c *Controller) Active(workspace string) (active jobs.Snapshot, ok bool) {
-	for _, job := range c.those(func(job *Job) bool { return job.workspace == workspace }) {
+// workspace list asks for each of its rows. What another host does with a folder that only has
+// the name of the workspace is none of its jobs.
+func (c *Controller) Active(host, workspace string) (active jobs.Snapshot, ok bool) {
+	for _, job := range c.those(func(job *Job) bool { return job.host == host && job.workspace == workspace }) {
 		if snap, known := job.look(); known && !snap.State.Terminal() && (!ok || order(snap, active) < 0) {
 			active, ok = snap, true
 		}

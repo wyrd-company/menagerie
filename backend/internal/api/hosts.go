@@ -16,6 +16,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 const (
@@ -25,6 +26,10 @@ const (
 	// KindHostInUse refuses to remove a host that has a workspace, and to remove or replace
 	// that of the agent in the controller's process.
 	KindHostInUse = "host-in-use"
+	// KindUnknownOffer refuses to confirm an offer that the host does not make, and
+	// KindTakeoverChanged one that would leave more names to other hosts than the manager has read.
+	KindUnknownOffer    = "unknown-offer"
+	KindTakeoverChanged = "takeover-changed"
 )
 
 // hostRow is a host of the list. What it has never said is null.
@@ -42,6 +47,60 @@ type hostRow struct {
 	Credentials      *agentprotocol.CredentialsResult `json:"credentials"`
 	Workspaces       []string                         `json:"workspaces"`
 	NameTaken        []string                         `json:"nameTaken"`
+	// Takeover is what became of what the host had registered as a Menagerie of its own, null for
+	// one that was none.
+	Takeover any `json:"takeover"`
+}
+
+// The states of a takeover.
+const (
+	takeoverWaiting = "waiting"
+	takeoverDone    = "done"
+)
+
+// takeoverWaits is a takeover that has not been settled, with what it waits for. Each of the
+// two last can be empty: the agent of the host asks again when it is connected.
+type takeoverWaits struct {
+	State   string       `json:"state"`
+	OfferID string       `json:"offerId"`
+	Brings  store.Brings `json:"brings"`
+	// NameTaken are the names that workspaces of other hosts have now, and Confirmed says that a
+	// manager has left all of them to those.
+	NameTaken        []store.TakenName  `json:"nameTaken"`
+	Confirmed        bool               `json:"confirmed"`
+	LacksCredentials []lackedCredential `json:"lacksCredentials"`
+	// Problem is why the host cannot say which credentials it offers, or null.
+	Problem *string `json:"problem"`
+}
+
+// lackedCredential is a registration here whose credential the host does not offer.
+type lackedCredential struct {
+	Kind       string            `json:"kind"`
+	Name       string            `json:"name"`
+	Credential *BackupCredential `json:"credential"`
+}
+
+// takeoverReport is a takeover that was settled.
+type takeoverReport struct {
+	State   string    `json:"state"`
+	OfferID string    `json:"offerId"`
+	At      time.Time `json:"at"`
+	store.TakeoverReport
+}
+
+func takeoverOf(t *controller.HostTakeover) any {
+	if t == nil {
+		return nil
+	}
+	if t.Report != nil {
+		return takeoverReport{State: takeoverDone, OfferID: t.Offer, At: t.At, TakeoverReport: *t.Report}
+	}
+	out := takeoverWaits{State: takeoverWaiting, OfferID: t.Offer, Brings: t.Brings, NameTaken: t.NameTaken, Confirmed: t.IsConfirmed,
+		LacksCredentials: []lackedCredential{}, Problem: optional(t.Problem)}
+	for _, l := range t.Lacks {
+		out.LacksCredentials = append(out.LacksCredentials, lackedCredential{l.Kind, l.Name, credentialOf(l.Credential)})
+	}
+	return out
 }
 
 // pendingRow is a key of the list that no manager has decided.
@@ -70,7 +129,7 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 	out := hostList{ControllerHostKey: s.opts.Hosts.HostKey(), Hosts: []hostRow{}, Pending: []pendingRow{}}
 	for _, h := range hosts {
 		row := hostRow{Name: h.Name, Fingerprint: optional(h.Key), Connected: h.Connected, UpdateNeeded: h.UpdateNeeded, Credentials: h.Credentials,
-			Workspaces: append([]string{}, h.Workspaces...), NameTaken: append([]string{}, h.NamesTaken...)}
+			Workspaces: append([]string{}, h.Workspaces...), NameTaken: append([]string{}, h.NamesTaken...), Takeover: takeoverOf(h.Takeover)}
 		if !h.ReportedAt.IsZero() {
 			row.ReportedAt = &h.ReportedAt
 		}
@@ -106,6 +165,25 @@ func (s *Server) approveHost(w http.ResponseWriter, r *http.Request) {
 	s.enrolled(w, s.opts.Hosts.Approve(r.Context(), r.PathValue("name"), req.Fingerprint))
 }
 
+// confirmTakeover has a manager leave names to the workspaces of other hosts that have them.
+func (s *Server) confirmTakeover(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		OfferID   string    `json:"offerId"`
+		NameTaken *[]string `json:"nameTaken"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, apiError{Kind: KindInvalidRequest, Message: err.Error()})
+		return
+	}
+	if err := dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) || req.OfferID == "" || req.NameTaken == nil {
+		writeError(w, http.StatusBadRequest, apiError{Kind: KindInvalidRequest, Message: "send offerId, and nameTaken with the names that you have read, in one JSON document"})
+		return
+	}
+	s.enrolled(w, s.opts.Hosts.ConfirmTakeover(r.Context(), r.PathValue("name"), req.OfferID, *req.NameTaken))
+}
+
 func (s *Server) rejectHost(w http.ResponseWriter, r *http.Request) {
 	s.enrolled(w, s.opts.Hosts.Reject(r.Context(), r.PathValue("name"), r.PathValue("fingerprint")))
 }
@@ -117,11 +195,16 @@ func (s *Server) removeHost(w http.ResponseWriter, r *http.Request) {
 // enrolled answers a decision about a key or a host.
 func (s *Server) enrolled(w http.ResponseWriter, err error) {
 	var inUse *controller.HostInUseError
+	var changed *controller.TakeoverChangedError
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, controller.ErrUnknownKey):
+	case errors.Is(err, controller.ErrUnknownKey), errors.Is(err, controller.ErrUnknownHost):
 		writeError(w, http.StatusNotFound, apiError{Kind: KindUnknownHost, Message: err.Error()})
+	case errors.Is(err, controller.ErrUnknownOffer):
+		writeError(w, http.StatusNotFound, apiError{Kind: KindUnknownOffer, Message: err.Error()})
+	case errors.As(err, &changed):
+		writeError(w, http.StatusConflict, apiError{Kind: KindTakeoverChanged, Message: err.Error()})
 	case errors.As(err, &inUse):
 		writeError(w, http.StatusConflict, apiError{Kind: KindHostInUse, Message: inUse.Message})
 	default:

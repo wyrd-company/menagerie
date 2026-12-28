@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,6 +48,10 @@ type rig struct {
 	// containers is told of a container that changed, as Docker Engine tells it.
 	containers chan string
 
+	// handOver is what the agent hands over to its controller, nil for nothing, and logged are
+	// its lines.
+	handOver *agent.HandOver
+	logged   []string
 	// welcoming is called once a hello arrived, before its session begins.
 	welcoming func()
 	// answer answers a request of the agent.
@@ -173,7 +178,13 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 					}
 				}
 			},
-			Jobs: r.jobs, Operations: operations(r), Interviews: r.interviews, Logf: t.Logf,
+			Jobs: r.jobs, Operations: operations(r), Interviews: r.interviews, HandOver: r.handOver,
+			Logf: func(format string, args ...any) {
+				t.Logf(format, args...)
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				r.logged = append(r.logged, fmt.Sprintf(format, args...))
+			},
 		})
 		ended := make(chan struct{})
 		go func() { defer close(ended); r.agent.Run(process, r.controller.Pipe("host-a")) }()

@@ -331,7 +331,13 @@ const (
 	OperationApplyPolicies = "apply-policies"
 	OperationMoveBackup    = "move-backup"
 	OperationDelete        = "delete"
+	OperationRemoveCopy    = "remove-copy"
 )
+
+// HostBegins says that a host begins jobs of this operation by itself: a commit, on its schedule
+// and when the workspace socket asks for one. A job of any other is one that the controller asked
+// for.
+func HostBegins(operation string) bool { return operation == OperationCommit }
 
 // StartJob starts a job. An agent that knows JobID answers as it did the
 // first time. The error workspace-busy has ActiveJobID.
@@ -441,7 +447,7 @@ func (p *StartJob) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		p.Parameters, err = parametersAs[ApplyBranchParameters](raw.Parameters, opts)
 	case "move-backup":
 		p.Parameters, err = parametersAs[MoveBackupParameters](raw.Parameters, opts)
-	case "remove-copy":
+	case OperationRemoveCopy:
 		p.Parameters, err = parametersAs[RemoveCopyParameters](raw.Parameters, opts)
 	case "move-copy":
 		p.Parameters, err = parametersAs[MoveCopyParameters](raw.Parameters, opts)

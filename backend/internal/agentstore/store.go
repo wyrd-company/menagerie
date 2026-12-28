@@ -23,6 +23,10 @@
 //     to its binding or that failed, and a repository that the controller is being
 //     asked to record. Only this host's jobs change it.
 //
+// An install that becomes the agent of another controller also has an offer of what managers
+// had registered there. Until the controller has settled it, the assignments are the ones that
+// this host made of its own data; see Offer.
+//
 // A name of a key and a value never change once they are given. So what a job named is
 // known here at once, whatever assignment is stored or comes after it, and an
 // assignment that lacks it is older.
@@ -64,7 +68,8 @@ var migrations = []string{
 	// 1: the host's name, its workspace root and the assignments the controller sent; the
 	// folders that are there, each with the workspace that it is, and the workspaces whose
 	// folder has gone; and what the host holds for each workspace. told says that somebody
-	// has said which workspaces the host has, or that it has none.
+	// has said which workspaces the host has, or that it has none. offer is what it hands
+	// over to its controller, and offer_settled that this has answered.
 	`CREATE TABLE host (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		name TEXT CHECK (name != ''),
@@ -72,7 +77,9 @@ var migrations = []string{
 		accepting_root TEXT CHECK (accepting_root != ''),
 		root_seen_at INTEGER,
 		told INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0, 1)),
-		assignment_revision INTEGER NOT NULL DEFAULT 0
+		assignment_revision INTEGER NOT NULL DEFAULT 0,
+		offer TEXT CHECK (offer != ''),
+		offer_settled INTEGER NOT NULL DEFAULT 0 CHECK (offer_settled = 0 OR offer_settled = 1 AND offer IS NOT NULL)
 	);
 	INSERT INTO host (id) VALUES (1);
 	CREATE TABLE assignments (

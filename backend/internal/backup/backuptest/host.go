@@ -54,10 +54,13 @@ type Host struct {
 	UserKey ssh.PublicKey
 
 	mu         sync.Mutex
+	before     func(command string)
 	commands   []string
 	offered    []string
 	authorized map[string]bool
-	sessions   sync.WaitGroup
+	// sessions is how many Git commands run, and idle is told when none does any more.
+	sessions int
+	idle     *sync.Cond
 }
 
 // New starts a Host for the test.
@@ -72,6 +75,7 @@ func NewAt(t *testing.T, address string) *Host {
 		}
 	}
 	f := &Host{Dir: t.TempDir(), authorized: map[string]bool{}}
+	f.idle = sync.NewCond(&f.mu)
 
 	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
 	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
@@ -106,7 +110,7 @@ func NewAt(t *testing.T, address string) *Host {
 	// server and waits for its Git processes before Dir is removed.
 	t.Cleanup(func() {
 		_ = l.Close()
-		f.sessions.Wait()
+		f.Wait()
 	})
 	f.Addr = l.Addr().String()
 	go f.serve(l, config)
@@ -239,6 +243,32 @@ func (f *Host) Commands() []string {
 	return append([]string(nil), f.commands...)
 }
 
+// Wait waits until no Git command runs.
+func (f *Host) Wait() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for f.sessions > 0 {
+		f.idle.Wait()
+	}
+}
+
+// runs counts a Git command that begins, or one that is over.
+func (f *Host) runs(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sessions += n; f.sessions == 0 {
+		f.idle.Broadcast()
+	}
+}
+
+// Before has does called before each Git command runs, with the client connected and nothing
+// answered yet, nil for nothing.
+func (f *Host) Before(does func(command string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.before = does
+}
+
 func (f *Host) serve(l net.Listener, config *ssh.ServerConfig) {
 	for {
 		conn, err := l.Accept()
@@ -261,9 +291,9 @@ func (f *Host) serve(l net.Listener, config *ssh.ServerConfig) {
 				if err != nil {
 					continue
 				}
-				f.sessions.Add(1)
+				f.runs(1)
 				go func() {
-					defer f.sessions.Done()
+					defer f.runs(-1)
 					f.session(channel, requests)
 				}()
 			}
@@ -285,6 +315,7 @@ func (f *Host) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 		}
 		f.mu.Lock()
 		f.commands = append(f.commands, payload.Command)
+		before := f.before
 		f.mu.Unlock()
 		program, repo, ok := strings.Cut(payload.Command, " ")
 		repo = strings.Trim(repo, "'")
@@ -293,6 +324,9 @@ func (f *Host) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 			return
 		}
 		_ = req.Reply(true, nil)
+		if before != nil {
+			before(payload.Command)
+		}
 		cmd := exec.Command("git", strings.TrimPrefix(program, "git-"), repo)
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		cmd.Stdout, cmd.Stderr = channel, channel.Stderr()

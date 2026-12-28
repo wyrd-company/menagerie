@@ -493,6 +493,35 @@
 // workspace that it was asked for: when another has the name by the time that it is sent, it
 // is refused as one for a workspace that is not there.
 //
+// # A host that was an install of its own
+//
+// The hello of such a host names an offer: what managers had registered there. Until that is
+// settled the host has not joined. It is sent no assignments, because the first ones would take
+// the backup repository of every workspace that this controller does not know, and the agent
+// goes on with its own. What it reports is not recorded, so none of its workspaces is found here
+// as a discovery before it is taken with its data. No job and no pairing token that a manager asks
+// for is asked of it, and policies stay queued. It still is asked for what only reads: the
+// credentials that it offers, the policies that it can grant, and the check of an address, a
+// template or a backup repository, for which any connected host may be chosen.
+//
+// The events of its jobs are taken as those of any host, so a manager hears of a backup that
+// fails. That is so also of a commit of a folder whose name a workspace of another host has,
+// because the host backs that folder up until its offer is settled, and such an offer waits the
+// longest. A commit is all that a host begins by itself, so nothing else is taken on such a name. A
+// job is of the host that runs it, and is in the list with that host. The jobs of a workspace are
+// those of the host that has it.
+//
+// The offer is taken whole, in the transaction that stores the report of it, or it waits: for a
+// manager when a workspace of another host has the name of one that it brings, and for the
+// operator when the host does not offer the credential of a registration here that its workspaces
+// would use. It is looked at again after each change of the data and while time passes. The ID of
+// the offer says that it was taken, so one that comes again, because its answer was lost, gets
+// the same answer, and what managers have changed since stays. With the answer the host joins:
+// it is sent its assignments, and its next inventory is its first.
+//
+// A hello without an offer ends one that waits: the agent has other data then, as on a new
+// volume, and nothing to hand over.
+//
 // # The database
 //
 // Nothing that happens to a job waits for the database, and a change or a look that

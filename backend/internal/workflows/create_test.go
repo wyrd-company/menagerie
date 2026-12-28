@@ -25,13 +25,13 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
-func TestOperationsAreStartCreateUpgradeApplyBranchAndDelete(t *testing.T) {
+func TestTheOperationsOfTheWorkflows(t *testing.T) {
 	var names []string
 	for name := range New(Options{}).Operations() {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if !reflect.DeepEqual(names, []string{agentprotocol.OperationApplyBranch, agentprotocol.OperationCreate, agentprotocol.OperationDelete, agentprotocol.OperationMoveBackup, agentprotocol.OperationStart, agentprotocol.OperationUpgrade}) {
+	if !reflect.DeepEqual(names, []string{agentprotocol.OperationApplyBranch, agentprotocol.OperationCreate, agentprotocol.OperationDelete, agentprotocol.OperationMoveBackup, agentprotocol.OperationRemoveCopy, agentprotocol.OperationStart, agentprotocol.OperationUpgrade}) {
 		t.Fatalf("operations %v", names)
 	}
 }
