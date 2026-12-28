@@ -1242,6 +1242,33 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 						}
 						return
 					}
+					if row.happens == "its host is removed" {
+						// They are done with: a workspace that gets the name later is another one.
+						_, a, manager, leave := ask(r, p)
+						for range map[string]int{"chosen": 2}[row.in] {
+							// The second time it waits before it is sent once more.
+							a.with(nil, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
+							if len(p.asked) > 0 {
+								_, a = next[agentprotocol.StartJob](p)
+							}
+						}
+						want := "a refusal"
+						if leaves {
+							leave()
+							want = "left"
+						}
+						r.removesHost(otherHost, mine)
+						if got := got(manager, ""); got != want {
+							r.Errorf("the manager got %s, not %s", got, want)
+						}
+						p.cut()
+						r.has(mine)
+						p.returns()
+						if stays := len(p.asked) == 1; stays != (row.own == "stay") {
+							r.Errorf("the policies stay queued: %v, not %q", stays, row.own)
+						}
+						return
+					}
 					if row.in == "chosen" {
 						// The assignment cannot be read.
 						var manager chan answer
