@@ -51,10 +51,11 @@ func (r *Remote) BranchCommit(ctx context.Context, workspace string) (commit plu
 // its ancestors in the workspace's own repository. A commit the repository
 // does not hold is not.
 func InHistory(folder, workspace string, commit plumbing.Hash) (bool, error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	head, err := repo.Reference(branch, false)
 	if err != nil {
 		return false, fmt.Errorf("workspace branch %s has no commit: %w", branch.Short(), err)

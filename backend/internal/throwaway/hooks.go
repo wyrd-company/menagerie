@@ -62,6 +62,9 @@ type HookJob struct {
 	ID string
 	// Folder is the workspace folder the job's template writes.
 	Folder string
+	// Here fails when Folder is no longer the folder that the job began in. It is asked right
+	// before each hook starts, because Docker mounts what is at the path by then.
+	Here func() error
 	// Target is the kind of target the job's hooks may run against.
 	Target TargetKind
 	// Image returns the runner image; it is called for the job's first
@@ -455,6 +458,12 @@ func (h *HookRunner) run(reqCtx context.Context, req *hookRequest) (*hookReply, 
 	}
 	if req.Capture.Stderr {
 		cmd.Stderr = &stderr
+	}
+	if g.job.Here != nil {
+		if err := g.job.Here(); err != nil {
+			fmt.Fprintf(g.job.Log(""), "a template hook did not run: %v\n", err)
+			return nil, refuse(http.StatusConflict, KindHookCancelled, "the workspace folder is no longer at its path; the hook did not run")
+		}
 	}
 	fmt.Fprintf(g.job.Log(""), "running a template hook in a throwaway container of %s\n", image)
 	code, err := h.containers.Run(ctx, cmd)

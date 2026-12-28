@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
@@ -59,7 +59,11 @@ func TestHooksRunOnlyWhileTheirGenerateOrApplyRuns(t *testing.T) {
 	}
 	runner := throwaway.NewHookRunner(containers, candidates)
 	w.flows.opts.Hooks = runner
-	w.flows.opts.RunnerImage = func(_ context.Context, id string) (string, error) { return "runner:" + id, nil }
+	own := "runner:sample"
+	if _, err := w.data.EditTemplate(t.Context(), "sample", nil, &own); err != nil {
+		t.Fatal(err)
+	}
+	w.flows.opts.RunnerImage = func(_ context.Context, image string) (string, error) { return image, nil }
 	generate := w.tmpl.generate
 	w.tmpl.generate = func(s templates.Selector) (*templates.Applied, error) {
 		if status, kind := postHook(t, runner, w.tmpl.token("generate"), candidate); status != http.StatusForbidden || kind != throwaway.KindHookTokenRefused {
@@ -126,7 +130,7 @@ func TestAHookWithoutARunnerImageFailsAsRunnerImageUnavailable(t *testing.T) {
 	waitWaiting(t, job, 0)
 	w.answer(t, job, sessionAsking)
 	snap := waitEnded(t, job)
-	if snap.State != jobs.Failed || snap.Error.Kind != api.KindRunnerImageUnavailable || !strings.Contains(snap.Error.Message, throwaway.KindRunnerUnavailable) {
+	if snap.State != jobs.Failed || snap.Error.Kind != agent.KindRunnerImageUnavailable || !strings.Contains(snap.Error.Message, throwaway.KindRunnerUnavailable) {
 		t.Fatalf("%+v %+v", snap, snap.Error)
 	}
 }

@@ -65,9 +65,7 @@ func TestAWorkspaceKeepsItsBackupRepositoryRegistered(t *testing.T) {
 	ctx := context.Background()
 	used := backupRepository(t, s, "Used", "ssh://git@git.example.invalid/example-org/used.git")
 	idle := backupRepository(t, s, "Idle", "ssh://git@git.example.invalid/example-org/idle.git")
-	if err := s.BeginCreateFrom(ctx, "alpha", "", used.ID); err != nil {
-		t.Fatal(err)
-	}
+	begin(t, s, "alpha", "", used.ID)
 	got, ok, err := s.WorkspaceBackupRepository(ctx, "alpha")
 	if err != nil || !ok || got.ID != used.ID || !reflect.DeepEqual(got.Workspaces, []string{"alpha"}) {
 		t.Fatalf("%+v %v %v", got, ok, err)
@@ -94,21 +92,20 @@ func TestAWorkspaceKeepsItsBackupRepositoryRegistered(t *testing.T) {
 func TestSettingAndAdoptingBackupRepositories(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	if err := s.BeginCreate(ctx, "alpha"); err != nil {
-		t.Fatal(err)
-	}
+	begin(t, s, "alpha", "", "")
+	begin(t, s, "beta", "", "")
 	if _, ok, err := s.WorkspaceBackupRepository(ctx, "alpha"); err != nil || ok {
 		t.Fatalf("%v %v", ok, err)
 	}
 	if _, ok, err := s.WorkspaceBackupRepository(ctx, "absent"); err != nil || ok {
 		t.Fatalf("%v %v", ok, err)
 	}
-	if err := s.SetWorkspaceBackupRepository(ctx, "alpha", "unregistered"); !errors.Is(err, ErrNoBackupRepository) {
+	if err := setBackups(s, "alpha", "unregistered"); !errors.Is(err, ErrNoBackupRepository) {
 		t.Fatalf("%v", err)
 	}
 	one := backupRepository(t, s, "One", "ssh://git@git.example.invalid/example-org/one.git")
 	two := backupRepository(t, s, "Two", "ssh://git@git.example.invalid/example-org/two.git")
-	if err := s.SetWorkspaceBackupRepository(ctx, "beta", two.ID); err != nil {
+	if err := setBackups(s, "beta", two.ID); err != nil {
 		t.Fatal(err)
 	}
 	var adopted int64
@@ -118,12 +115,10 @@ func TestSettingAndAdoptingBackupRepositories(t *testing.T) {
 	if adopted != 1 {
 		t.Fatalf("adopted %d", adopted)
 	}
-	all, err := s.WorkspaceBackupRepositories(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if all["alpha"].ID != one.ID || all["beta"].ID != two.ID || len(all) != 2 {
-		t.Fatalf("%+v", all)
+	for name, want := range map[string]string{"alpha": one.ID, "beta": two.ID} {
+		if got, ok, err := s.WorkspaceBackupRepository(ctx, name); err != nil || !ok || got.ID != want {
+			t.Errorf("%s backs up to %+v, %v, not to %s", name, got, err, want)
+		}
 	}
 }
 
@@ -144,7 +139,7 @@ func TestARemovedBackupRepositorysIDIsNeverReused(t *testing.T) {
 	if again.ID == first.ID {
 		t.Fatalf("the removed id %q was reused", first.ID)
 	}
-	if err := s.SetWorkspaceBackupRepository(ctx, "alpha", first.ID); !errors.Is(err, ErrNoBackupRepository) {
+	if err := setBackups(s, "alpha", first.ID); !errors.Is(err, ErrNoBackupRepository) {
 		t.Fatalf("%v", err)
 	}
 	same := backupRepository(t, s, "First again", first.URL)
@@ -166,7 +161,9 @@ func TestACreateRefusesARemovedBackupRepository(t *testing.T) {
 	if err := s.RemoveBackupRepository(ctx, r.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginCreateFrom(ctx, "alpha", "", r.ID); !errors.Is(err, ErrNoBackupRepository) {
+	if err := s.Update(ctx, func(tx *Tx) error {
+		return tx.BeginCreate(Create{Workspace: "alpha", Host: "host-a"}, "", r.ID)
+	}); !errors.Is(err, ErrNoBackupRepository) {
 		t.Fatalf("%v", err)
 	}
 	if exists, _ := s.Exists(ctx, "alpha"); exists {
@@ -174,30 +171,28 @@ func TestACreateRefusesARemovedBackupRepository(t *testing.T) {
 	}
 }
 
-// A switch lands only while the id is registered, and at the URL the
-// caller checked.
-func TestASwitchNeedsTheCheckedURL(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	r := backupRepository(t, s, "Other", "ssh://git@git.example.invalid/example-org/other.git")
-	if err := s.SwitchWorkspaceBackupRepository(ctx, "alpha", r.ID, "ssh://git@git.example.invalid/example-org/elsewhere.git"); !errors.Is(err, ErrBackupRepositoryChanged) {
-		t.Fatalf("%v", err)
+func setBackups(s *Store, workspace, id string) error {
+	return s.Update(context.Background(), func(tx *Tx) error { return tx.SetWorkspaceBackupRepository(workspace, id) })
+}
+
+// A repository is found by the URL a backup landed at while it is registered there.
+func TestABackupRepositoryIsFoundByItsURL(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	first := backupRepository(t, s, "Other", "ssh://git@git.example.invalid/example-org/other.git")
+	at := func() (r BackupRepository, err error) {
+		err = s.Update(ctx, func(tx *Tx) error { r, err = tx.BackupRepositoryAt(first.URL); return err })
+		return r, err
 	}
-	if _, ok, _ := s.WorkspaceBackupRepository(ctx, "alpha"); ok {
-		t.Fatal("a refused switch recorded a repository")
+	if r, err := at(); err != nil || r.ID != first.ID {
+		t.Fatalf("%+v, %v", r, err)
 	}
-	gone := backupRepository(t, s, "Gone", "ssh://git@git.example.invalid/example-org/gone.git")
-	if err := s.RemoveBackupRepository(ctx, gone.ID); err != nil {
-		t.Fatal(err)
+	must(t, s.RemoveBackupRepository(ctx, first.ID))
+	if r, err := at(); !errors.Is(err, ErrNoBackupRepository) {
+		t.Fatalf("a removed one: %+v, %v", r, err)
 	}
-	if err := s.SwitchWorkspaceBackupRepository(ctx, "alpha", gone.ID, gone.URL); !errors.Is(err, ErrNoBackupRepository) {
-		t.Fatalf("%v", err)
-	}
-	if err := s.SwitchWorkspaceBackupRepository(ctx, "alpha", r.ID, r.URL); err != nil {
-		t.Fatal(err)
-	}
-	if got, _, _ := s.WorkspaceBackupRepository(ctx, "alpha"); got.ID != r.ID {
-		t.Fatalf("%+v", got)
+	second := backupRepository(t, s, "Again", first.URL)
+	if r, err := at(); err != nil || r.ID != second.ID {
+		t.Fatalf("registered again: %+v, %v", r, err)
 	}
 }
 
@@ -266,11 +261,7 @@ func TestSchemaSixUpgradesKeepingBackupRepositoriesWithNoCredential(t *testing.T
 		}
 	}
 	_ = db.Close()
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
+	s := openOlder(t, path)
 	r, ok, err := s.WorkspaceBackupRepository(context.Background(), "alpha")
 	if err != nil || !ok || r.ID != "backups" || !r.Credential.IsZero() {
 		t.Fatalf("%+v %v %v", r, ok, err)

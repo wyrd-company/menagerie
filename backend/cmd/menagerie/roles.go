@@ -1,0 +1,154 @@
+// ---
+// relationships:
+//   implements: controller-and-agents
+// ---
+
+package main
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"runtime"
+	"runtime/debug"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/alerts"
+	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
+)
+
+// controllerOptions compose the controller, whose alerts go to webhook, nil for
+// none.
+func controllerOptions(cfg *config.Config, data *store.Store, webhook *alerts.Webhook) controller.Options {
+	opts := controller.Options{Version: version(), Data: data, Logf: log.Printf}
+	if webhook != nil {
+		opts.Alerts, opts.LongRunning = webhook, cfg.Alerts.LongRunning.Value()
+	}
+	return opts
+}
+
+// serveAgents lets the agents of other hosts connect, when the configuration says where. The
+// listener closes when the controller stops. failed receives why it stopped before, and is nil
+// without a listener.
+func serveAgents(hosts *controller.Controller, agents *config.Agents) (failed <-chan error, err error) {
+	if agents == nil {
+		return nil, nil
+	}
+	listener, err := net.Listen("tcp", agents.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("agents.listen: %w", err)
+	}
+	log.Printf("menagerie: agents of other hosts can connect to %s; the key that their configuration names is %s", listener.Addr(), hosts.HostKey())
+	failures := make(chan error, 1)
+	go func() {
+		if err := hosts.Serve(listener); err != nil {
+			failures <- fmt.Errorf("agents.listen: %w", err)
+		}
+	}()
+	return failures, nil
+}
+
+// nameWait is how long Docker Engine may take to name the host.
+const nameWait = 5 * time.Second
+
+// inventoryWait is how long a start waits for the agent's first inventory, so that the
+// workspace list is whole from the first request on.
+const inventoryWait = 30 * time.Second
+
+// named is Docker Engine.
+type named interface {
+	HostName(ctx context.Context) (string, error)
+}
+
+// ownHost names the host of this process, and returns the name that the controller has
+// for it. It is the one Docker Engine gives, or the last one that it gave while it does
+// not answer. A name that another host has is not taken.
+func ownHost(ctx context.Context, held *agentstore.Store, decided *store.Store, docker named) (string, error) {
+	name, err := held.Name(ctx)
+	if err != nil {
+		return "", err
+	}
+	asked, stop := context.WithTimeout(ctx, nameWait)
+	defer stop()
+	switch given, err := docker.HostName(asked); {
+	case err != nil:
+		log.Printf("menagerie: Docker Engine does not name this host: %v", err)
+	case !agentprotocol.ValidName(given):
+		log.Printf("menagerie: Docker Engine names this host %q, which is no name of a host here", given)
+	case given != name:
+		name = given
+		if err := held.SetName(ctx, name); err != nil {
+			return "", err
+		}
+	}
+	name = cmp.Or(name, store.LocalHost)
+	has, err := decided.NameOwnHost(ctx, name)
+	if err == nil && has != name {
+		log.Printf("menagerie: another host has the name %s, so this one is still %s", name, has)
+	}
+	return has, err
+}
+
+// connectAgent starts the controller and the agent of this process on the host with this
+// name, whose jobs run in ctx. It returns once they are connected over a pipe in memory
+// and the controller has recorded what is on the host, or later than it should take.
+// disconnect ends their session and returns when its last call has, before
+// anything the calls use is closed. The end of ctx does not end the session, so
+// that the controller hears how the jobs it cancels end.
+func connectAgent(ctx context.Context, name string, ofController controller.Options, ofAgent agent.Options) (c *controller.Controller, disconnect func(), err error) {
+	connected, end := context.WithCancel(context.WithoutCancel(ctx))
+	if c, err = controller.New(connected, ofController); err != nil {
+		end()
+		return nil, nil, err
+	}
+	var running sync.WaitGroup
+	running.Go(func() { agent.New(ctx, ofAgent).Run(connected, c.Pipe(name)) })
+	disconnect = func() {
+		end()
+		running.Wait()
+		c.Wait()
+	}
+	if err := c.AwaitHost(ctx, name); err != nil {
+		disconnect()
+		return nil, nil, err
+	}
+	waiting, stop := context.WithTimeout(ctx, inventoryWait)
+	defer stop()
+	if err := c.AwaitInventory(waiting, name); err != nil && ctx.Err() == nil {
+		log.Printf("menagerie: the workspaces of this host are still being looked at; until then they are shown as last known")
+	}
+	return c, disconnect, nil
+}
+
+// host is what this process's host is.
+func host(cfg *config.Config, root *workspace.Root) agentprotocol.Host {
+	out := agentprotocol.Host{MenagerieVersion: version(), Architecture: runtime.GOARCH, WorkspaceRoot: root.Path()}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(root.Path(), &stat); err != nil {
+		log.Printf("menagerie: reading the free space of the workspace root: %v", err)
+	} else {
+		out.FreeBytes = int64(stat.Bavail) * int64(stat.Bsize)
+	}
+	if p := cfg.Provisioning; p != nil && p.Xolotl != nil && p.Xolotl.KeyPolicy != "" {
+		out.XolotlKeyPolicy = &p.Xolotl.KeyPolicy
+	}
+	return out
+}
+
+// version is the version this executable was built from.
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "unknown"
+}

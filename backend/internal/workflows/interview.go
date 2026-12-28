@@ -11,12 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 type jobsRunner = jobs.Runner
@@ -44,19 +45,19 @@ type turnResult struct {
 const EventInterview = "interview"
 
 // Answer submits one batch to a waiting interview job and returns the next
-// reply's exact text. It implements api.Interviews. A job that is not
+// reply's exact text. It implements agent.Interviews. A job that is not
 // waiting, or that is already handling an answer, is refused with
 // job-not-waiting; a template service refusal keeps its status and kind,
 // and the job keeps waiting.
 func (w *Workflows) Answer(ctx context.Context, jobID string, session, submission json.RawMessage) (json.RawMessage, error) {
 	iv := w.interviewFor(jobID)
 	if iv == nil {
-		return nil, api.ErrNotWaiting
+		return nil, agent.ErrNotWaiting
 	}
 	iv.mu.Lock()
 	if !iv.waiting {
 		iv.mu.Unlock()
-		return nil, api.ErrNotWaiting
+		return nil, agent.ErrNotWaiting
 	}
 	iv.waiting = false
 	t := turn{session: session, submission: submission, result: make(chan turnResult, 1)}
@@ -112,7 +113,7 @@ func (w *Workflows) close(jobID string, iv *interview) {
 	iv.waiting = false
 	select {
 	case t := <-iv.turns:
-		t.result <- turnResult{err: api.ErrNotWaiting}
+		t.result <- turnResult{err: agent.ErrNotWaiting}
 	default:
 	}
 }
@@ -128,12 +129,17 @@ type interviewSteps struct {
 // for answers, with no expiry. A cancellation, flow stop or abort returns
 // jobs.ErrEnded: nothing has been written.
 func (w *Workflows) interview(ctx context.Context, run *jobs.Run, steps interviewSteps) (*templates.Reply, error) {
-	run.Phase("interview")
+	if err := run.Phase("interview"); err != nil {
+		return nil, fmt.Errorf("%w; nothing was written", err)
+	}
 	reply, err := steps.start(ctx)
 	if err != nil {
 		return nil, templateFailure("the template service refused the interview", err)
 	}
-	if err := run.Emit(EventInterview, reply.Raw); err != nil {
+	if err := run.Here(); err != nil {
+		return nil, fmt.Errorf("the interview ended before its first question, and nothing was written: %w", err)
+	}
+	if err := emit(run, reply); err != nil {
 		return nil, err
 	}
 	iv := w.open(run.JobID())
@@ -162,13 +168,18 @@ func (w *Workflows) interview(ctx context.Context, run *jobs.Run, steps intervie
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		run.Phase("interview")
+		if err := run.Phase("interview"); err != nil {
+			return nil, ended(t, err)
+		}
 		next, err := steps.answer(ctx, t.session, t.submission)
 		if err != nil {
 			t.result <- turnResult{err: answerRefusal(err)}
 			continue
 		}
-		if err := run.Emit(EventInterview, next.Raw); err != nil {
+		if err := run.Here(); err != nil {
+			return nil, ended(t, err)
+		}
+		if err := emit(run, next); err != nil {
 			t.result <- turnResult{err: err}
 			return nil, err
 		}
@@ -177,16 +188,38 @@ func (w *Workflows) interview(ctx context.Context, run *jobs.Run, steps intervie
 	}
 }
 
-// answerRefusal maps a template service error on an answer to the API
-// error the browser receives. The job keeps waiting.
+// emit appends a reply as an interview event. One that no message to the
+// controller can carry fails the job: nobody could answer it.
+func emit(run *jobs.Run, reply *templates.Reply) error {
+	err := run.Emit(EventInterview, reply.Raw)
+	if errors.Is(err, agentprotocol.ErrTooLarge) {
+		return errors.New("the interview's next step is larger than the 64 MiB that a message to the controller can have; nothing was written")
+	}
+	return err
+}
+
+// ended refuses an answer to a job whose workspace is not at its place any more, and returns
+// the error with which the job ends.
+func ended(t turn, err error) error {
+	refusal := err
+	var unusable *workspace.Unusable
+	if errors.As(err, &unusable) {
+		refusal = &agentprotocol.Error{Kind: workspace.KindUnusable, Message: unusable.Message}
+	}
+	t.result <- turnResult{err: refusal}
+	return fmt.Errorf("the interview ended, and nothing was written after it began: %w", err)
+}
+
+// answerRefusal maps a template service error on an answer to the refusal the
+// manager receives. The job keeps waiting.
 func answerRefusal(err error) error {
 	var refusal *templates.Error
 	if errors.As(err, &refusal) {
-		return &api.RequestError{Status: refusal.Status, Kind: refusal.Kind, Message: refusal.Message}
+		return &agentprotocol.Error{Kind: refusal.Kind, Message: refusal.Message}
 	}
 	var unavailable *templates.UnavailableError
 	if errors.As(err, &unavailable) {
-		return &api.RequestError{Status: http.StatusServiceUnavailable, Kind: KindTemplateUnavailable, Message: unavailable.Error()}
+		return &agentprotocol.Error{Kind: KindTemplateUnavailable, Message: unavailable.Error()}
 	}
 	return err
 }

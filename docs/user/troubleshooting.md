@@ -12,7 +12,7 @@ A failed job displays its stable error `kind` and descriptive message at the end
 | --- | --- |
 | `template-refused` | Toha could not fetch the template (`template-resolve-failed`), the template is no longer registered, the current tag moved, or an upgrade would not move the workspace forward. Check [Template credentials](#template-credentials) or update the moved tag on **Templates**. |
 | `template-service-unavailable` | The template service did not answer. Inspect the Menagerie container logs for `menagerie-template-service`. |
-| `workspace-exists` | Another job created the folder during the interview, or Menagerie still holds a record (`no-folder`) for a binding or key of that name. Delete the leftover row on **Workspaces** first. |
+| `workspace-exists` | Someone else made the folder during the interview, or Menagerie still holds a record (`no-folder`) for a binding or key of that name. Delete the leftover row on **Workspaces** first. |
 | `generation-failed` | Toha or a template hook failed while generating a new workspace. Check `hook:` console lines; if a hook lacked a program, configure a [runner image](configure-operations.md#configure-runner-images-and-local-environment-variables). |
 | `not-applied` | Toha reported writing nothing (`planned` or `needs-trust`). The workspace is unchanged. |
 | `upgrade-failed` | Toha or a hook failed during upgrade. Pre-upgrade state is preserved on the backup branch named in the message; upgrade hooks run in a candidate copy so failed hooks do not touch the workspace folder. |
@@ -39,6 +39,7 @@ A failed job displays its stable error `kind` and descriptive message at the end
 | `apply-failed` | Writing files during **Apply branch** failed partway. The devcontainer remains stopped; recover from the commit and `.menagerie-apply-…` paths named in the console. |
 | `commit-failed` | Staging or committing workspace files failed. Inspect the console message for filesystem or Git errors. |
 | `delete-unfinished` | A previous delete already removed the workspace folder; choose **Delete** again to finish cleanup. |
+| `workspace-root-unreadable` | The workspace root went away or was replaced while the job ran or waited for an answer. Nothing that Menagerie has of a workspace was removed. Bring the root back as [The workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was) says, then run the job again. When the message names a folder in the folder that was there instead, it holds only what the job or Docker wrote meanwhile. |
 | `operation-failed` | Another Docker, Wyrwood, or Xolotl failure occurred; inspect the console message for the underlying cause. |
 | `internal-error` | Unexpected Menagerie defect; inspect container logs and report an issue. |
 
@@ -64,7 +65,7 @@ Without `job-limits`, a hung job keeps its workspace busy until Menagerie restar
 
 ## Backup repository credentials
 
-**Validate** on registration or **Change credential** refuses mismatched credentials under check `credential`:
+**Validate** on registration or **Change credential** reports a mismatched credential under check `credential` and an unavailable host under `host-unavailable`:
 
 | Refusal | What to do |
 | --- | --- |
@@ -73,8 +74,10 @@ Without `job-limits`, a hung job keeps its workspace busy until Menagerie restar
 | `choose the GitHub App for the repository` | Select the configured GitHub App installed on that server. |
 | `an https URL takes a GitHub App as its credential, not an SSH key` | Choose a GitHub App, or register the SSH URL to use an SSH key. |
 | `GitHub App NAME does not serve the URL` | Pick an App whose `server` matches the repository host. |
-| `no GitHub App named NAME is configured` | Add the App to `github-apps` in `config.yml`, or choose another App. |
-| `the SSH key is provisioning's operator key` | Choose a Git key; Menagerie never sends the operator key to Git hosts. |
+| `no connected host offers GitHub App NAME` | Check that the App is configured under `github-apps` in `config.yml`, or choose another App. |
+| `no connected host offers SSH key SHA256:…` | Check that Menagerie's Wyrwood policy offers that key, or choose another Git key. The provisioning operator key is reserved for Wyrwood. |
+| `host NAME did not say in time which credentials it offers; try again` | Retry the check. If the host still does not answer, check that Menagerie and Wyrwood's SSH agent are reachable. |
+| `host NAME listed no SSH keys: REASON; try again` | Check that Wyrwood's SSH agent is reachable and can list its keys, then retry. |
 
 Runtime backup or move failures for broken credentials:
 
@@ -89,7 +92,7 @@ If **Apply branch** fails with `fetching branch BRANCH from the workspace reposi
 
 ## Template credentials
 
-**Validate** on **Register template** or **Change credential** applies the same `credential` refusals as [Backup repository credentials](#backup-repository-credentials). Runtime fetch refusals name the credential used:
+**Validate** on **Register template** or **Change credential** can return the same credential and host refusals as [Backup repository credentials](#backup-repository-credentials). Runtime fetch refusals name the credential used:
 
 | Message | What to check |
 | --- | --- |
@@ -147,10 +150,45 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `unknown-template` | Template ID is not registered. |
 | `invalid-workspace-name` | Illegal folder name, dot-prefixed name, or invalid provisioning workspace name. |
 | `workspace-not-found` | No folder or record for that workspace. |
-| `docker-unavailable` | Host Docker daemon did not answer. |
-| `workspace-root-unreadable` | Workspace root folder cannot be listed. |
+| `docker-unavailable` | The host's Docker daemon did not answer. |
+| `workspace-root-unreadable` | The host cannot use its workspace root. See [The workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). |
+| `assignment-outdated` | The host has the workspace in another state than Menagerie's data. Nothing was run. The message says what differs. Wait until the workspace list shows the change, then retry. |
+| `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
+| `unknown-host` | The key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. |
+| `host-in-use` | The host still has a workspace, or it is the host that Menagerie itself runs on, which is neither removed nor replaced. |
+| `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |
+
+### The workspace root is not the one it was
+
+Menagerie remembers which folder `workspace-root` is and which workspaces were in it. When it finds another folder there in which none of these workspaces has its Git repository, it does not take them for deleted. It keeps all their settings, runs no job and makes no commit on that host, and answers requests with `workspace-root-unreadable`. The log has a line that begins:
+
+```text
+menagerie: the workspace root /srv/menagerie/workspaces is another folder than before, and none of the 3 workspaces that were in it has its repository there
+```
+
+When Menagerie has not recorded the folder yet, as after the loss of its data on this host, the line says that the workspace root `is not known to be this host's`. The same steps help.
+
+This usually means that a disk or share is not mounted, so that Docker made an empty folder in its place. Mount it again, and restart Menagerie so that its container sees the mount. Menagerie then goes on as before.
+
+Docker starts containers that have a restart policy by itself, also when the disk is not mounted yet. A workspace that it started that way has an empty folder instead of its files, and keeps it when the disk is back. Choose **Stop** and then **Start** for each of these workspaces. Docker may also have made empty folders with the names of your workspaces. Once the disk is mounted, they are hidden below it. You may leave them there: they are harmless.
+
+#### Accept another folder as the workspace root
+
+**Accepting a folder gives up workspaces.** Menagerie then forgets every workspace that is not in the new folder, with its settings, its policies and the backup repository that it uses. Its branch in the backup repository stays. Do this only when those workspaces are gone for good.
+
+If you replaced the folder on purpose, make an empty file `.menagerie-workspace-root` in the new one:
+
+```bash
+touch /srv/menagerie/workspaces/.menagerie-workspace-root
+```
+
+Within seconds Menagerie accepts the folder as its workspace root and removes the file. The file counts only when you make it after Menagerie last saw the right folder. When the message says that the file is older, remove it, wait a few seconds, and make a new one. The new one counts whatever the clock says. The file counts only once the host has heard from Menagerie which workspaces it has: when a host has a new data volume, wait until it is connected before you make the file. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
+
+You do not need the file to move your workspaces to another disk. Stop Menagerie, copy the whole folder with every `.git` folder in it, mount the new disk at the same path, and start Menagerie again. It knows the workspaces by their repositories. Only when none of your workspaces has a repository do you need the file: when you move them, at the upgrade from 0.6.2, and after a restart of the host that gives the disk another device number.
+
+When the message says instead that the folder cannot be read or does not answer, check that the disk or share works and that the owner of `workspace-root` may list it.
 
 ### Sign-in pages
 
@@ -167,10 +205,11 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | Log line | What to do |
 | --- | --- |
 | `the workspace root ... is not mounted` | Mount `workspace-root` at the same host and container path. |
+| `this start has to read what the workspaces have, and nothing was changed: ...` | The [workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). Mount the right folder and start Menagerie again. |
 | `... is not readable by uid N` | Make `/etc/menagerie/config.yml` readable by the workspace root's owner. |
-| `/var/lib/menagerie belongs to uid N ...` | Stop Menagerie and transfer ownership of the volume and its contents to the workspace root's owner (`chown -R <uid>:<gid>`), or use a fresh volume only if no state in `state/menagerie.db` needs to be preserved. |
+| `/var/lib/menagerie belongs to uid N ...` | Stop Menagerie and transfer ownership of the volume and its contents to the workspace root's owner (`chown -R <uid>:<gid>`), or use a fresh volume only if no state in `state/` needs to be preserved. |
 | `/var/lib/menagerie/... is a symbolic link` / `is not a folder` | Replace the invalid entry with a real folder owned by the workspace root's owner. |
-| `... belongs to uid N, but Menagerie runs as uid M` | Stop Menagerie and transfer ownership of `/var/lib/menagerie` and its contents to UID `M` so `state/menagerie.db` is preserved; only recreate the volume if discarding existing Menagerie state is intentional. |
+| `... belongs to uid N, but Menagerie runs as uid M` | Stop Menagerie and transfer ownership of `/var/lib/menagerie` and its contents to UID `M` so `state/menagerie.db` and `state/agent.db` are preserved; only recreate the volume if discarding existing Menagerie state is intentional. |
 | `the configuration in /etc/menagerie/config.yml is not valid` | Check the preceding `menagerie:` log line for the invalid key. |
 
 When either service exits unexpectedly, the container stops with that exit code (`menagerie: <service> stopped (...); stopping the container`) so Docker's restart policy restarts both services together.

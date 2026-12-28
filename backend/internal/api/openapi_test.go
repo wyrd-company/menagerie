@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -10,8 +11,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 type openAPIDoc struct {
@@ -68,14 +71,8 @@ func TestOpenAPIPathsAgreeWithRoutes(t *testing.T) {
 func TestOpenAPIEnumsAgreeWithCode(t *testing.T) {
 	doc := loadOpenAPI(t)
 	schemas := doc.Components.Schemas
-	var ops []string
-	for name := range ContainerOperations(nil, &fakeRuntime{}) {
-		ops = append(ops, name)
-	}
-	// The workflows package registers the interview, apply-branch and delete
-	// operations, and the commits package the commit operation, under
-	// these names; their own tests check that they serve them.
-	ops = append(ops, OperationCreate, OperationUpgrade, OperationApplyBranch, OperationCommit, OperationDelete, OperationApplyPolicies, OperationMoveBackup)
+	// The agent's packages serve the operations, and their own tests check it.
+	ops := slices.Collect(maps.Keys(operations))
 	if a, b := joinSorted(schemas["JobRequest"].Properties["operation"].Enum), joinSorted(ops); a != b {
 		t.Errorf("operations documented %q served %q", a, b)
 	}
@@ -86,10 +83,12 @@ func TestOpenAPIEnumsAgreeWithCode(t *testing.T) {
 	if a, b := joinSorted(schemas["JobLimit"].Properties["scope"].Enum), joinSorted([]string{jobs.ScopeJob, jobs.ScopePhase}); a != b {
 		t.Errorf("limit scopes documented %q code %q", a, b)
 	}
-	if !slices.Contains(schemas["JobError"].Properties["kind"].Examples, jobs.KindTimedOut) {
-		t.Errorf("error kind %s undocumented", jobs.KindTimedOut)
+	for _, kind := range []string{jobs.KindTimedOut, controller.KindAgentRestarted} {
+		if !slices.Contains(schemas["JobError"].Properties["kind"].Examples, kind) {
+			t.Errorf("error kind %s undocumented", kind)
+		}
 	}
-	containers := []string{devcontainer.StateRunning, devcontainer.StateStopped, devcontainer.StateNoContainer, StateNoFolder}
+	containers := []string{devcontainer.StateRunning, devcontainer.StateStopped, devcontainer.StateNoContainer, store.StateNoFolder}
 	if a, b := joinSorted(schemas["Workspace"].Properties["state"].Enum), joinSorted(containers); a != b {
 		t.Errorf("workspace states documented %q code %q", a, b)
 	}

@@ -40,6 +40,20 @@ func TestParseValidDocument(t *testing.T) {
 	}
 }
 
+// Without agents the controller listens for no agent of another host.
+func TestParseAgents(t *testing.T) {
+	cfg, err := Parse([]byte(valid))
+	if err != nil || cfg.Agents != nil {
+		t.Errorf("without the section: %+v, %v", cfg.Agents, err)
+	}
+	for _, address := range []string{":8022", "192.0.2.1:22", "[2001:db8::1]:8022"} {
+		cfg, err := Parse([]byte(valid + "agents:\n  listen: \"" + address + "\"\n"))
+		if err != nil || cfg.Agents.Listen != address {
+			t.Errorf("%s: %+v, %v", address, cfg, err)
+		}
+	}
+}
+
 // workspace-repository is read only by the first-start import, so a
 // document without it is valid.
 func TestTheWorkspaceRepositoryIsOptional(t *testing.T) {
@@ -429,6 +443,11 @@ func TestParseRejects(t *testing.T) {
 		{"dot path", valid + strings.Replace(registryCredentials, "menagerie/registries/ghcr", "menagerie/../ghcr", 1), "registries[0].path \"menagerie/../ghcr\" must be"},
 		{"missing path", valid + strings.Replace(registryCredentials, "      path: menagerie/registries/ghcr\n", "", 1), "registries[0].path is required"},
 		{"unknown registry field", valid + strings.Replace(registryCredentials, "      path: menagerie/registries/ghcr\n", "      path: menagerie/registries/ghcr\n      token: x\n", 1), "registry-credentials.registries[0] has no field token"},
+		{"agents without an address", valid + "agents: {}\n", "agents.listen is required"},
+		{"agents without a port", valid + "agents:\n  listen: 192.0.2.1\n", "agents.listen must be an address with a port"},
+		{"agents with no such port", valid + "agents:\n  listen: \":70000\"\n", "agents.listen must be an address with a port"},
+		{"agents at any port", valid + "agents:\n  listen: \":0\"\n", "agents.listen must be an address with a port"},
+		{"unknown agents field", valid + "agents:\n  port: 8022\n", "agents has no field port"},
 		{"local-env name", valid + "local-env: [TZ, 1LANG]\n", "local-env[1] must be a variable name"},
 		{"local-env with value", valid + "local-env: [TZ=UTC]\n", "local-env[0] must be a variable name"},
 		{"duplicate local-env", valid + "local-env: [TZ, LANG, TZ]\n", "local-env[2] names TZ, as local-env[0] does"},

@@ -11,15 +11,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
 // DefaultCheckWait bounds one version check of a template when the
 // Registry names no CheckWait.
-const DefaultCheckWait = 2 * time.Minute
+const DefaultCheckWait = agentsession.TemplateCheckWait
 
 // checkRun is one version check of a template, which every check of that
 // template asked for while it runs shares.
@@ -35,8 +39,8 @@ type checkRun struct {
 // records its time and reason: the template service's refusal kind, or
 // template-service-unavailable when the service cannot be reached, fails
 // or does not answer within the check's wait. Either way the answer is the
-// template with that record; only a template that is not registered, or
-// Menagerie's data failing, is an error. Two checks of one template at once
+// template with that record. With no eligible host it returns host-unavailable
+// and keeps the previous record. Two checks of one template at once
 // share one run, which a caller that goes away does not end.
 func (r *Registry) CheckVersions(ctx context.Context, id string) (store.Template, error) {
 	r.mu.Lock()
@@ -74,11 +78,20 @@ func (r *Registry) CheckVersions(ctx context.Context, id string) (store.Template
 }
 
 func (r *Registry) checkVersions(ctx context.Context, id string) (store.Template, error) {
+	// Its record relies on the host that answers, whoever asked for the check.
+	ctx = store.Relying(ctx)
 	tpl, err := r.Data.Template(ctx, id)
 	if err != nil {
 		return store.Template{}, err
 	}
-	versions, err := r.Templates.ListVersions(ctx, tpl.Address, requested(tpl.Credential))
+	checks, err := r.Hosts.SelectTemplateHost(ctx, tpl.Credential, tpl.Workspaces, false)
+	if err != nil {
+		return store.Template{}, err
+	}
+	versions, err := checks.ListVersions(ctx, tpl.Address, templatecheck.Requested(tpl.Credential))
+	if hostUnavailable(err) {
+		return store.Template{}, err
+	}
 	// The outcome is recorded even when the check's wait has ended.
 	record := context.WithoutCancel(ctx)
 	if err != nil {
@@ -94,18 +107,29 @@ func (r *Registry) checkVersions(ctx context.Context, id string) (store.Template
 // the wait included. It never quotes the template service's message.
 func CheckFailure(err error) string {
 	var refused *templates.Error
-	if errors.As(err, &refused) && refused.Status < http.StatusInternalServerError {
-		switch refused.Kind {
-		case store.CheckTemplateNotFound, store.CheckTemplateResolve, store.CheckInvalidAddress:
-			return refused.Kind
-		}
+	var remote *agentprotocol.Error
+	var kind string
+	switch {
+	case errors.As(err, &refused) && refused.Status < http.StatusInternalServerError:
+		kind = refused.Kind
+	case errors.As(err, &remote):
+		kind = remote.Kind
+	}
+	switch kind {
+	case store.CheckTemplateNotFound, store.CheckTemplateResolve, store.CheckInvalidAddress:
+		return kind
 	}
 	return store.CheckServiceUnavailable
 }
 
+func hostUnavailable(err error) bool {
+	var refusal *agentprotocol.Error
+	return errors.As(err, &refusal) && refusal.Kind == "host-unavailable"
+}
+
 // Schedule checks every registered template for new versions now, then at
-// each tick, until ctx ends. It logs a failed check, and a moved tag, by
-// the template's id and the failure's kind alone.
+// each tick, until ctx ends. It logs failed checks and moved tags by template
+// ID and logs each host that gave no answer to the round's credential lookup.
 func (r *Registry) Schedule(ctx context.Context, ticks <-chan time.Time, logf func(format string, args ...any)) {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -128,12 +152,17 @@ func (r *Registry) checkAll(ctx context.Context, logf func(format string, args .
 		}
 		return
 	}
+	if slices.ContainsFunc(list, func(tpl store.Template) bool { return tpl.Credential.Key != "" }) {
+		ctx = r.Hosts.CredentialRound(ctx, logf)
+	}
 	for _, tpl := range list {
 		if ctx.Err() != nil {
 			return
 		}
 		checked, err := r.CheckVersions(ctx, tpl.ID)
 		switch {
+		case hostUnavailable(err):
+			// The next scheduled check can use a host that connects meanwhile.
 		case err != nil:
 			if ctx.Err() == nil {
 				logf("menagerie: the version check of template %s failed: %v", tpl.ID, err)
