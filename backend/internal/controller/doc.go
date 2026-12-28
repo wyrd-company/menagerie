@@ -493,6 +493,26 @@
 // workspace that it was asked for: when another has the name by the time that it is sent, it
 // is refused as one for a workspace that is not there.
 //
+// # A host that was an install of its own
+//
+// The hello of such a host names an offer: what managers had registered there. Until that is
+// settled the host has not joined. It is sent no assignments, because the first ones would take
+// the backup repository of every workspace that this controller does not know, and the agent
+// goes on with its own. What it reports is not recorded, so none of its workspaces is found here
+// as a discovery before it is taken with its data. Nothing that a manager asks of it is sent, and
+// policies stay queued. The events of its jobs are taken as those of any host.
+//
+// The offer is taken whole, in the transaction that stores the report of it, or it waits: for a
+// manager when a workspace of another host has the name of one that it brings, and for the
+// operator when the host does not offer the credential of a registration here that its workspaces
+// would use. It is looked at again after each change of the data and while time passes. The ID of
+// the offer says that it was taken, so one that comes again, because its answer was lost, gets
+// the same answer, and what managers have changed since stays. With the answer the host joins:
+// it is sent its assignments, and its next inventory is its first.
+//
+// A hello without an offer ends one that waits: the agent has other data then, as on a new
+// volume, and nothing to hand over.
+//
 // # The database
 //
 // Nothing that happens to a job waits for the database, and a change or a look that
