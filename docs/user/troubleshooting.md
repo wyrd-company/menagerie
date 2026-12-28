@@ -154,6 +154,8 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `workspace-root-unreadable` | The host cannot use its workspace root. See [The workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). |
 | `assignment-outdated` | The host has the workspace in another state than Menagerie's data. Nothing was run. The message says what differs. Wait until the workspace list shows the change, then retry. |
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
+| `unknown-host` | The key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. |
+| `host-in-use` | The host still has a workspace, or it is the host that Menagerie itself runs on, which is neither removed nor replaced. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |
@@ -165,6 +167,8 @@ Menagerie remembers which folder `workspace-root` is and which workspaces were i
 ```text
 menagerie: the workspace root /srv/menagerie/workspaces is another folder than before, and none of the 3 workspaces that were in it has its repository there
 ```
+
+When Menagerie has not recorded the folder yet, as after the loss of its data on this host, the line says that the workspace root `is not known to be this host's`. The same steps help.
 
 This usually means that a disk or share is not mounted, so that Docker made an empty folder in its place. Mount it again, and restart Menagerie so that its container sees the mount. Menagerie then goes on as before.
 
