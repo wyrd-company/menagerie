@@ -88,9 +88,11 @@ func connectAgent(t *testing.T, c *controller.Controller, name string, opts agen
 	controllertest.Complete(t, &opts)
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan struct{})
-	a := agent.New(context.Background(), opts)
+	process, exit := context.WithCancel(context.Background())
+	a := agent.New(process, opts)
 	go func() { defer close(ended); a.Run(ctx, dial) }()
-	stop := func() { cancel(); <-ended }
+	// Its process ends too, so that nothing of it uses the data that are closed next.
+	stop := func() { cancel(); <-ended; exit(); a.Wait() }
 	t.Cleanup(stop)
 	connected := func() bool { return slices.Contains(c.Hosts(), name) }
 	if !await(connected) {

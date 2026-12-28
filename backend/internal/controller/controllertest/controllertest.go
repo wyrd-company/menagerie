@@ -62,7 +62,8 @@ func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *stor
 		t.Fatal(err)
 	}
 	Complete(t, &opts)
-	a := agent.New(ctx, opts)
+	process, exit := context.WithCancel(ctx)
+	a := agent.New(process, opts)
 	agents.Store(c, connected{a, data, opts.Data})
 	var running sync.WaitGroup
 	network.Reach(c)
@@ -70,6 +71,9 @@ func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *stor
 	t.Cleanup(func() {
 		end()
 		running.Wait()
+		// Its process ends too, so that nothing of it uses the data that are closed next.
+		exit()
+		a.Wait()
 		c.Wait()
 		agents.Delete(c)
 	})

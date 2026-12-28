@@ -354,7 +354,7 @@ func (r *rig) startAgent() {
 	ended := make(chan struct{})
 	go func() { defer close(ended); a.Run(process, r.network.Dial) }()
 	manager := r.jobs
-	r.stopAgent = func() { end(); <-ended; manager.Wait(); r.stopAgent = func() {} }
+	r.stopAgent = func() { end(); <-ended; manager.Wait(); a.Wait(); r.stopAgent = func() {} }
 }
 
 type noContainers struct{}

@@ -771,8 +771,9 @@ func TestAReplacementWithoutItsWorkspacesEndsNone(t *testing.T) {
 			controllertest.Complete(t, &opts)
 			ctx, stop := context.WithCancel(context.Background())
 			var running sync.WaitGroup
-			running.Go(func() { agent.New(ctx, opts).Run(ctx, d.Dial) })
-			t.Cleanup(func() { stop(); running.Wait(); _ = held.Close() })
+			a := agent.New(ctx, opts)
+			running.Go(func() { a.Run(ctx, d.Dial) })
+			t.Cleanup(func() { stop(); running.Wait(); a.Wait(); _ = held.Close() })
 
 			var pending []controller.PendingKey
 			if !eventually(func() bool { _, pending = e.list(); return len(pending) == 1 }) {

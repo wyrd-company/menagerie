@@ -809,6 +809,24 @@ func (a *Agent) Look() {
 	}
 }
 
+// Wait waits, once Run has returned and the agent's context has ended, until no look runs any
+// more, so that nothing uses the agent's data. It is for a test: a look at a folder that never
+// answers does not end.
+func (a *Agent) Wait() {
+	for {
+		var running *flight
+		a.looks.mu.Lock()
+		for _, running = range a.looks.flights {
+			break
+		}
+		a.looks.mu.Unlock()
+		if running == nil {
+			return
+		}
+		<-running.done
+	}
+}
+
 // Workspaces are what the agent last found on its host, in name order.
 func (a *Agent) Workspaces() []agentprotocol.ReportedWorkspace {
 	a.looks.mu.Lock()
