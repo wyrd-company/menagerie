@@ -259,7 +259,7 @@ func whyItWaits(now store.Takeover, taken []store.TakenName) string {
 		why = append(why, fmt.Sprintf("a workspace of host %s has the name %s, which a manager has to confirm", n.Host, n.Name))
 	}
 	for _, l := range now.Lacks {
-		why = append(why, fmt.Sprintf("the host does not offer the %s of %s", called(l.Credential), l.Name))
+		why = append(why, fmt.Sprintf("the host does not offer %s, which %s has here", called(l.Credential), l.Name))
 	}
 	if now.Problem != "" {
 		why = append(why, now.Problem)
@@ -548,7 +548,11 @@ func called(of store.Credential) string {
 	if of.IsZero() {
 		return "the credential that its URL chooses"
 	}
-	return "the" + strings.TrimPrefix(gitcreds.Phrase(of), " with")
+	phrase := gitcreds.Phrase(of)
+	if phrase == "" {
+		return "the SSH key that is recorded, which cannot be read"
+	}
+	return "the" + strings.TrimPrefix(phrase, " with")
 }
 
 // takeWorkspace gives a workspace its data on its host. When the host has it here already, what

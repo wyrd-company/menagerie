@@ -10,10 +10,13 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -302,7 +305,14 @@ func TestMain(m *testing.M) {
 	}
 	o.Workspaces, o.Runtime = root, &host{root: root}
 	o.Logf = func(string, ...any) {}
+	full := func(at string) {
+		if of, bytes, _ := strings.Cut(os.Getenv(fullAt), ":"); bytes != "" && of == at {
+			fillsUp(bytes)
+		}
+	}
+	full("")
 	o.reached = func(at string) error {
+		full(at)
 		if at == step {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 			select {}
@@ -311,11 +321,40 @@ func TestMain(m *testing.M) {
 	}
 	_, _, err = Run(context.Background(), o)
 	fmt.Fprintln(os.Stderr, "the start was not killed:", err)
+	if os.Getenv(fullAt) != "" && err == nil {
+		os.Exit(0)
+	}
 	os.Exit(3)
+}
+
+// fullAt has the disk be full once a start comes to a step, "" for from the first on: no file
+// grows beyond these bytes, as step:bytes.
+const fullAt = "MENAGERIE_TEST_FULL_AT"
+
+func fillsUp(bytes string) {
+	limit, err := strconv.ParseUint(bytes, 10, 64)
+	if err != nil {
+		panic(err)
+	}
+	// Without the signal a write fails as on a full disk.
+	signal.Ignore(syscall.SIGXFSZ)
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {
+		panic(err)
+	}
 }
 
 // killedAt starts Menagerie in a process of its own, which is killed at a step.
 func (h *host) killedAt(step string) {
+	h.t.Helper()
+	output, err := h.apart(killAt + "=" + step)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		h.t.Fatalf("a start that is to be killed at %q: %v\n%s", step, err, output)
+	}
+}
+
+// apart starts Menagerie in a process of its own, with this in its environment.
+func (h *host) apart(env ...string) (output []byte, err error) {
 	h.t.Helper()
 	o := h.options("")
 	o.Workspaces, o.Runtime, o.Logf = nil, nil, nil
@@ -327,11 +366,41 @@ func (h *host) killedAt(step string) {
 		h.t.Fatal(err)
 	}
 	command := exec.Command(os.Args[0])
-	command.Env = append(os.Environ(), killAt+"="+step, "MENAGERIE_TEST_OPTIONS="+string(raw), "MENAGERIE_TEST_ROOT="+h.root.Path())
-	output, err := command.CombinedOutput()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-		h.t.Fatalf("a start that is to be killed at %q: %v\n%s", step, err, output)
+	command.Env = slices.Concat(os.Environ(), env, []string{"MENAGERIE_TEST_OPTIONS=" + string(raw), "MENAGERIE_TEST_ROOT=" + h.root.Path()})
+	return command.CombinedOutput()
+}
+
+// TestADiskThatIsFullLosesNothing has the disk be full from a step of the division on, for files of
+// more than each size, so that a write to the copy, to the agent's part or its log, to the
+// database and as each of them is closed fails. Once there is room again the next start completes.
+func TestADiskThatIsFullLosesNothing(t *testing.T) {
+	want := before(t, released(t, "0.6.2-states").controller())
+	for _, step := range []string{"", stepCopied, stepImported, stepWritten} {
+		var failed atomic.Int64
+		t.Run("after "+step, func(t *testing.T) {
+			for _, bytes := range []int{0, 1 << 12, 1 << 14, 1 << 15, 3 << 14, 1 << 16, 5 << 14, 3 << 15, 1 << 17, 3 << 16, 1 << 18} {
+				t.Run(fmt.Sprint(bytes), func(t *testing.T) {
+					t.Parallel()
+					h := released(t, "0.6.2-states")
+					output, err := h.apart(killAt+"=none", fmt.Sprintf("%s=%s:%d", fullAt, step, bytes))
+					var exit *exec.ExitError
+					if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 3) {
+						t.Fatalf("the start ends with %v\n%s", err, output)
+					}
+					if err != nil {
+						failed.Add(1)
+						t.Logf("%s", output)
+					}
+					if err := h.started("").close(); err != nil {
+						t.Fatal(err)
+					}
+					h.divided(want)
+				})
+			}
+		})
+		if n := failed.Load(); n < 3 {
+			t.Errorf("only %d starts failed after %q", n, step)
+		}
 	}
 }
 

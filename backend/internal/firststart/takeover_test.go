@@ -24,6 +24,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -40,7 +41,7 @@ const called = "heron"
 type joining struct {
 	Controller, Agent, Root string
 	Records                 Records
-	Dial                    struct{ Address, HostKey, Key string }
+	Dial                    struct{ Address, HostKey, Key, Name string }
 	// KillAt is the step at which it is killed.
 	KillAt string
 }
@@ -69,12 +70,12 @@ func joins(raw string) error {
 	if err != nil {
 		return err
 	}
-	dial, err := agentsession.Enroll(agentsession.SSH{Address: j.Dial.Address, HostKey: j.Dial.HostKey, Name: called}, j.Dial.Key, logf)
+	dial, err := agentsession.Enroll(agentsession.SSH{Address: j.Dial.Address, HostKey: j.Dial.HostKey, Name: j.Dial.Name}, j.Dial.Key, logf)
 	if err != nil {
 		return err
 	}
 	fmt.Println("hands something over:", offer != nil)
-	agent.New(ctx, agent.Options{Data: held, HandOver: offer, HostRequests: agent.HostRequests{Root: root, Status: stopped{}}, Jobs: jobs.NewManager(ctx, jobs.Options{}),
+	agent.New(ctx, agent.Options{Data: held, HandOver: offer, HostRequests: agent.HostRequests{Root: root, Status: stopped{}, Credentials: apps{}}, Jobs: jobs.NewManager(ctx, jobs.Options{}),
 		Host: func() agentprotocol.Host {
 			return agentprotocol.Host{MenagerieVersion: "1.0.0", Architecture: "amd64", WorkspaceRoot: root.Path()}
 		}, Logf: logf}).Run(ctx, dial.Dial)
@@ -86,6 +87,12 @@ type stopped struct{}
 func (stopped) Status(context.Context, string) (devcontainer.Status, error) {
 	return devcontainer.Status{State: devcontainer.StateNoContainer}, nil
 }
+
+// apps are the credentials of the host.
+type apps struct{}
+
+func (apps) AppChoices() []gitcreds.App                   { return []gitcreds.App{{Name: "sample-org"}} }
+func (apps) Keys(context.Context) ([]gitcreds.Key, error) { return nil, nil }
 
 // process is an agent that runs.
 type process struct {
@@ -117,7 +124,7 @@ func (p *process) kill() {
 func (h *host) joins(to *elsewhere, killAt string) *process {
 	h.t.Helper()
 	j := joining{Controller: h.controller(), Agent: h.agent(), Root: h.root.Path(), Records: h.records, KillAt: killAt}
-	j.Dial.Address, j.Dial.HostKey, j.Dial.Key = to.wire.address(), to.fingerprint, filepath.Join(h.state, "agent-key")
+	j.Dial.Address, j.Dial.HostKey, j.Dial.Key, j.Dial.Name = to.wire.address(), to.fingerprint, filepath.Join(h.state, "agent-key"), to.name
 	raw, err := json.Marshal(j)
 	if err != nil {
 		h.t.Fatal(err)
@@ -154,7 +161,9 @@ func (p *process) killed(t *testing.T) {
 // elsewhere is the controller of the install that becomes an agent.
 type elsewhere struct {
 	*testing.T
-	dir         string
+	dir string
+	// name is what the install calls itself there.
+	name        string
 	wire        *wire
 	fingerprint string
 	decided     *store.Store
@@ -164,7 +173,13 @@ type elsewhere struct {
 
 func newElsewhere(t *testing.T) *elsewhere {
 	t.Helper()
-	e := &elsewhere{T: t, dir: t.TempDir(), wire: newWire(t)}
+	return elsewhereIn(t, t.TempDir(), called)
+}
+
+// elsewhereIn is a controller on the data in a folder.
+func elsewhereIn(t *testing.T, dir, name string) *elsewhere {
+	t.Helper()
+	e := &elsewhere{T: t, dir: dir, name: name, wire: newWire(t)}
 	e.starts()
 	t.Cleanup(func() { e.stops() })
 	return e
@@ -232,7 +247,7 @@ func (e *elsewhere) approves() {
 		}
 		return key != ""
 	})
-	if err := e.hosts.Approve(e.Context(), called, key); err != nil {
+	if err := e.hosts.Approve(e.Context(), e.name, key); err != nil {
 		e.Fatal(err)
 	}
 }
@@ -263,7 +278,7 @@ func (e *elsewhere) takeover() *controller.HostTakeover {
 		e.Fatal(err)
 	}
 	for _, h := range hosts {
-		if h.Name == called {
+		if h.Name == e.name {
 			return h.Takeover
 		}
 	}
@@ -658,7 +673,7 @@ func (e *elsewhere) enrolled() (out []controller.EnrolledHost) {
 	if err != nil {
 		e.Fatal(err)
 	}
-	return slices.DeleteFunc(hosts, func(h controller.EnrolledHost) bool { return h.Name != called })
+	return slices.DeleteFunc(hosts, func(h controller.EnrolledHost) bool { return h.Name != e.name })
 }
 
 // of is the host that has a name.
@@ -675,7 +690,7 @@ func (e *elsewhere) awaitInventory() {
 	e.Helper()
 	ctx, stop := context.WithTimeout(e.Context(), 30*time.Second)
 	defer stop()
-	if err := e.hosts.AwaitInventory(ctx, called); err != nil {
+	if err := e.hosts.AwaitInventory(ctx, e.name); err != nil {
 		e.Fatalf("the host has no inventory: %v", err)
 	}
 }
@@ -685,5 +700,269 @@ func (e *elsewhere) unbacked(name string) {
 	e.Helper()
 	if _, has, err := e.decided.WorkspaceBackupRepository(e.Context(), name); err != nil || has {
 		e.Errorf("%s has a backup repository: %t, %v", name, has, err)
+	}
+}
+
+// offers is the offer that agent.db has, "" for none.
+func (h *host) offers() (id string) {
+	h.t.Helper()
+	db := open(h.t, h.agent())
+	defer db.Close()
+	if err := db.QueryRow(`SELECT coalesce(offer, '') FROM host`).Scan(&id); err != nil {
+		h.t.Fatal(err)
+	}
+	return id
+}
+
+// TestAnAgentAloneStopsWhereSomethingWouldBeLost has the three kinds of data with which a start of
+// an agent stops. Each message names a way out, and each way out works.
+func TestAnAgentAloneStopsWhereSomethingWouldBeLost(t *testing.T) {
+	t.Run("its database has the workspaces of other hosts", func(t *testing.T) {
+		h := both(t)
+		h.split(h.approves("heron"))
+		decided, err := h.controllerAlone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(decided.Update(t.Context(), func(tx *store.Tx) error { return tx.AddWorkspace("elsewhere", "heron") }), decided.Close()); err != nil {
+			t.Fatal(err)
+		}
+		was := h.files()
+		if held, _, err := h.becomesAgent(); err == nil || !all(err.Error(), []string{h.controller(), "of other hosts, heron", "with oidc and without controller", "a data volume of its own", "nothing was changed"}) {
+			t.Errorf("the start comes to %v, %v", held, err)
+		}
+		compare(t, h.files(), was)
+		// The first way out.
+		if err := h.started("").close(); err != nil {
+			t.Error(err)
+		}
+		// The second one: the agent is told which workspaces it has by the controller.
+		own := newHost(t)
+		own.root = h.root
+		if _, offer, err := own.becomesAgent(); err != nil || offer != nil {
+			t.Errorf("an agent with data of its own hands over %+v, %v", offer, err)
+		}
+	})
+	t.Run("other hosts without workspaces are no obstacle", func(t *testing.T) {
+		h := both(t)
+		h.split(h.approves("heron"))
+		held, offer, err := h.becomesAgent()
+		if err != nil || offer == nil || len(offer.Offer.Workspaces) == 0 {
+			t.Fatalf("it hands over %+v, %v", offer, err)
+		}
+		_ = held.Close()
+	})
+
+	// lost has an install whose offer waits, and whose database somebody removes.
+	lost := func(t *testing.T) (h *host, e *elsewhere, was facts, copied string) {
+		h, e = install(t), newElsewhere(t)
+		was = before(t, h.controller())
+		h.joins(e, stepOffered).killed(t)
+		copied = filepath.Join(t.TempDir(), "copy.db")
+		for _, of := range []string{"", "-wal"} {
+			if _, err := os.Stat(h.controller() + of); err == nil {
+				h.copy(h.controller()+of, copied+of)
+			}
+		}
+		h.removes(h.controller())
+		files, offer := slices.Sorted(maps.Keys(h.files())), h.offers()
+		if _, _, err := h.becomesAgent(); err == nil || !all(err.Error(), []string{"still to be handed over", h.controller() + " is gone", "from a backup", h.controller() + ".before-split", "move " + h.agent() + " away", "without their backup repositories", "nothing was changed"}) {
+			t.Fatalf("the start comes to %v", err)
+		}
+		if now := slices.Sorted(maps.Keys(h.files())); !slices.Equal(now, files) || h.offers() != offer {
+			t.Errorf("the start leaves %v with the offer %q, and before %v with %q", now, h.offers(), files, offer)
+		}
+		return h, e, was, copied
+	}
+	joined := func(e *elsewhere, h *host) {
+		e.Helper()
+		h.joins(e, "")
+		e.approves()
+		e.eventually("the offer is settled", e.settled)
+		e.awaitInventory()
+		e.eventually("nothing is left to do", func() bool { return h.finds() == "missing, no offer" })
+	}
+	t.Run("the database is put back", func(t *testing.T) {
+		t.Parallel()
+		h, e, was, copied := lost(t)
+		id := h.offers()
+		for _, of := range []string{"", "-wal"} {
+			if _, err := os.Stat(copied + of); err == nil {
+				h.copy(copied+of, h.controller()+of)
+			}
+		}
+		joined(e, h)
+		if now := e.takeover(); now.Offer != id {
+			t.Errorf("another offer is taken: %s, not %s", now.Offer, id)
+		} else {
+			e.joined(h, was, *now.Report)
+		}
+	})
+	t.Run("the copy of the earlier release is used", func(t *testing.T) {
+		t.Parallel()
+		h, e, was, _ := lost(t)
+		h.copy(h.controller()+".before-split", h.controller())
+		joined(e, h)
+		e.joined(h, was, *e.takeover().Report)
+	})
+	t.Run("there is neither", func(t *testing.T) {
+		t.Parallel()
+		h, e, _, _ := lost(t)
+		if err := os.Rename(h.agent(), h.agent()+".old"); err != nil {
+			t.Fatal(err)
+		}
+		h.removeAgent()
+		h.joins(e, "")
+		e.approves()
+		e.awaitInventory()
+		for _, name := range []string{"bound", "failed", "retiring", "unbacked"} {
+			if on := e.of(name); on != called {
+				t.Errorf("%s is on %q", name, on)
+			}
+			e.unbacked(name)
+		}
+		if e.takeover() != nil {
+			t.Errorf("something is taken over: %+v", e.takeover())
+		}
+	})
+}
+
+// TestAnInstallThatWasTakenOverCanGoBack goes back in each way, and then joins once more.
+func TestAnInstallThatWasTakenOverCanGoBack(t *testing.T) {
+	// takenOver is an install that the controller has.
+	takenOver := func(t *testing.T) (*host, *elsewhere, facts) {
+		h, e := install(t), newElsewhere(t)
+		was := before(t, h.controller())
+		p := h.joins(e, "")
+		e.approves()
+		e.eventually("the offer is settled", e.settled)
+		e.awaitInventory()
+		e.eventually("nothing is left to do", func() bool { return h.finds() == "missing, no offer" })
+		p.kill()
+		return h, e, was
+	}
+	again := func(e *elsewhere, h *host, first string) store.TakeoverReport {
+		e.Helper()
+		h.joins(e, "")
+		e.eventually("the install joins again", func() bool { return e.settled() && e.takeover().Offer != first })
+		e.eventually("nothing is left to do", func() bool { return h.finds() == "missing, no offer" })
+		return *e.takeover().Report
+	}
+	t.Run("before it was taken over", func(t *testing.T) {
+		t.Parallel()
+		h, e := install(t), newElsewhere(t)
+		was := before(t, h.controller())
+		h.joins(e, stepOffered).killed(t)
+		first := h.offers()
+		if err := h.started("").close(); err != nil {
+			t.Fatal(err)
+		}
+		if id := h.offers(); id != "" {
+			t.Errorf("an install of its own still hands over %s", id)
+		}
+		compare(t, after(t, h), was)
+		h.joins(e, stepOffered).killed(t)
+		if id := h.offers(); id == "" || id == first {
+			t.Errorf("it hands over %q, after %q", id, first)
+		}
+	})
+	t.Run("to this release with both roles", func(t *testing.T) {
+		t.Parallel()
+		h, e, was := takenOver(t)
+		if err := os.Rename(h.controller()+".taken-over", h.controller()); err != nil {
+			t.Fatal(err)
+		}
+		d := h.started("")
+		if err := d.decided.Update(t.Context(), func(tx *store.Tx) error { return tx.SetWorkspaceBackupRepository("bound", "other") }); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.close(); err != nil {
+			t.Fatal(err)
+		}
+		was["workspace bound"] = strings.Replace(was["workspace bound"], "backups", "other", 1)
+		compare(t, afterButApplied(t, h), withoutApplied(was))
+		// The controller still has the same workspaces. What was decided of them here stays.
+		report := again(e, h, e.takeover().Offer)
+		if len(report.Workspaces) != 7 || len(report.Replaced) != 0 || len(report.Kept) != 1 || !strings.Contains(report.Kept[0].Message, "Workspace bound was here already and keeps it. This host had Other.") {
+			t.Errorf("the report is %+v", report)
+		}
+		if b, _, err := e.decided.WorkspaceBackupRepository(t.Context(), "bound"); err != nil || b.ID != "backups" {
+			t.Errorf("bound backs up to %+v, %v", b, err)
+		}
+	})
+	t.Run("to the earlier release", func(t *testing.T) {
+		t.Parallel()
+		h, e, was := takenOver(t)
+		h.copy(h.controller()+".before-split", h.controller())
+		compare(t, before(t, h.controller()), was)
+		// That release goes on for a while.
+		db := open(t, h.controller())
+		for _, change := range []string{`UPDATE workspaces SET backup_repository = 'other' WHERE name = 'bound'`, `INSERT INTO workspaces (name, backup_repository) VALUES ('later', 'backups')`,
+			`DELETE FROM workspace_policies WHERE workspace = 'unbacked'`, `DELETE FROM workspaces WHERE name = 'unbacked'`} {
+			if _, err := db.Exec(change); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := errors.Join(db.Close(), os.RemoveAll(h.folder("unbacked"))); err != nil {
+			t.Fatal(err)
+		}
+		h.folders("later")
+		report := again(e, h, e.takeover().Offer)
+		if len(report.Workspaces) != 7 || !slices.Contains(report.Workspaces, "later") || len(report.Replaced) != 6 {
+			t.Errorf("the report is %+v", report)
+		}
+		for name, id := range map[string]string{"bound": "other", "later": "backups"} {
+			if b, _, err := e.decided.WorkspaceBackupRepository(t.Context(), name); err != nil || b.ID != id {
+				t.Errorf("%s backs up to %+v, %v", name, b, err)
+			}
+		}
+		e.eventually("the workspace that was deleted meanwhile is gone", func() bool { return e.of("unbacked") == "" })
+		if n := len(e.takeover().Report.Templates); n != 0 {
+			t.Errorf("%d templates are taken again", n)
+		}
+	})
+}
+
+// afterButApplied and withoutApplied are the facts but for the selection revision that a binding
+// has, and an unfinished create's folder, which an agent finds out by itself.
+func afterButApplied(t testing.TB, h *host) facts { return withoutApplied(after(t, h)) }
+
+func withoutApplied(f facts) facts {
+	out := maps.Clone(f)
+	maps.DeleteFunc(out, func(key, _ string) bool { return strings.HasPrefix(key, "held ") })
+	return out
+}
+
+// TestAnInstallThatIsSplitByACopyIsTheSame copies the data of an install with both roles for its
+// two halves. The controller has the host as its own before it, and the agent hands over what the
+// controller has already.
+func TestAnInstallThatIsSplitByACopyIsTheSame(t *testing.T) {
+	t.Parallel()
+	h := both(t)
+	dir := t.TempDir()
+	for name := range h.files() {
+		h.copy(filepath.Join(h.state, name), filepath.Join(dir, name))
+	}
+	e := elsewhereIn(t, dir, "crane")
+	// The create that had not finished is over, and its folder is found.
+	ids := func() facts {
+		return ids(t, e.path(), `SELECT name, id || host FROM workspaces WHERE name != 'creating'`)
+	}
+	was := ids()
+	h.joins(e, "")
+	e.approves()
+	e.eventually("the offer is settled", e.settled)
+	e.awaitInventory()
+	if report := e.takeover().Report; len(report.Workspaces) != 7 || len(report.Replaced)+len(report.Kept)+len(report.Templates)+len(report.BackupRepositories)+len(report.NameTaken) != 0 || report.PolicySettings {
+		t.Errorf("the report is %+v", report)
+	}
+	compare(t, ids(), was)
+	// The controller keeps that the host was its own, so it does not take it back.
+	if is := e.enrolled(); len(is) != 1 || is[0].Own || !is[0].WasOwn {
+		t.Errorf("the host is %+v", is)
+	}
+	e.stops()
+	if _, _, err := Run(t.Context(), Options{Controller: e.path(), Agent: filepath.Join(dir, "agent.db"), Runtime: h, Workspaces: h.root, Records: h.records, Logf: t.Logf}); err == nil || !strings.Contains(err.Error(), "the host crane has an agent of its own") {
+		t.Errorf("a start with both roles comes to %v", err)
 	}
 }

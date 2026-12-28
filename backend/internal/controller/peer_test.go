@@ -73,6 +73,8 @@ func (r *rig) peerOn(host string) *peer {
 						return agentprotocol.AssignResult{Revision: assign.Revision}, nil
 					}
 					if _, ok := params.(agentprotocol.Credentials); ok {
+						p.mu.Lock()
+						defer p.mu.Unlock()
 						return p.offers, nil
 					}
 					if p.quiet {
