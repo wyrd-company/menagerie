@@ -1,3 +1,4 @@
+import { hostErrorMessage } from "../hosts/hostErrors.ts";
 import { useEffect, useRef, useState } from "react";
 import type { ApplyReply } from "../api/types.ts";
 import { own } from "../own.ts";
@@ -115,7 +116,11 @@ export function JobConsole({ view, onReconnect, heading }: Props) {
           {view.state === "failed" ? <p className="outcome-title">Failed.</p> : null}
           {error ? (
             <p className="outcome-error">
-              <span className="mono">{error.kind}</span> {error.message}
+              {hostErrorMessage(error.kind) ?? (
+                <>
+                  <span className="mono">{error.kind}</span> {error.message}
+                </>
+              )}
             </p>
           ) : null}
           {view.result?.apply ? <ApplySummary apply={view.result.apply} /> : null}

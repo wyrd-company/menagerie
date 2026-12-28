@@ -1,5 +1,3 @@
-// A commit job starts from the schedule or a workspace's socket, not from a
-// button: the list and the console still name it.
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../api/types.ts";
@@ -28,6 +26,25 @@ describe("a commit job", () => {
   it("is named in the console", () => {
     render(<JobConsole view={{ ...initialJobView, job }} onReconnect={() => {}} />);
     expect(screen.getByRole("heading", { name: /^Commit sample$/ })).toBeInTheDocument();
+  });
+
+  it("explains when another host kept a workspace name", () => {
+    render(
+      <JobConsole
+        view={{
+          ...initialJobView,
+          state: "failed",
+          job: {
+            ...job,
+            state: "failed",
+            error: { kind: "name-taken", message: "takeover result" },
+          },
+        }}
+        onReconnect={() => {}}
+      />,
+    );
+    expect(screen.getByText(/another host has a workspace with that name/i)).toBeVisible();
+    expect(screen.queryByText("name-taken")).not.toBeInTheDocument();
   });
 
   it("is named on its workspace's row", async () => {

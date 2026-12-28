@@ -1,3 +1,4 @@
+import { hostErrorMessage } from "../hosts/hostErrors.ts";
 import { useCallback, useEffect, useState } from "react";
 import {
   ApiError,
@@ -171,7 +172,10 @@ export function WorkspaceList({
       setTokens((t) => ({ ...t, [workspace]: token }));
     } catch (e) {
       const err = e instanceof ApiError ? e : new ApiError(0, null, String(e));
-      setRowErrors((r) => ({ ...r, [workspace]: { message: err.message } }));
+      setRowErrors((r) => ({
+        ...r,
+        [workspace]: { message: hostErrorMessage(err.kind) ?? err.message },
+      }));
     } finally {
       setMinting(({ [workspace]: _, ...rest }) => rest);
     }
@@ -226,7 +230,7 @@ export function WorkspaceList({
       navigate(paths.list(job.jobId, hostFilter ?? undefined));
     } catch (e) {
       const err = e instanceof ApiError ? e : new ApiError(0, null, String(e));
-      const rowError: RowError = { message: err.message };
+      const rowError: RowError = { message: hostErrorMessage(err.kind) ?? err.message };
       if (err.body?.activeJobId) rowError.activeJobId = err.body.activeJobId;
       setRowErrors((r) => ({ ...r, [workspace]: rowError }));
     } finally {

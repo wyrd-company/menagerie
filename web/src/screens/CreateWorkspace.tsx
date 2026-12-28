@@ -1,3 +1,4 @@
+import { hostErrorMessage } from "../hosts/hostErrors.ts";
 import { useState, useEffect, type FormEvent } from "react";
 import {
   ApiError,
@@ -396,7 +397,7 @@ function StartCreate({
       </fieldset>
       {error ? (
         <div className="notice notice-bad" role="alert">
-          <p>{error.message}</p>
+          <p>{hostErrorMessage(error.kind) ?? error.message}</p>
           {error.body?.activeJobId ? (
             <Link href={paths.list(error.body.activeJobId)}>Show the running job</Link>
           ) : null}

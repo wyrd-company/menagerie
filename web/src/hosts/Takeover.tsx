@@ -3,6 +3,7 @@ import { ApiError, confirmTakeover, startJob } from "../api/client.ts";
 import type { Host, Takeover, TakeoverContents, TakenName } from "../api/types.ts";
 import { navigate, paths } from "../router.ts";
 import { Link } from "../ui/Link.tsx";
+import { hostErrorMessage } from "./hostErrors.ts";
 import { ReportTime, hostCanWork } from "./HostStatus.tsx";
 
 type Waiting = Extract<Takeover, { state: "waiting" }>;
@@ -54,13 +55,7 @@ export function TakeoverWaiting({
         nameTaken.map((taken) => taken.name),
       );
     } catch (e) {
-      if (e instanceof ApiError && e.kind === "takeover-changed") {
-        setFailure("More names are taken. Read the updated list before confirming.");
-      } else if (e instanceof ApiError && e.kind === "unknown-offer") {
-        setFailure("This host's takeover changed. Read the updated details before confirming.");
-      } else {
-        setFailure(e instanceof Error ? e.message : String(e));
-      }
+      setFailure(e instanceof ApiError ? (hostErrorMessage(e.kind) ?? e.message) : String(e));
     } finally {
       await refresh();
       inFlight.current = false;
@@ -361,7 +356,7 @@ function useHostJob() {
 function JobError({ error }: { error: ApiError | null }) {
   return error ? (
     <p className="form-error" role="alert">
-      {error.message}
+      {hostErrorMessage(error.kind) ?? error.message}
       {error.body?.activeJobId ? (
         <>
           {" "}
