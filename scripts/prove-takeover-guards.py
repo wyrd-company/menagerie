@@ -69,7 +69,7 @@ MUTANTS = [
     ("which-has-ended-before-the-host-joins", OFFERS, "\tover.Wait()\n", "", STOPPED),
     ("and-says-why", "backend/internal/jobs/limits.go", "\tcase err != nil && j.stopped != nil:\n", "\tcase false && err != nil && j.stopped != nil:\n", "TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn"),
     ("a-failure-is-no-answer", OFFERS, "\t\tcase <-time.After(offerAgain):\n", "\t\tcase <-time.After(offerAgain):\n\t\t\treturn false\n", MADE),
-    ("an-answer-that-is-not-stored-is-none", OFFERS, "\t}); err != nil {\n\t\treturn false\n\t}\n\ta.mu.Lock()\n", "\t}); false && err != nil {\n\t\treturn false\n\t}\n\ta.mu.Lock()\n", MADE),
+    ("an-answer-that-is-not-stored-is-none", OFFERS, "\t}); err != nil {\n\t\treturn false\n\t}\n\t// A job that begins", "\t}); false && err != nil {\n\t\treturn false\n\t}\n\t// A job that begins", MADE),
     # The controller takes it once.
     ("a-taken-offer-is-answered-again", TAKES, "before.Offer == p.OfferID && before.Report != nil {", "before.Offer == p.OfferID && before.Report != nil && false {", ONCE),
     ("only-the-key-of-the-host-offers", TAKES, "err != nil || !speaks {\n\t\t\t\t\treturn err\n\t\t\t\t}\n\t\t\t\tnow, taken", "err != nil {\n\t\t\t\t\treturn err\n\t\t\t\t}\n\t\t\t\tspeaks = true\n\t\t\t\tnow, taken", "TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts"),

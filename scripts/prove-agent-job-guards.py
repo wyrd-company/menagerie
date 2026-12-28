@@ -156,7 +156,7 @@ MUTANTS = [
     ("shown-with-its-first-event", COMMANDS, "\t_, known := job.look()\n\treturn job, known\n", "\t_, _ = job.look()\n\treturn job, true\n", "TestALostStartRunsOnce"),
     ("the-active-job-has-not-ended", COMMANDS, "known && !snap.State.Terminal() &&", "known &&", "TestAJobIsShownAsItsAgentHasIt"),
     ("the-active-job-is-read-once", COMMANDS, "active, ok = snap, true", "active, ok = job.Snapshot(), true", "TestTheActiveJobIsUnfinished"),
-    ("the-active-job-is-looked-for-in-its-workspace", COMMANDS, "return job.workspace == workspace", "return true", "TestTheActiveJobIsLookedForInItsWorkspaceAlone"),
+    ("the-active-job-is-looked-for-in-its-workspace", COMMANDS, "return job.host == host && job.workspace == workspace", "return true", "TestTheActiveJobIsLookedForInItsWorkspaceAlone"),
     ("the-newest-job-is-the-active-one", COMMANDS, "b.CreatedAt.Compare(a.CreatedAt)", "a.CreatedAt.Compare(b.CreatedAt)", "TestTheNewestUnfinishedJobIsTheActiveOne"),
     # What is queued.
     ("policies-are-tried-after-a-job", LIFE, "\tif to.over() && !from.over() || from == toldEnded && to == gone {\n", "\tif from == toldEnded && to == gone {\n", TABLE),
