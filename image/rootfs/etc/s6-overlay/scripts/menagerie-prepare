@@ -9,9 +9,16 @@
 # both stay reachable. The template service never talks to Docker: its
 # groups add only the Wyrwood directory's, for Toha's ssh transport. A
 # root-owned workspace root keeps the services root.
+#
+# A controller that is no agent has no workspace root, no Docker socket and
+# no Wyrwood directory. Its one service runs as the owner of the data volume,
+# or as a user of its own for a volume that is new, in no other group and
+# never as root. The template service does not run beside it.
 set -eu
 config=/etc/menagerie/config.yml
 data=/var/lib/menagerie
+# The user and group of a controller alone whose data volume is new.
+controller_id=10001
 fail() {
   echo "menagerie: $1" >&2
   exit 1
@@ -20,13 +27,28 @@ fail() {
 # A restarted container may keep /run: clear the previous stop's marker.
 rm -rf /run/menagerie-stopping
 
-root=$(/usr/local/bin/menagerie -config "$config" -print-workspace-root) || fail "the configuration in $config is not valid"
+roles=$(/usr/local/bin/menagerie -config "$config" -print-roles) || fail "the configuration in $config is not valid"
+root=$(/usr/local/bin/menagerie -config "$config" -print-workspace-root)
 wyrwood=$(/usr/local/bin/menagerie -config "$config" -print-wyrwood-directory)
-[ -d "$root" ] || fail "the workspace root $root is not mounted"
-# The configured paths may be symbolic links, like any mounted path; the
-# identity is their target's.
-uid=$(stat -L -c %u "$root")
-gid=$(stat -L -c %g "$root")
+case " $roles " in
+  *" agent "*)
+    [ -d "$root" ] || fail "the workspace root $root is not mounted"
+    # The configured paths may be symbolic links, like any mounted path; the
+    # identity is their target's.
+    uid=$(stat -L -c %u "$root")
+    gid=$(stat -L -c %g "$root")
+    ;;
+  *)
+    uid=0
+    if [ -d "$data" ]; then
+      uid=$(stat -c %u "$data")
+      gid=$(stat -c %g "$data")
+    fi
+    if [ "$uid" = 0 ]; then
+      uid=$controller_id gid=$controller_id
+    fi
+    ;;
+esac
 
 # with_group LIST PATH prints LIST with PATH's group added once.
 with_group() {
@@ -37,10 +59,13 @@ with_group() {
   group=$(stat -L -c %g "$2")
   case ",$1," in *",$group,"*) echo "$1" ;; *) echo "$1,$group" ;; esac
 }
-socket=/var/run/docker.sock
-case "${DOCKER_HOST:-}" in unix://*) socket=${DOCKER_HOST#unix://} ;; esac
-template_groups=$(with_group "$gid" "$wyrwood")
-groups=$(with_group "$template_groups" "$socket")
+template_groups=$gid groups=$gid
+if [ -n "$root" ]; then
+  socket=/var/run/docker.sock
+  case "${DOCKER_HOST:-}" in unix://*) socket=${DOCKER_HOST#unix://} ;; esac
+  template_groups=$(with_group "$gid" "$wyrwood")
+  groups=$(with_group "$template_groups" "$socket")
+fi
 
 if [ "$uid" = 0 ]; then
   user=root home=/root
@@ -59,7 +84,7 @@ fi
 # workspace service's database in the data volume. menagerie-folders checks each through a descriptor opened without
 # following links, refuses data another uid wrote, and gives only the
 # checked folders themselves to the user.
-/usr/local/bin/menagerie-folders -uid "$uid" -gid "$gid" -root "$root" || exit 1
+/usr/local/bin/menagerie-folders -uid "$uid" -gid "$gid" ${root:+-root "$root"} || exit 1
 
 # The template service's groups are the fewer; the workspace service's add
 # to them.
@@ -67,6 +92,7 @@ fi
   fail "$config is not readable by uid $uid"
 
 cat >/run/menagerie-identity <<IDENTITY
+roles="$roles"
 uid=$uid
 gid=$gid
 groups=$groups
@@ -74,4 +100,8 @@ template_groups=$template_groups
 user=$user
 home=$home
 IDENTITY
-echo "menagerie: services run as $user (uid $uid, gid $gid, groups $groups), the owner of $root; the template service has groups $template_groups"
+if [ -n "$root" ]; then
+  echo "menagerie: services run as $user (uid $uid, gid $gid, groups $groups), the owner of $root; the template service has groups $template_groups"
+else
+  echo "menagerie: the controller runs as $user (uid $uid, gid $gid), with no Docker socket, Wyrwood socket or template service"
+fi
