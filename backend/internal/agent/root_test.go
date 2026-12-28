@@ -187,9 +187,18 @@ func TestTheFileIsRemovedFromTheHostsOwnRoot(t *testing.T) {
 
 // TestAProcessThatStartsWithoutItsRootConcludesNothing has another folder in the place of the
 // workspace root as the agent's process starts, whose data know the folders and, after the
-// first start of this release, no root yet.
+// first start of this release, no root yet. It is empty, or Docker has made the sources of bind
+// mounts in it, for containers that it started again before.
 func TestAProcessThatStartsWithoutItsRootConcludesNothing(t *testing.T) {
-	for name, seen := range map[string]bool{"a root that was seen": true, "none yet": false} {
+	for name, c := range map[string]struct {
+		seen   bool
+		docker []string
+	}{
+		"a root that was seen": {true, nil},
+		"none yet":             {false, nil},
+		"a root that was seen, and folders of Docker's": {true, []string{"alpha/.git", "held"}},
+		"none yet, and folders of Docker's":             {false, []string{"alpha/.git", "held"}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			var back func()
 			inBubble(t, none, func(r *rig) {
@@ -203,13 +212,16 @@ func TestAProcessThatStartsWithoutItsRootConcludesNothing(t *testing.T) {
 			}, func(r *rig) {
 				r.makes("alpha")
 				r.assigned(assignment("alpha"))
-				if seen {
+				if c.seen {
 					if _, err := r.data.See(context.Background(), r.root); err != nil {
 						r.Fatal(err)
 					}
 				}
 				r.ok(r.data.Update(context.Background(), func(tx *agentstore.Tx) error { return tx.HasFolder("alpha") }), r.data.HoldName(context.Background(), "held", "held", "a", true))
 				back = r.replaced()
+				for _, name := range c.docker {
+					r.ok(os.MkdirAll(r.folder(name), 0o755))
+				}
 			})
 		})
 	}
