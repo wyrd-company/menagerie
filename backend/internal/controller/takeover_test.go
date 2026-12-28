@@ -1001,6 +1001,52 @@ func TestAConfirmationIsOfOneOffer(t *testing.T) {
 	})
 }
 
+// TestWhatIsACopy has each thing that a host and the data can have of a name.
+func TestWhatIsACopy(t *testing.T) {
+	for name, c := range map[string]struct {
+		state, on string
+		is        bool
+	}{
+		"a folder whose name another host has": {store.StateRunning, "site-c", true},
+		"without a container":                  {store.StateNoContainer, "site-c", true},
+		"its folder is gone":                   {store.StateNoFolder, "site-c", false},
+		"the host has nothing of it":           {"", "site-c", false},
+		"it is the host's own workspace":       {store.StateRunning, "site-b", false},
+		"nobody has the name":                  {store.StateRunning, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				if err := errors.Join(r.data.AddHost(r.Context(), "site-b"), r.data.AddHost(r.Context(), "site-c")); err != nil {
+					r.Fatal(err)
+				}
+				r.changes(func(tx *store.Tx) error {
+					if c.state != "" {
+						if err := tx.SetReport("site-b", "alpha", store.Report{State: c.state}); err != nil {
+							return err
+						}
+					}
+					if c.on != "" {
+						return tx.AddWorkspace("alpha", c.on)
+					}
+					return nil
+				})
+				r.changes(func(tx *store.Tx) error {
+					id, err := tx.WorkspaceID("alpha")
+					if err != nil {
+						return err
+					}
+					holder, err := controller.Copy(tx, "site-b", "alpha")
+					var refusal *agentprotocol.Error
+					if c.is != (err == nil) || c.is && holder != id || !c.is && (!errors.As(err, &refusal) || refusal.Kind != controller.KindUnknownCopy) {
+						r.Errorf("it is of %q, %v, and %q has the name", holder, err, id)
+					}
+					return nil
+				})
+			})
+		})
+	}
+}
+
 // removal asks for the removal of the folder alpha of a host.
 func (r *rig) removal(host string) (hears chan error) {
 	hears = make(chan error, 1)
@@ -1054,8 +1100,14 @@ func TestARemovalIsSentOnlyWhileTheNameIsAnothers(t *testing.T) {
 				p.returns()
 				if !c.sent {
 					p.idle()
-					if err := <-hears; err == nil {
-						r.Error("the removal is said to run")
+					time.Sleep(time.Minute)
+					select {
+					case err := <-hears:
+						if err == nil {
+							r.Error("the removal is said to run")
+						}
+					default:
+						r.Error("whoever asked for it still waits")
 					}
 					return
 				}

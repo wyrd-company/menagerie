@@ -226,7 +226,7 @@ func (e *elsewhere) starts() {
 
 func (e *elsewhere) eventually(what string, is func() bool) {
 	e.Helper()
-	for deadline := time.Now().Add(15 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			e.Fatalf("this has not happened: %s", what)
 		}

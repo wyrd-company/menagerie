@@ -451,7 +451,8 @@ func same(t *testing.T, what string, got, want map[string]string) {
 	}
 }
 
-// killed kills the Menagerie of the host as a power cut does, and starts it again.
+// killed kills the Menagerie of the host as a power cut does, and starts it again. One that is
+// paused does nothing any more.
 func (i *install) killed() {
 	i.Helper()
 	ctx, docker := context.Background(), i.engines[i.h.Name]
@@ -469,6 +470,9 @@ func (i *install) killed() {
 func TestHostsTakeOver(t *testing.T) {
 	s := openRig(t)
 	s.ready()
+	// Settings that nobody has changed are taken, and on a rig on which this has run before the
+	// installs' are not.
+	fresh := s.settings() == 0
 	first, second := s.installs(s.Hosts[0]), s.installs(s.Hosts[1])
 	t.Run("the installs of the last release", func(t *testing.T) {
 		first.worksIn("workspace", "harbour", "shared")
@@ -481,6 +485,7 @@ func TestHostsTakeOver(t *testing.T) {
 
 	// The first install.
 	before, was := first.runningOf("harbour", "shared"), first.decided()
+	original := was
 	key := s.keyOf("shared")
 	first.runs(s.testedImage(), first.alone)
 	first.backsUp("harbour", "before the approval")
@@ -491,14 +496,13 @@ func TestHostsTakeOver(t *testing.T) {
 	if !slices.Equal(report.Workspaces, []string{"harbour", "shared"}) || len(report.NameTaken)+len(report.Replaced)+len(report.UnfinishedCreates)+len(report.Templates)+len(report.BackupRepositories) != 0 {
 		t.Errorf("the report of the first install is %+v", report)
 	}
-	// The rig has the same template and repository by other names. The policy settings are taken, or
-	// are those that this scenario brought before.
+	// The rig has the same template and repository by other names.
 	kept := map[string]string{}
 	for _, k := range report.Kept {
 		kept[k.Kind] = k.Name + ": " + k.Message
 	}
-	if kept["template"] != "Workspace kit: It keeps its name. This host called it Kit of host-a." || kept["backup-repository"] != "Backups: It keeps its name. This host called it Backups of host-a." || kept["policy-settings"] != "" {
-		t.Errorf("what was kept is %q", kept)
+	if kept["template"] != "Workspace kit: It keeps its name. This host called it Kit of host-a." || kept["backup-repository"] != "Backups: It keeps its name. This host called it Backups of host-a." || (kept["policy-settings"] == "") != fresh {
+		t.Errorf("what was kept is %q, and nobody had changed the settings: %t", kept, fresh)
 	}
 	s.shows("harbour", "running")
 	s.shows("shared", "running")
@@ -518,7 +522,7 @@ func TestHostsTakeOver(t *testing.T) {
 	if !slices.Equal(waits.Brings.Workspaces, []string{"orchard", "shared"}) || len(waits.NameTaken) != 1 || waits.NameTaken[0].Name != "shared" || waits.NameTaken[0].Host != first.h.Name || waits.Confirmed {
 		t.Fatalf("the second install waits for %+v", waits)
 	}
-	if got := s.ask(http.MethodPost, "/api/jobs", fmt.Sprintf(`{"operation":"create","workspace":"early","templateId":"workspace-kit","host":%q,"policies":[%q]}`, second.h.Name, provisionedPolicy), http.StatusConflict); !strings.Contains(got, `"takeover-waiting"`) {
+	if got := s.ask(http.MethodPost, "/api/jobs", fmt.Sprintf(`{"operation":"create","workspace":"early","templateId":"workspace-kit","host":%q,"policies":[%q,"bob-ssh"]}`, second.h.Name, provisionedPolicy), http.StatusConflict); !strings.Contains(got, `"takeover-waiting"`) {
 		t.Errorf("a create on a host that waits: %s", got)
 	}
 	second.backsUp("orchard", "while a manager has to confirm")
@@ -542,10 +546,10 @@ func TestHostsTakeOver(t *testing.T) {
 	}
 	confirm(`"shared"`, http.StatusNoContent)
 	done := second.awaits("done")
-	if err := docker.ContainerUnpause(ctx, second.own.id); err != nil {
-		t.Fatal(err)
-	}
 	second.killed()
+	within(t, connectLimit, "the controller answers the offer once more", func() bool {
+		return strings.Contains(s.controller().logs(time.Time{}), "host "+second.h.Name+" was taken over at "+done.At.Format(time.RFC3339)+", and hears so once more")
+	})
 	within(t, connectLimit, "the agent has put its database away", func() bool {
 		return strings.Contains(second.own.logs(time.Time{}), "is kept as "+installState+"/menagerie.db.taken-over")
 	})
@@ -613,9 +617,9 @@ func TestHostsTakeOver(t *testing.T) {
 
 	// The way back to the last release.
 	before = first.runningOf("harbour", "shared")
-	was = first.kept()
 	first.goesBack()
 	same(t, "back at the last release", first.runningOf("harbour", "shared"), before)
+	same(t, "back at the last release", first.decided(), original)
 	var list struct {
 		Workspaces []struct{ Name, State string }
 	}
@@ -655,6 +659,17 @@ func TestHostsTakeOver(t *testing.T) {
 		i.leaves()
 	}
 	s.ready()
+	s.ask(http.MethodPut, "/api/policies/settings", fmt.Sprintf(`{"required":[],"groups":[],"revision":%d}`, s.settings()), http.StatusOK)
+}
+
+// settings is the revision of the policy settings, 0 for those that nobody has changed.
+func (s *site) settings() int64 {
+	s.Helper()
+	var list struct{ Settings struct{ Revision int64 } }
+	if err := json.Unmarshal([]byte(s.ask(http.MethodGet, "/api/policies", "", http.StatusOK)), &list); err != nil {
+		s.Fatal(err)
+	}
+	return list.Settings.Revision
 }
 
 // testedImage is the image that the rig runs.

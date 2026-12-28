@@ -100,9 +100,9 @@ MUTANTS = [
     ("another-one-goes", TAKES, "\t\tout.Replaced = append(out.Replaced, a.Workspace)\n", "", RULES),
     ("an-id-is-of-one-repository", "backend/internal/store/backups.go", "SELECT count(*) FROM backup_repositories WHERE id = ?", "SELECT count(*) FROM backup_repositories WHERE id = ? AND removed_at IS NULL AND 0", RULES, CONTROLLER),
     # The removal of a folder, at the controller.
-    ("the-name-is-another-hosts", TAKES, '|| on == "" || on == host {', '|| on == "" {', SENT),
-    ("somebody-has-it", TAKES, '|| on == "" || on == host {', '|| on == host {', SENT),
-    ("the-host-has-the-folder", TAKES, "!found || !report.HasFolder() || ", "", SENT),
+    ("the-name-is-another-hosts", TAKES, '|| on == "" || on == host {', '|| on == "" {', "TestWhatIsACopy"),
+    ("somebody-has-it", TAKES, '|| on == "" || on == host {', '|| on == host {', "TestWhatIsACopy"),
+    ("the-host-has-the-folder", TAKES, "!found || !report.HasFolder() || ", "false && (!found || !report.HasFolder()) || ", "TestWhatIsACopy"),
     ("each-sending-looks-again", COMMANDS, "\t\t\tstart.Assignment, err = c.copyOn(job.host, job.workspace)\n", "\t\t\tstart.Assignment, err = agentprotocol.Assignment{Workspace: job.workspace, WorkspaceID: job.of, Role: agentprotocol.RoleOldCopy}, nil\n", SENT),
     ("it-is-shown-after-a-restart", SESSIONS, "operation == agentprotocol.OperationRemoveCopy || ", "", SENT),
     ("it-is-no-job-of-the-workspace", COMMANDS, "snap.Operation != agentprotocol.OperationRemoveCopy && ", "", "TestAFolderOfATakenNameIsRemovedThroughTheAPI", API),
