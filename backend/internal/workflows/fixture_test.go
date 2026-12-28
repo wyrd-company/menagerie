@@ -28,6 +28,8 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
+	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
@@ -483,7 +485,9 @@ func newComposed(t *testing.T, opts jobs.Options, compose func(w *world, root *w
 	w.flows = New(flows)
 	maps.Copy(operations, w.flows.Operations())
 	w.network = &controllertest.Network{}
-	w.hosts = controllertest.ConnectOver(t, ctx, w.network, w.data, agent.Options{HostRequests: agent.HostRequests{Root: root, Status: w.rt}, Data: w.own, Records: records,
+	// The template credential tests register this App on the fixture's host.
+	credentials := &gitcreds.Source{Apps: githubapp.Apps{{Name: "sample-org", Server: "https://git.example.test"}}}
+	w.hosts = controllertest.ConnectOver(t, ctx, w.network, w.data, agent.Options{HostRequests: agent.HostRequests{Root: root, Status: w.rt, Credentials: credentials}, Data: w.own, Records: records,
 		Jobs: w.manager, Operations: operations, Interviews: w.flows})
 	server := api.New(api.Options{Data: w.data, Hosts: w.hosts})
 	w.http = httptest.NewServer(server)
