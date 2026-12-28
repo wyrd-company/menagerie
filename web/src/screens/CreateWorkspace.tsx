@@ -124,6 +124,9 @@ function ChooseHost({
           </div>
         </fieldset>
       ) : null}
+      {approved && approved.length > 1 && !host && !selection ? (
+        <p className="muted">Choose a host to continue.</p>
+      ) : null}
       {host?.takeover?.state === "waiting" ? (
         <p className="notice">
           This host is waiting to join. <Link href={paths.hosts()}>See the takeover on Hosts</Link>.

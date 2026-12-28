@@ -17,13 +17,13 @@ function Items({ title, names }: { title: string; names: string[] }) {
   ) : null;
 }
 
-function Contents({ contents }: { contents: TakeoverContents }) {
+function Contents({ contents, policyText }: { contents: TakeoverContents; policyText: string }) {
   return (
     <>
       <Items title="Workspaces" names={contents.workspaces} />
       <Items title="Templates" names={contents.templates} />
       <Items title="Backup repositories" names={contents.backupRepositories} />
-      {contents.policySettings ? <p>Policy settings</p> : null}
+      {contents.policySettings ? <p>{policyText}</p> : null}
     </>
   );
 }
@@ -67,21 +67,18 @@ export function TakeoverWaiting({
     <div className="notice notice-warn takeover">
       <h4>This host was a Menagerie of its own</h4>
       <p>It is waiting to join. Its workspaces keep running and backing up as before.</p>
-      <Contents contents={takeover.brings} />
+      <Contents contents={takeover.brings} policyText="This host brings its policy settings." />
       {nameTaken.length ? (
         <>
           <p>These folders stay on {host.name}. Their backups stop when the takeover finishes.</p>
           <ul>
             {nameTaken.map(({ name, host }) => (
               <li key={name}>
-                <span className="mono">{name}</span> keeps its name on {host}.
+                After the takeover, run Commit once on <span className="mono">{name}</span> on{" "}
+                {host} so that its backup is its own again.
               </li>
             ))}
           </ul>
-          <p>
-            After takeover, run Commit on each workspace that keeps its name to put its files at the
-            tip of its backup branch.
-          </p>
         </>
       ) : null}
       {takeover.lacksCredentials.length ? (
@@ -157,7 +154,7 @@ export function TakeoverReport({
         What came with this host · <ReportTime at={takeover.at} />
       </summary>
       <div className="takeover">
-        <Contents contents={takeover} />
+        <Contents contents={takeover} policyText="This host’s policy settings came with it." />
         <Items title="Replaced earlier workspaces" names={takeover.replaced} />
         <Items title="Unfinished creates left behind" names={takeover.unfinishedCreates} />
         {takeover.kept.length ? (

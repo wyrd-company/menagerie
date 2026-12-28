@@ -182,6 +182,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await shot(page, `workspaces-by-name-${suffix}`);
       await page.getByRole("navigation").getByRole("link", { name: "New workspace" }).click();
       await expect(page.getByRole("radio", { name: /build.*arm64/ })).toBeVisible();
+      await expect(page.getByText("Choose a host to continue.")).toBeVisible();
       await expectNoHorizontalScroll(page);
       await shot(page, `create-host-${suffix}`);
 
@@ -262,8 +263,12 @@ for (const colorScheme of ["light", "dark"] as const) {
           },
         }),
       );
-      await page.goto("/hosts");
+      await page.goto("/");
+      const joining = page.getByRole("region", { name: "studio", exact: true });
+      await expect(joining.getByText(/workspaces will show here once it joins/)).toBeVisible();
+      await joining.getByRole("link", { name: "See the takeover on Hosts" }).click();
       const waiting = page.getByRole("listitem", { name: "studio" });
+      await expect(waiting.getByText("This host brings its policy settings.")).toBeVisible();
       await expect(waiting.getByRole("button", { name: "Take over the rest" })).toBeEnabled();
       await expectNoHorizontalScroll(page);
       await waiting.screenshot({ path: `evidence/screenshots/takeover-waiting-${suffix}.png` });

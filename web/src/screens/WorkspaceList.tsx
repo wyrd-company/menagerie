@@ -588,30 +588,36 @@ export function WorkspaceList({
         ) : null}
         {workspaces !== null && grouped ? (
           <div className="workspace-groups">
-            {[...byHost].map(([name, group]) => (
-              <section key={name} aria-labelledby={`workspaces-on-${name}`}>
-                <WorkspaceGroupHeader
-                  name={name}
-                  host={approved.find((host) => host.name === name)}
-                />
-                {group.length ? (
-                  <ol className="ledger" aria-label={`Workspaces on ${name}`}>
-                    {group.map(renderWorkspace)}
-                  </ol>
-                ) : (
-                  <p className="empty">No workspaces on this host.</p>
-                )}
-              </section>
-            ))}
+            {[...byHost].map(([name, group]) => {
+              const host = approved.find((host) => host.name === name);
+              return (
+                <section key={name} aria-labelledby={`workspaces-on-${name}`}>
+                  <WorkspaceGroupHeader name={name} host={host} />
+                  {group.length ? (
+                    <ol className="ledger" aria-label={`Workspaces on ${name}`}>
+                      {group.map(renderWorkspace)}
+                    </ol>
+                  ) : host?.takeover?.state === "waiting" ? (
+                    <WaitingForWorkspaces />
+                  ) : (
+                    <p className="empty">No workspaces on this host.</p>
+                  )}
+                </section>
+              );
+            })}
           </div>
         ) : workspaces !== null && filtered.length ? (
           <ol className={`ledger${showHosts ? " with-hosts" : ""}`} aria-label="Workspaces">
             {filtered.map(renderWorkspace)}
           </ol>
         ) : workspaces !== null && hostFilter && showHosts ? (
-          <p className="empty">
-            No workspaces on {hostFilter}. Choose All hosts to see other workspaces.
-          </p>
+          approved.find((host) => host.name === hostFilter)?.takeover?.state === "waiting" ? (
+            <WaitingForWorkspaces />
+          ) : (
+            <p className="empty">
+              No workspaces on {hostFilter}. Choose All hosts to see other workspaces.
+            </p>
+          )
         ) : null}
 
         <RecentJobs
@@ -632,6 +638,15 @@ export function WorkspaceList({
         </aside>
       ) : null}
     </div>
+  );
+}
+
+function WaitingForWorkspaces() {
+  return (
+    <p className="empty">
+      This host's workspaces will show here once it joins.{" "}
+      <Link href={paths.hosts()}>See the takeover on Hosts</Link>.
+    </p>
   );
 }
 
