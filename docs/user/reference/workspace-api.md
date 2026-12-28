@@ -470,7 +470,7 @@ Responses:
 | Status | Description | Content type | Schema |
 | --- | --- | --- | --- |
 | `204` | Removed, or no host has the name. |  |  |
-| `409` | `host-in-use`: the host has a workspace, one that is being created included, or it is the controller's own. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `409` | `host-in-use`: the host has a workspace, one that is being created included, or it is that of the agent in the controller's process. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ### `POST /api/hosts/{name}/approvals`
@@ -498,7 +498,7 @@ Responses:
 | `204` | Approved, or the host has the key already. |  |  |
 | `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `404` | `unknown-host`: no such key is pending for the name. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `409` | `host-in-use`: the name is that of the controller's own host, which has no key. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `409` | `host-in-use`: the name is that of the host of the agent in the controller's process, which has no key. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ### `DELETE /api/hosts/{name}/approvals/{fingerprint}`
@@ -1004,7 +1004,7 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `name` | string |  |  | Yes |  |
-| `fingerprint` | string or null |  |  | Yes | The SHA256 fingerprint of the key that is approved for the host, null for the controller's own host, which needs none. |
+| `fingerprint` | string or null |  |  | Yes | The SHA256 fingerprint of the key that is approved for the host, null for the host of the agent in the controller's process, which needs none, also once that process has no agent any more. |
 | `connected` | boolean |  |  | Yes |  |
 | `reportedAt` | string or null |  |  | Yes | When the host last reported what it has, by the controller's clock. |
 | `updateNeeded` | boolean |  |  | Yes | The host's agent speaks another version of the protocol than the controller, so it is not connected. Its workspaces run and are backed up. |

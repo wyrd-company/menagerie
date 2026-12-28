@@ -667,7 +667,7 @@ paths:
         "409":
           description: >-
             `host-in-use`: the host has a workspace, one that is being created
-            included, or it is the controller's own.
+            included, or it is that of the agent in the controller's process.
           content:
             application/json:
               schema:
@@ -710,7 +710,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "409":
-          description: "`host-in-use`: the name is that of the controller's own host, which has no key."
+          description: "`host-in-use`: the name is that of the host of the agent in the controller's process, which has no key."
           content:
             application/json:
               schema:
@@ -1632,7 +1632,7 @@ components:
           type: string
         fingerprint:
           type: [string, "null"]
-          description: The SHA256 fingerprint of the key that is approved for the host, null for the controller's own host, which needs none.
+          description: The SHA256 fingerprint of the key that is approved for the host, null for the host of the agent in the controller's process, which needs none, also once that process has no agent any more.
         connected:
           type: boolean
         reportedAt:

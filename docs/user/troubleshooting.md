@@ -155,7 +155,7 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `assignment-outdated` | The host has the workspace in another state than Menagerie's data. Nothing was run. The message says what differs. Wait until the workspace list shows the change, then retry. |
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
 | `unknown-host` | For an approval or a rejection: the key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. For a create: no approved host has the name in `host`. |
-| `host-in-use` | The host still has a workspace, or it is the host that Menagerie itself runs on, which is neither removed nor replaced. |
+| `host-in-use` | The host still has a workspace, or it is the host of the Menagerie that you are signed in to, which is neither removed nor replaced while that Menagerie also works on its workspaces. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |
@@ -211,5 +211,17 @@ When the message says instead that the folder cannot be read or does not answer,
 | `/var/lib/menagerie/... is a symbolic link` / `is not a folder` | Replace the invalid entry with a real folder owned by the workspace root's owner. |
 | `... belongs to uid N, but Menagerie runs as uid M` | Stop Menagerie and transfer ownership of `/var/lib/menagerie` and its contents to UID `M` so `state/menagerie.db` and `state/agent.db` are preserved; only recreate the volume if discarding existing Menagerie state is intentional. |
 | `the configuration in /etc/menagerie/config.yml is not valid` | Check the preceding `menagerie:` log line for the invalid key. |
+
+The keys of the configuration decide whether a Menagerie is the controller, an agent or both. These lines come when they do not fit, or no longer fit the data in `state/`. The start changed nothing.
+
+| Log line | What to do |
+| --- | --- |
+| `the document gives this process no role` | Give `oidc` for the controller, `workspace-root` for the agent of this host, or both. |
+| `... is a key of an agent, and without workspace-root this process is only the controller` | Remove the key, or give `workspace-root`. The same line exists for a key of the controller and `oidc`. |
+| `controller is required in an agent without oidc` | Name the controller that the agent belongs to, or give `oidc` when this Menagerie is the controller. |
+| `.../menagerie.db is the database of an earlier release` | Start this release once with the earlier configuration, which has both roles, before you take `workspace-root` out. |
+| `.../menagerie.db has the templates, the backup repositories and the settings of this host's workspaces` | This Menagerie was a controller. Start it with `oidc` and without `controller`, as before. |
+| `the host NAME has an agent of its own` | A manager approved a separate agent for this host. Take `workspace-root` and the agent's other keys out of this configuration, and run that agent beside this Menagerie. |
+| `this host has no name that a manager could approve its key for` | Set `controller.name`. |
 
 When either service exits unexpectedly, the container stops with that exit code (`menagerie: <service> stopped (...); stopping the container`) so Docker's restart policy restarts both services together.
