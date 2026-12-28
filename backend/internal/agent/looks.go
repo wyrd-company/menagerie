@@ -517,7 +517,7 @@ func (l *looks) send(workspace string) {
 	}
 	now, there := l.latest[workspace]
 	told, known := l.sent[workspace]
-	if there && known && reflect.DeepEqual(now, told) || !there && (!known && l.whole || !l.told) {
+	if there && known && reflect.DeepEqual(now, told) || !there && !known && l.whole {
 		return
 	}
 	if !there {
@@ -595,7 +595,8 @@ func (l *looks) look(workspace string) (out agentprotocol.ReportedWorkspace, ok 
 // folder says whether a workspace's folder is there: with the state no-folder when it is
 // not, unknown when the workspace root cannot say so, and "" with its path when it is. The
 // data have it by then, and holding is what they say. It is false when they cannot be read
-// any more, because this process ends.
+// any more, because this process ends. A folder that is not there while nobody has told the
+// host which workspaces it has is unknown, also when that is told before the look has ended.
 func (l *looks) folder(ctx context.Context, name string) (state, path string, holding agentstore.Holding, ok bool) {
 	for {
 		// What the data say before the look decides whether a create has made the folder
@@ -603,8 +604,11 @@ func (l *looks) folder(ctx context.Context, name string) (state, path string, ho
 		if holding, ok = l.holding(ctx, name); !ok {
 			return "", "", holding, false
 		}
+		l.mu.Lock()
+		told := l.told
+		l.mu.Unlock()
 		there, in, known := l.there(ctx, name)
-		if !known {
+		if !known || !there && !told {
 			return agentprotocol.StateUnknown, "", holding, true
 		}
 		recorded := true
@@ -770,7 +774,14 @@ func (l *looks) binding(ctx context.Context, workspace string, h agentstore.Hold
 
 // usable refuses what needs the workspace root while that cannot be used: a job would write
 // below a mount that is missing. It has the root listed, which can be away since it last was.
+// While nobody has told the host which workspaces it has, no root is known to be the host's.
 func (l *looks) usable(ctx context.Context) error {
+	l.mu.Lock()
+	told := l.told
+	l.mu.Unlock()
+	if !told {
+		return &workspace.Unusable{Message: "this host has only just connected and has not heard yet which workspaces it has; try again"}
+	}
 	if err := l.lists(ctx); err != nil {
 		return err
 	}

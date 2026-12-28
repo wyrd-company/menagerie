@@ -658,23 +658,47 @@ func TestAnOperatorAcceptsTheRootOfANewAgent(t *testing.T) {
 	}, anew)
 }
 
-// TestNothingIsGoneBeforeTheFirstAssignments sends a command before the assignments of a new
-// agent, for which it looks at a workspace whose folder is not there. It says nothing of that.
+// TestNothingIsGoneBeforeTheFirstAssignments has a new agent look at a workspace whose folder is
+// not there before it has assignments, as when Docker Engine tells of a container. It finds
+// that it does not know, so whatever comes before a report leaves says nothing else.
 func TestNothingIsGoneBeforeTheFirstAssignments(t *testing.T) {
-	refuses := func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
-		return nil, &agentprotocol.Error{Kind: "workspace-not-found", Message: "it has no folder"}
-	}
-	inBubble(t, func(*rig) agent.Operations { return agent.Operations{"start": refuses} }, func(r *rig) {
-		s := r.session()
-		command := start(jobA, "start", "alpha")
-		command.Assignment = at("alpha", "one")
-		command.Assignment.SelectionImported = false
-		if _, err := ask(r, s, command); kind(err) != "workspace-not-found" {
-			r.Errorf("the command: %v", err)
+	inBubble(t, none, func(r *rig) {
+		r.session()
+		r.containers <- "alpha"
+		time.Sleep(time.Second)
+		if got := r.agent.Workspaces(); len(got) != 1 || got[0].Workspace != "alpha" || got[0].State != agentprotocol.StateUnknown {
+			r.Errorf("the host has %+v", got)
 		}
-		time.Sleep(time.Minute)
 		if reports := r.reports(); len(reports) != 0 {
 			r.Errorf("the host reports %q", said(reports))
+		}
+		r.assign()
+		time.Sleep(3 * time.Second)
+		r.wants("a host without workspaces", "[]")
+	}, anew)
+}
+
+// TestNoJobRunsBeforeTheFirstAssignments sends a delete to a new agent before its assignments. In
+// the root that it has by then the folder is not there, which says nothing: a disk can be
+// missing. Once it has assignments, and its root is the host's, the same command runs.
+func TestNoJobRunsBeforeTheFirstAssignments(t *testing.T) {
+	begun := func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+		return func(context.Context, *jobs.Run) error { return nil }, nil
+	}
+	inBubble(t, func(*rig) agent.Operations { return agent.Operations{"delete": begun} }, func(r *rig) {
+		s := r.session()
+		time.Sleep(3 * time.Second)
+		command := start(jobA, "delete", "alpha")
+		command.Assignment = at("alpha", "one")
+		if _, err := ask(r, s, command); kind(err) != workspace.KindUnusable {
+			r.Errorf("the command: %v", err)
+		}
+		r.makes("alpha")
+		r.assign(at("alpha", "one"))
+		time.Sleep(3 * time.Second)
+		command.JobID = agentprotocol.NewID()
+		if _, err := ask(r, s, command); err != nil {
+			r.Errorf("the command after the assignments: %v", err)
 		}
 	}, anew)
 }

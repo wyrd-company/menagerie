@@ -66,7 +66,8 @@
 //     host, or it took the place of one that lost its data. The first assignments say so, and
 //     until it has them it sends no inventory and reports no workspace as gone. The workspaces
 //     that they name are those that were there, so its root has to have one of them with its
-//     repository, or an operator accepts it.
+//     repository, or an operator accepts it. Before them no root is known to be the host's,
+//     so no job begins.
 //   - A look that hangs holds up nothing but the looks at the same workspace, of which
 //     there is one at a time.
 //

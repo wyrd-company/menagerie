@@ -41,6 +41,7 @@ REMOVED = "TestARemovedHostTakesItsUnfinishedJobsWithIt"
 SAID = "TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts"
 WORD = "TestNothingIsStoredOnTheWordOfARetiredAgent"
 FIRST = "TestTheFirstAssignmentsSayWhatAnAgentHasToHave"
+COMES = "TestTheFirstAssignmentsComeWhileTheRootIsDecidedOn"
 VERSION = "TestAnotherVersionOfTheProtocolIsShown"
 SHOWN = "TestTheHostsAreShownAsTheyLastAnswered"
 
@@ -112,7 +113,13 @@ MUTANTS = [
     ("only-the-first-say-so", FOLDERS, "if told, err := t.told(); err != nil || told {", "if _, err := t.told(); err != nil {", FIRST, AGENT),
     ("no-inventory-before-them", LOOKS, "\tif !told || l.lists(ctx) != nil {\n", "\tif _ = told; l.lists(ctx) != nil {\n", FIRST),
     ("they-let-the-inventory-go", LOOKS, "\tif first {\n\t\tl.tell()\n", "\tif false && first {\n\t\tl.tell()\n", FIRST),
-    ("nothing-is-gone-before-them", LOOKS, "(!known && l.whole || !l.told)", "!known && l.whole", "TestNothingIsGoneBeforeTheFirstAssignments"),
+    ("nothing-is-gone-before-them", LOOKS, "if !known || !there && !told {", "if _ = told; !known {", "TestNothingIsGoneBeforeTheFirstAssignments"),
+    ("no-job-begins-before-them", LOOKS, "\tif !told {\n\t\treturn &workspace.Unusable{", "\tif false && !told {\n\t\treturn &workspace.Unusable{", "TestNoJobRunsBeforeTheFirstAssignments"),
+    ("the-root-is-stored-by-what-the-data-say-then", FOLDERS, "} else if taken != accepting || !reflect.DeepEqual(now, known) {", "} else if false && taken != accepting && !reflect.DeepEqual(now, known) {", COMES),
+    ("a-root-is-not-stored-over-a-found-workspace", FOLDERS, "} else if taken != accepting || !reflect.DeepEqual(now, known) {", "} else if false && taken != accepting && !reflect.DeepEqual(now, known) {", "TestAWorkspaceIsFoundWhileAnotherRootIsDecidedOn"),
+    ("it-is-decided-anew", FOLDERS, "\t\tif err := s.decideFrom(ctx, opened); !errors.Is(err, errDecidedAnew) {\n", "\t\tif err := s.decideFrom(ctx, opened); true {\n", COMES),
+    ("a-file-from-before-them-gives-nothing-up", FOLDERS, "SET root_identity = NULL, accepting_root = NULL`", "SET root_identity = NULL`", COMES),
+    ("nor-one-from-before-the-last-look", FOLDERS, "SET root_identity = NULL, accepting_root = NULL`", "SET root_identity = NULL, accepting_root = NULL, root_seen_at = NULL`", COMES),
     ("a-replacement-ends-no-workspace", LOOKS, "\tif !told || l.lists(ctx) != nil {\n", "\tif _ = told; l.lists(ctx) != nil {\n", "TestAReplacementWithoutItsWorkspacesEndsNone", CONTROLLER),
     ("a-start-beside-the-controller-knows", START + "/firststart.go", "OpenAgent(ctx, o, append([]string{}, folders...))", "OpenAgent(ctx, o, folders)", "TestAnAgentThatNobodyToldTakesNoRootForItsOwn"),
     ("a-start-alone-does-not", START + "/firststart.go", "\t\ttold := known.Folders != nil\n", "\t\ttold := true\n", "TestAnAgentThatNobodyToldTakesNoRootForItsOwn"),
