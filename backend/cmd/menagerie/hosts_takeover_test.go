@@ -107,7 +107,7 @@ func (s *site) installs(h rigHost) *install {
 	writeTo(s.T, h.Peer, "etc/install.yml", named.ReplaceAllString(string(agent), fmt.Sprintf("listen: 0.0.0.0:%d\noidc:\n  issuer: %s\n  client-id: %s\n  redirect-url: %s\n", port, s.Pocket, client["id"], i.origin+auth.CallbackPath)))
 	writeTo(s.T, h.Peer, "etc/joined.yml", string(agent))
 	s.Cleanup(func() {
-		if s.Failed() {
+		if s.Failed() && i.own != nil {
 			s.Logf("the log of the install on %s:\n%s", h.Name, i.own.logs(time.Time{}))
 		}
 	})
@@ -470,8 +470,8 @@ func (i *install) killed() {
 func TestHostsTakeOver(t *testing.T) {
 	s := openRig(t)
 	s.ready()
-	// Settings that nobody has changed are taken, and on a rig on which this has run before the
-	// installs' are not.
+	// Settings that nobody has changed are taken. On a rig on which this has run before, a manager
+	// has, at the end of it, and what the installs had is reported.
 	fresh := s.settings() == 0
 	first, second := s.installs(s.Hosts[0]), s.installs(s.Hosts[1])
 	t.Run("the installs of the last release", func(t *testing.T) {
@@ -724,6 +724,7 @@ func (i *install) leaves() {
 	if err := docker.ContainerRemove(ctx, i.own.id, container.RemoveOptions{Force: true}); err != nil {
 		i.Fatal(err)
 	}
+	i.own = nil
 	if err := docker.VolumeRemove(ctx, installVolume, true); err != nil {
 		i.Fatal(err)
 	}
