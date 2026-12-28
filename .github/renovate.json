@@ -4,6 +4,20 @@
     "github>wyrd-company/.github:renovate-config",
     "local>wyrd-company/menagerie//.github/intentional/renovate"
   ],
+  "regex": {
+    "description": "Keep the inherited ignores except examples, so the published Compose download can be updated",
+    "ignorePaths": [
+      "**/node_modules/**",
+      "**/bower_components/**",
+      "**/vendor/**",
+      "**/__tests__/**",
+      "**/test/**",
+      "**/tests/**",
+      "**/__fixtures__/**",
+      "**/.mise/locks/**",
+      "**/.config/mise/locks/**"
+    ]
+  },
   "customManagers": [
     {
       "customType": "regex",
