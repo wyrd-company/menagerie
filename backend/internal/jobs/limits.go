@@ -191,10 +191,10 @@ func (j *Job) tick() {
 }
 
 // countingLocked reports whether the job's limits still count: it is
-// running, has not ended or timed out, and the process is not shutting
-// down, so shutdown is never a timeout.
+// running, has not ended or timed out and was not stopped, and the process
+// is not shutting down, so shutdown is never a timeout.
 func (j *Job) countingLocked() bool {
-	return !j.state.Terminal() && j.timedOut == nil && !j.final && !j.clock.since.IsZero() && j.manager.ctx.Err() == nil
+	return !j.state.Terminal() && j.timedOut == nil && j.stopped == nil && !j.final && !j.clock.since.IsZero() && j.manager.ctx.Err() == nil
 }
 
 // settleLocked brings the clock up to now and times the job out when a limit

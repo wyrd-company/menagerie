@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -615,6 +616,40 @@ func TestAJobThatIsStoppedSaysWhenItHasEnded(t *testing.T) {
 			if state := other.Snapshot().State; state != Running {
 				t.Errorf("the job of another workspace is %s", state)
 			}
+		})
+	}
+}
+
+// TestAJobThatIsStoppedDoesNotTimeOut has a time limit pass while a job that was stopped ends, and
+// one that has timed out be stopped. Each says what came first.
+func TestAJobThatIsStoppedDoesNotTimeOut(t *testing.T) {
+	why := Error{Kind: "name-taken", Message: "another host has the name"}
+	for name, stopsFirst := range map[string]bool{"stopped before": true, "stopped after": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := NewManager(t.Context(), Options{Limits: Limits{Phases: map[string]time.Duration{"backup": time.Minute}}})
+				job, err := m.Start("alpha", "commit", func(ctx context.Context, run *Run) error {
+					_ = run.Phase("backup")
+					<-ctx.Done()
+					time.Sleep(2 * time.Minute)
+					return ctx.Err()
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if !stopsFirst {
+					time.Sleep(90 * time.Second)
+				}
+				<-m.Stop("alpha", "commit", why)
+				want := KindTimedOut
+				if stopsFirst {
+					want = why.Kind
+				}
+				if snap := job.Snapshot(); snap.State != Failed || snap.Error.Kind != want {
+					t.Errorf("the job is %+v, %+v, not %s", snap, snap.Error, want)
+				}
+			})
 		})
 	}
 }
