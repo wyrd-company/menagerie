@@ -989,9 +989,7 @@ components:
       properties:
         grant:
           description: >-
-            The combined grant of hosts that answered. Null when no host that
-            answered has Wyrwood. GET /api/hosts shows which hosts are connected
-            if no host answered.
+            The combined grant of hosts that answered. Null when no host that answered has Wyrwood. GET /api/hosts shows which hosts are connected if no host answered.
           oneOf:
             - type: "null"
             - type: object
@@ -1196,9 +1194,7 @@ components:
         unusableOn:
           type: array
           description: >-
-            Host names in order whose last answer establishes they lack this credential.
-            A host for which availability is unknown is omitted, so omission alone does
-            not establish that a host can use this registration.
+            Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration.
           items:
             type: string
         newestVersion:
@@ -1269,9 +1265,7 @@ components:
         unusableOn:
           type: array
           description: >-
-            Host names in order whose last answer establishes they lack this credential.
-            A host for which availability is unknown is omitted, so omission alone does
-            not establish that a host can use this registration.
+            Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration.
           items:
             type: string
         workspaces:

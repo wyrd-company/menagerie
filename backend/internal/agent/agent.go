@@ -22,6 +22,7 @@
 //     workspace changed before it took the workspace's slot. A start-job with an
 //     older one is refused as assignment-outdated. That decides nothing either: the
 //     controller sends the command again with the present one.
+//     A job that still holds the slot while its backup move is being recorded refuses a command as workspace-busy with its job ID.
 //   - An answer-job is taken once for each answer ID, and a repetition gets the
 //     first one's reply, also when the interview has gone on since.
 //   - A cancel-job that ended its job is answered so again. One that was refused
