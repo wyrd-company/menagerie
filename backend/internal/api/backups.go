@@ -197,7 +197,7 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 	apps, keys := map[[2]string]int{}, map[string]int{}
 	var failure error
 	answered := false
-	for _, answer := range hostAnswers(s.opts.Hosts.Hosts(), func(host string) (agentprotocol.CredentialsResult, error) {
+	for _, answer := range hostAnswers(s.opts.Hosts.Hosts(), func(host string) (controller.HostReply[agentprotocol.CredentialsResult], error) {
 		return s.opts.Hosts.Credentials(r.Context(), host)
 	}) {
 		if answer.err != nil {
@@ -206,8 +206,11 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		if !answer.result.Current(s.opts.Hosts) {
+			continue
+		}
 		answered = true
-		host, choices := answer.host, answer.result
+		host, choices := answer.host, answer.result.Result
 		for _, a := range choices.GitHubApps {
 			id := [2]string{strings.ToLower(a.Name), a.Server}
 			idx, ok := apps[id]

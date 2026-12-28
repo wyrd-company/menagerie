@@ -237,13 +237,27 @@ func (c *Controller) await(ctx context.Context, host string, left <-chan struct{
 	}
 }
 
-// Ask makes a request of a host's agent that is no job, once. A refusal is an
-// *agentprotocol.Error. ErrOffline means that no session of the host is open, or
-// that the one that was ended first, which leaves the outcome unknown: a
-// manager asks again. What is stored with ctx afterwards relies on the answer; see
-// store.Relying.
-func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string, params agentprotocol.ParamsFor[R]) (R, error) {
-	var none R
+// HostReply carries a host's answer and the session that gave it.
+type HostReply[R agentprotocol.Result] struct {
+	Result  R
+	session *agentsession.Session
+}
+
+// Current says that the session that answered is still the host's open session.
+func (r HostReply[R]) Current(c *Controller) bool {
+	s, _ := c.sessions.Session(r.session.Host())
+	return s == r.session
+}
+
+// Rely records the key behind an answer used to decide a change.
+func (r HostReply[R]) Rely(ctx context.Context) {
+	store.Rely(ctx, r.session.Host(), r.session.Key())
+}
+
+// ReadHost makes a request of a host's agent once. Its reply identifies the session
+// so a caller combining answers can discard those of hosts lost during the read.
+func ReadHost[R agentprotocol.Result](ctx context.Context, c *Controller, host string, params agentprotocol.ParamsFor[R]) (HostReply[R], error) {
+	var none HostReply[R]
 	s, ok := c.sessions.Session(host)
 	if !ok {
 		return none, ErrOffline
@@ -252,10 +266,18 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 	if errors.Is(err, agentsession.ErrEnded) {
 		return none, ErrOffline
 	}
+	return HostReply[R]{Result: result, session: s}, err
+}
+
+// Ask makes one request of a host's agent and records the key behind a successful
+// answer for work that relies on it, as in store.Relying. A refusal is an
+// *agentprotocol.Error. ErrOffline leaves the outcome unknown.
+func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string, params agentprotocol.ParamsFor[R]) (R, error) {
+	reply, err := ReadHost(ctx, c, host, params)
 	if err == nil {
-		store.Rely(ctx, host, s.Key())
+		reply.Rely(ctx)
 	}
-	return result, err
+	return reply.Result, err
 }
 
 // starting settles what a new session says of the jobs: those of an earlier

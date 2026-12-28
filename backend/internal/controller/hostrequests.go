@@ -99,16 +99,16 @@ func unavailableHost(credential store.Credential) error {
 }
 
 // Credentials reads what the host offers now and records the last answer it gave.
-func (c *Controller) Credentials(ctx context.Context, host string) (agentprotocol.CredentialsResult, error) {
+func (c *Controller) Credentials(ctx context.Context, host string) (HostReply[agentprotocol.CredentialsResult], error) {
 	s, ok := c.sessions.Session(host)
 	if !ok {
-		return agentprotocol.CredentialsResult{}, ErrOffline
+		return HostReply[agentprotocol.CredentialsResult]{}, ErrOffline
 	}
 	out, err := c.readCredentials(ctx, s)
 	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 		err = credentialsUnanswered(host)
 	}
-	return out, err
+	return HostReply[agentprotocol.CredentialsResult]{Result: out, session: s}, err
 }
 
 // Allow the reply time to cross the session after SSH key listing ends.
@@ -181,6 +181,7 @@ type credentialRound struct {
 }
 
 type credentialOffer struct {
+	host    string
 	session *agentsession.Session
 	ready   chan struct{}
 	keys    []agentprotocol.SSHKeyChoice
@@ -199,18 +200,18 @@ func credentialsUnanswered(host string) *agentprotocol.Error {
 	return &agentprotocol.Error{Kind: "host-unavailable", Message: fmt.Sprintf("host %s did not say in time which credentials it offers; try again", host)}
 }
 
-func (c *Controller) credentialOffers(round *credentialRound) []string {
+func (c *Controller) credentialOffers(round *credentialRound) []*credentialOffer {
 	for _, host := range c.Hosts() {
 		c.credentialOffer(round, host)
 	}
 	round.mu.Lock()
 	defer round.mu.Unlock()
-	names := make([]string, 0, len(round.hosts))
-	for host := range round.hosts {
-		names = append(names, host)
+	offers := make([]*credentialOffer, 0, len(round.hosts))
+	for _, offer := range round.hosts {
+		offers = append(offers, offer)
 	}
-	slices.Sort(names)
-	return names
+	slices.SortFunc(offers, func(a, b *credentialOffer) int { return strings.Compare(a.host, b.host) })
+	return offers
 }
 
 func (c *Controller) credentialOffer(round *credentialRound, host string) *credentialOffer {
@@ -220,7 +221,7 @@ func (c *Controller) credentialOffer(round *credentialRound, host string) *crede
 	if previous := round.hosts[host]; previous != nil && (previous.session == session || session == nil) {
 		return previous
 	}
-	offer := &credentialOffer{session: session, ready: make(chan struct{})}
+	offer := &credentialOffer{host: host, session: session, ready: make(chan struct{})}
 	round.hosts[host] = offer
 	go func() {
 		defer close(offer.ready)
@@ -257,22 +258,25 @@ func (c *Controller) sshHost(ctx context.Context, credential store.Credential) (
 		round = &credentialRound{ctx: lookup, hosts: map[string]*credentialOffer{}}
 	}
 	var unanswered []string
-	for _, host := range c.credentialOffers(round) {
+	for _, offer := range c.credentialOffers(round) {
+		host := offer.host
 		for {
-			offer := c.credentialOffer(round, host)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-offer.ready:
 			}
 			session, _ := c.sessions.Session(host)
-			if session != nil && session != offer.session {
-				continue
+			if batched && session != nil && session != offer.session {
+				if newer := c.credentialOffer(round, host); newer != offer {
+					offer = newer
+					continue
+				}
 			}
 			switch {
 			case offer.refusal != nil:
 				unanswered = append(unanswered, offer.refusal.Message)
-			case session == nil:
+			case session == nil || session != offer.session:
 				unanswered = append(unanswered, credentialsUnanswered(host).Message)
 			case slices.ContainsFunc(offer.keys, func(key agentprotocol.SSHKeyChoice) bool { return key.PublicKey == credential.Key }):
 				return session, nil

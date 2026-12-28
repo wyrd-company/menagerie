@@ -157,13 +157,16 @@ func (s *Server) readPolicies(ctx context.Context) (policyRead, error) {
 	listed := map[string][]string{}
 	covered := map[string][]string{}
 	var firstFailure error
-	for _, answer := range hostAnswers(s.opts.Hosts.Hosts(), func(host string) (agentprotocol.PoliciesResult, error) {
+	for _, answer := range hostAnswers(s.opts.Hosts.Hosts(), func(host string) (controller.HostReply[agentprotocol.PoliciesResult], error) {
 		bounded, cancel := context.WithTimeout(ctx, policyReplyWait)
 		defer cancel()
-		return controller.Ask(bounded, s.opts.Hosts, host, agentprotocol.Policies{})
+		return controller.ReadHost(bounded, s.opts.Hosts, host, agentprotocol.Policies{})
 	}) {
-		host, result := answer.host, answer.result
-		if err := answer.err; err != nil {
+		host, reply, err := answer.host, answer.result, answer.err
+		if err == nil && !reply.Current(s.opts.Hosts) {
+			err = controller.ErrOffline
+		}
+		if err != nil {
 			read.unavailable = append(read.unavailable, host)
 			if !errors.Is(err, controller.ErrOffline) && firstFailure == nil {
 				firstFailure = err
@@ -171,6 +174,8 @@ func (s *Server) readPolicies(ctx context.Context) (policyRead, error) {
 			continue
 		}
 		read.hosts = append(read.hosts, host)
+		reply.Rely(ctx)
+		result := reply.Result
 		if result.Grant != nil {
 			if read.grant == nil {
 				read.grant = &operator.Grant{Agents: []string{}, Policies: []string{}, Actions: []operator.Action{}}

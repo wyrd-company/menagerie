@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -273,7 +274,7 @@ func TestACredentialRoundAsksAHostAgainAfterItReconnects(t *testing.T) {
 	keys := offeredCredentials{keys: []gitcreds.Key{{PublicKey: sampleTemplateKey}}}
 	stop := connectHost(t, c, "a-host", agent.HostRequests{Credentials: offeredCredentials{}}, nil, nil, nil)
 	connectHost(t, c, "z-host", agent.HostRequests{Credentials: keys, Templates: templatecheck.Checks{Templates: last}}, nil, nil, nil)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	round := c.CredentialRound(ctx, nil)
 	check := func(version string) {
@@ -306,5 +307,33 @@ func TestSSHCheckRefusalNamesEveryHostThatCouldNotListKeys(t *testing.T) {
 	const want = "host a-host listed no SSH keys: unreadable from a-host; try again. host z-host listed no SSH keys: unreadable from z-host; try again"
 	if !errors.As(err, &refused) || refused.Kind != "host-unavailable" || refused.Message != want {
 		t.Fatalf("check refused with %v", err)
+	}
+}
+
+func TestCredentialListDropsAnEarlierAnswerWhenItsSessionEnds(t *testing.T) {
+	f := newFixture(t, nil)
+	c := hostController(t, f, nil)
+	stop := connectHost(t, c, "a-host", agent.HostRequests{Credentials: credentialLookup{readKeys: once(func(context.Context) ([]gitcreds.Key, error) {
+		return []gitcreds.Key{{Name: "old", PublicKey: sampleTemplateKey}}, nil
+	})}}, nil, nil, nil)
+	release := make(chan struct{})
+	connectHost(t, c, "z-host", agent.HostRequests{Credentials: credentialLookup{readKeys: once(func(ctx context.Context) ([]gitcreds.Key, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return []gitcreds.Key{{Name: "ready", PublicKey: sampleTemplateKey}}, ctx.Err()
+	})}}, nil, nil, nil)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- policyCall(f.server, http.MethodGet, "/api/credentials", "") }()
+	if !await(func() bool { last, _ := c.LastCredentials("a-host"); return len(last.SSHKeys) == 1 }) {
+		close(release)
+		t.Fatal("the earlier session never gave its answer")
+	}
+	stop()
+	close(release)
+	result := <-done
+	if result.Code != 200 || strings.Contains(result.Body.String(), "a-host") || !strings.Contains(result.Body.String(), `"name":"ready"`) {
+		t.Fatalf("the list retained an answer from the lost session: %d %s", result.Code, result.Body)
 	}
 }
