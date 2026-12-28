@@ -19,7 +19,7 @@ Open Menagerie's address in your browser and sign in through your OpenID Connect
 
 ![The Menagerie workspace list with one stopped and two running workspaces](assets/list.png)
 
-Notice the navigation links at the top (**Workspaces**, **Templates**, **Backups**, **Policies**, **Hosts**) and **Jobs since Menagerie started** below the workspace list.
+Notice the navigation links at the top (**Workspaces**, **Templates**, **Backups**, **Policies**, **Hosts**). After you run a job, its entry appears under **Recent jobs** below the workspace list.
 
 ## 2. Register a backup repository
 

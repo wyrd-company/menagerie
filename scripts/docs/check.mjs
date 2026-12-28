@@ -420,20 +420,22 @@ function productFieldAssets(product) {
 }
 
 function recordScriptOutputs(root) {
-  const recordPath = join(root, "docs/demo/record.sh");
-  if (!existsSync(recordPath)) return [];
-  const text = readFileSync(recordPath, "utf8");
-  const outputs = new Set();
-  for (const m of text.matchAll(/docs\/user\/(assets\/[A-Za-z0-9._-]+\.(?:gif|png|webp|svg))/g)) {
-    outputs.add(m[1]);
-  }
-  const forMatch = /for shot in ([^;]+);/.exec(text);
-  if (forMatch) {
-    for (const shot of forMatch[1].trim().split(/\s+/)) {
-      if (shot) outputs.add(`assets/${shot}.png`);
+  const outputs = new Map();
+  for (const script of ["docs/demo/record.sh", "docs/demo/record-hosts.sh"]) {
+    const recordPath = join(root, script);
+    if (!existsSync(recordPath)) continue;
+    const text = readFileSync(recordPath, "utf8");
+    for (const match of text.matchAll(/docs\/user\/(assets\/[A-Za-z0-9._-]+\.(?:gif|png|webp|svg))/g)) {
+      outputs.set(match[1], script);
+    }
+    const forMatch = /for shot in ([^;]+);/.exec(text);
+    if (forMatch) {
+      for (const shot of forMatch[1].trim().split(/\s+/)) {
+        outputs.set(`assets/${shot}.png`, script);
+      }
     }
   }
-  return [...outputs].sort();
+  return outputs;
 }
 
 function checkAssets(root, docs, usedAssets, fail) {
@@ -478,14 +480,14 @@ function checkAssets(root, docs, usedAssets, fail) {
   }
 
   const captures = recordScriptOutputs(root);
-  for (const asset of captures) {
+  for (const [asset, script] of captures) {
     if (!docs.files.includes(asset)) {
-      fail("captures", "docs/demo/record.sh", `produces ${USER_DIR}/${asset}, which is missing`);
+      fail("captures", script, `produces ${USER_DIR}/${asset}, which is missing`);
     } else if (!listed.has(asset)) {
-      fail("captures", "docs/demo/record.sh", `produces ${asset}, which is missing from docs/user/docs.yml assets`);
+      fail("captures", script, `produces ${asset}, which is missing from docs/user/docs.yml assets`);
     }
   }
-  return captures.length;
+  return captures.size;
 }
 
 export function checkDocumentation(root = ROOT) {

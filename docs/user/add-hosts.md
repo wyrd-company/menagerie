@@ -64,35 +64,39 @@ For a host that already runs Menagerie, use [Join an existing install to a contr
 
 2. Download the agent's [compose.yml](examples/agent/compose.yml) and [config.yml](examples/agent/config.yml) into a deployment folder. Use [the host mount table](install.md#prepare-the-host-and-start-menagerie) to match the workspace root, the optional workspace socket folder, and the Wyrwood consumer directory. Create the workspace socket folder if you keep `workspace-socket`. Use the same absolute workspace root path in the config, on the host and inside the container.
 
-3. On the controller, open **Hosts** and choose **Add a host**. Copy the `controller` settings into the agent's configuration. Use the private `ssh://` address and port reachable from this agent for `controller.address`. Set `controller.host-key` to the fingerprint you verified in the controller log. Remove any `oidc`, `listen`, `agents`, `template-versions` or `alerts` settings from this agent.
+3. On the controller, open **Hosts** and choose **Add a host**. Select **New machine**. Enter a stable name in **Host name (optional)**, then choose **Copy configuration**. Paste the `workspace-root`, `wyrwood-directory`, and `controller` settings into the downloaded `config.yml`, replacing those keys. Use the paths inside the agent container that match your mounts. An agent alone has no `oidc`, `listen`, `agents`, `template-versions` or `alerts` settings.
 
-4. Set `controller.name` to a stable name before you start the agent. Without it Menagerie uses the name from Docker Engine. A name that belongs to an approved host makes this key a replacement for that host. Changing the name later makes a different host that needs its own approval.
+   ![New machine setup with the workspace root, Wyrwood directory, controller address and fingerprint](assets/hosts-add.png)
 
-5. [Create the container, bind it in Wyrwood, and start it](install.md#create-and-bind-the-workspace-host-container). Read the fingerprint of the agent's key on the workspace host:
+4. Set `controller.address` to the private SSH address the agent can reach. Before using `controller.host-key`, compare the fingerprint shown in the configuration with the fingerprint in the controller's startup log. Use it only when they match. Keep the agent's stable `controller.name`. Without it Menagerie uses the name from Docker Engine. A name already in use proposes replacing that host's key. Changing the name later makes a different host that needs its own approval.
+
+5. [Create the container, bind it in Wyrwood, and start it](install.md#create-and-bind-the-workspace-host-container). Read the agent's fingerprint on the workspace host:
 
    ```sh
    docker compose logs menagerie
    ```
 
-   Look for `this host made the key SHA256:...` or `this host has the key SHA256:...`. Menagerie keeps the private key in `state/agent-key` in its data volume. Keep that file when you recreate the container.
+   Look for `this host made the key SHA256:...` or `this host has the key SHA256:...`. The private key is `state/agent-key` in the data volume. Keep it when you recreate the container.
 
-6. In **Hosts**, find the pending entry under the name you chose. Compare its entire fingerprint with the one in the agent log. Choose **Approve host** when they match and the entry describes the host you intended to approve. The agent retries within a minute. Check that the host is connected before using it.
+6. In **Hosts**, find the host under **Waiting for approval**. Compare its entire fingerprint with the one in the agent log. Choose **Approve host** only when they match and the entry describes the intended host. The agent retries within a minute. Check that it appears as **Connected** under **Approved**.
 
-If the name or fingerprint is wrong, choose **Reject** and investigate. An agent that keeps calling will appear again as pending. Stop it to keep the entry from returning while you correct the configuration.
+   ![A pending host entry showing the agent fingerprint and the Approve host and Reject buttons](assets/hosts-approval.png)
+
+If the name or fingerprint is wrong, choose **Reject**. An agent that keeps calling will appear again as pending. Stop it while you correct the configuration. If you see **Name already in use** for a different machine, give the agent another `controller.name` before restarting it.
 
 ## Replace an agent's key
 
 Use this when the agent's key has been lost or you need to retire it. Keep the workspace root and the agent's database and use the same `controller.name`.
 
 1. Stop the agent and move `state/agent-key` out of its data volume if it still exists. Start the agent. It generates a key and logs the new fingerprint.
-2. On **Hosts**, check that the pending entry proposes a replacement for the right host and that its fingerprint matches. Approve it. The controller ends the old key's session, retires that key, and keeps the host and its workspace records.
+2. On **Hosts**, look for **Name already in use** beside the intended host. Compare the new fingerprint with its agent log, then choose **Approve host**. The controller ends the old key's session, retires that key, and keeps the host and its workspace records.
 3. Check that the host is connected again. An agent running in the controller's own process has no key to replace.
 
 ## Remove a host
 
 Delete the host's workspaces before removing it. Removal is refused while it has a workspace, including a create in progress. If the host also has folders whose names belong to workspaces elsewhere, [remove those folders first](join-controller.md#remove-a-folder-that-lost-its-name) if you want Menagerie to delete them. Otherwise they stay on the host without backups.
 
-Stop the agent, then find the host in **Hosts** and choose **Remove host**. Confirm and check that the host is gone from the list. If you start its agent again, its key needs approval again. To see what a disconnected host retains, see [When a host is away](troubleshooting.md#when-a-host-is-away).
+Stop the agent. In **Hosts**, choose **Remove host** on its card, read the confirmation, and choose **Remove host** again to confirm. Check that the host is gone from **Approved**. The controller's own host has no **Remove host** button while both roles run together. If you start its agent again, its key needs approval again. To see what a disconnected host retains, see [When a host is away](troubleshooting.md#when-a-host-is-away).
 
 ### Replace a host that will not return
 

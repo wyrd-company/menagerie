@@ -17,17 +17,31 @@ Turn an existing single-host install into an agent to manage its workspaces from
 
 ### Connect and approve
 
-1. Stop Menagerie on the workspace host with `docker compose stop`. Save its current Compose and configuration files for rollback.
-2. Keep its data volume, mounts and agent settings. Use the controller's image version. In `config.yml` remove `oidc`, `listen`, `agents`, `template-versions` and `alerts`. Add the `controller` block and remove the published ports from Compose. [Add a workspace host](add-hosts.md#add-a-workspace-host) shows where to get the address and fingerprint.
-3. Run `docker compose up -d` and read the agent log with `docker compose logs menagerie`. Compare and approve the pending key on the controller as for a new host.
-4. In **Hosts**, open the joining host and read its takeover details. The workspace containers keep running, and the agent continues local commits and backups during the wait. Managers can operate the host's workspaces and mint pairing tokens once it has joined. If a credential is missing, add it on the host or change the shared registration. The controller checks again every 30 seconds. If a name is taken, review the affected folders and choose **Take over the rest**. Without a name conflict, an offer with the required credentials completes automatically. To decline a waiting offer, stop the agent and remove the host from the controller.
-5. Read the takeover report. It lists the workspaces that joined, templates and repositories that were added, and what the controller kept. Templates with the same source share a registration with the newer current version and the controller's credential and runner image. Backup repositories with the same URL share the controller's registration. If the controller kept its own policy settings, the report lists the settings the host offered. An unfinished create can leave a folder that is discovered without its backup repository.
+1. On the controller, open **Hosts**, choose **Add a host**, and select **Existing Menagerie install**. Enter the stable host name and choose **Copy configuration**. This option gives only the `controller` block. Use the SSH address this host can reach and compare the displayed `controller.host-key` with the fingerprint in the controller's startup log.
 
-Check that the joined workspaces appear under this host in **Workspaces**. The agent puts its former controller database away as `state/menagerie.db.taken-over`. If a name was taken, finish the backup step below.
+   ![Existing install setup showing the controller block and the keys to remove](assets/hosts-add-existing.png)
+
+2. On the workspace host, save its existing Compose and configuration files for rollback, then stop its Menagerie container with `docker compose stop menagerie`. Its workspace containers keep running. Keep the original data volume and mounts. In `config.yml` keep its `workspace-root`, `wyrwood-directory` and other agent settings. Remove `oidc`, `listen`, `agents`, `template-versions` and `alerts`, then add the copied `controller` block. Remove Menagerie's published ports from Compose.
+
+3. Set `MENAGERIE_IMAGE` to the controller's image version. Run `docker compose pull`, `docker compose up -d` and `docker compose logs menagerie`. Under **Waiting for approval** on the controller, compare the agent fingerprint with the log on the workspace host, then choose **Approve host**. The first start on an install from 0.6.2 saves the database for rollback and divides it into controller and agent data.
+
+4. On the joining host's card in **Hosts**, review **What this host brings**. The workspace containers keep running and local commits and backups continue while it waits. If the panel lists missing credentials, grant them on the host or update the shared registrations. The controller checks again every 30 seconds.
+
+   If a name is taken, review **Folders whose backups will stop** and choose **Take over the rest**. If more names are taken while you read, check the **Newly taken** entries and choose **I’ve read the updated list** before confirming. Without a name conflict, a host with the required credentials joins automatically. To decline a waiting takeover, stop the agent, then choose **Remove host** on its card and confirm.
+
+   ![A waiting takeover showing which folder will stop backing up and which host keeps the name](assets/hosts-takeover.png)
+
+5. Once the host joins, open **What came with this host** on its card. The report lists the workspaces, templates, repositories and policy settings that came with the host, and what the controller kept. Templates with the same source share a registration with the newer current version and the controller's credential and runner image. Backup repositories with the same URL share the controller's registration. If the controller kept its own policy settings, the report lists the settings the host offered. An unfinished create can leave a folder that is discovered without its backup repository.
+
+Check that the joined workspaces appear under this host in **Workspaces**. The agent archives its former controller database under `state/menagerie.db.taken-over` or a numbered variant. If a name was taken, finish the backup step below.
 
 ### Put the backup branch right after a name conflict
 
-Wait until the joining host has reported again. The takeover report then offers **Commit** for the workspace that kept the name when that workspace's host is ready. Run it once on each workspace that kept its name. If both folders used the same backup repository, the last push may have been from the folder that lost the name. **Commit** pushes from the workspace that kept it even if it has no changes. A scheduled commit skips an unchanged workspace.
+Wait for the joining host's first report after takeover and for the host that kept the workspace to be ready. On the joining host's card, choose **Commit** followed by the workspace name. Check that the job completes on the host that kept the workspace and that its files are on the backup branch.
+
+If both folders used the same backup repository, the last push may have come from the folder that lost the name. **Commit** pushes the workspace that kept its name even if it has no changes. A scheduled commit skips an unchanged workspace.
+
+![The joining host's card with a Commit shared reminder and the takeover report](assets/hosts-followup.png)
 
 ### Remove a folder that lost its name
 
@@ -35,13 +49,19 @@ Save anything you need from the folder outside `workspace-root` before you delet
 
 ### Example with two installs
 
-You have a new controller, an install on `build-east` with `project` and `tools`, and an install on `build-west` with its own `project` and `scratch`. Both `project` folders back up to the same repository, and you want to keep the `build-east` workspace and policy settings.
+You have a new controller, an install on `host-b` with `shared` and `harbour`, and an install on `host-a` with its own `shared` and `orchard`. Both `shared` folders back up to the same repository. You want `host-b` to keep the name and bring its policy settings.
 
-1. Take backups of both installs. Verify both workspace roots and compare the SSH keys and GitHub Apps with the registrations they will use.
-2. Leave the new controller's policy settings alone. Change `build-east` to an agent, approve its key and read the report. **Workspaces** shows `project` and `tools` on `build-east`.
-3. On `build-west`, make sure it offers the credentials that the controller now lists on the shared registrations. Change it to an agent, approve its key and verify that the takeover names `project` on `build-east` as the workspace that keeps the name.
-4. Choose **Take over the rest**. The report shows `scratch` joined and the `build-west` folder `project` left on disk. Once the host reports again, choose **Commit project** in the report and check that the job succeeds on `build-east` and its commit is on the backup branch.
-5. Save any work you need from the `build-west` folder. Remove that folder from its host entry. **Workspaces** shows `project` and `tools` on `build-east` and `scratch` on `build-west`.
+1. Back up both installs. Verify both workspace roots and compare their credentials and policy grants.
+2. Leave the new controller's policy settings alone. Make `host-b` an agent, approve its key and open **What came with this host**. **Workspaces** shows `shared` and `harbour` on `host-b`.
+3. Check that `host-a` offers the credentials on the shared registrations. Make it an agent and approve its key. The takeover shows that `shared` on `host-b` keeps the name.
+4. Choose **Take over the rest**. The report shows that `orchard` joined and that the other `shared` folder stayed on disk. Once `host-a` has reported again, choose **Commit shared** on its host card. Verify that the job succeeds on `host-b` and the backup branch holds its files.
+5. Save any work you need from the `host-a` folder. Choose **Remove copy**, type `shared` and choose **Delete this copy**. **Workspaces** shows `shared` and `harbour` on `host-b` and `orchard` on `host-a`.
+
+![The Remove copy confirmation with shared typed as the folder name](assets/hosts-remove-copy.png)
+
+The recording shows the existing install setup, approval and confirmation, workspaces grouped by host, a new workspace on the joining host, and the Commit and Remove copy jobs.
+
+![Recording of enrolling an existing install, handling a taken workspace name, and removing its extra folder](assets/hosts-demo.gif)
 
 ## Make the agent its own install again
 

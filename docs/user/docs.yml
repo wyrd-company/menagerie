@@ -7,6 +7,15 @@
 schemaVersion: 1
 assets:
   - assets/demo.gif
+  - assets/hosts-add.png
+  - assets/hosts-add-existing.png
+  - assets/hosts-approval.png
+  - assets/hosts-takeover.png
+  - assets/hosts-followup.png
+  - assets/hosts-remove-copy.png
+  - assets/workspaces-by-host.png
+  - assets/workspace-choose-host.png
+  - assets/hosts-demo.gif
   - assets/list.png
   - assets/create-interview.png
   - assets/template-upgrade.png
