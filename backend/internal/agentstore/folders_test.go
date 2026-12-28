@@ -217,12 +217,13 @@ func (r *roots) is(name string, entries ...string) {
 func (r *roots) looks(what string, refused bool) {
 	r.t.Helper()
 	ctx := r.t.Context()
-	seen, err := r.s.See(ctx, r.root)
-	if errors.As(err, new(*workspace.Unusable)) != refused || !refused && err != nil {
+	if _, err := r.s.See(ctx, r.root); errors.As(err, new(*workspace.Unusable)) != refused || !refused && err != nil {
 		r.t.Fatalf("%s: %v", what, err)
 	}
+	there, err := r.root.See()
+	must(r.t, err)
 	known, err := r.s.Known(ctx)
-	if err != nil || (known.Identity == seen.Identity) == refused {
+	if err != nil || (known.Identity == there.Identity) == refused {
 		r.t.Errorf("%s: known is %+v, %v", what, known, err)
 	}
 }
@@ -522,6 +523,23 @@ func TestAnOperatorAcceptsAnotherRoot(t *testing.T) {
 			}
 		}
 	})
+	t.Run("one at a time, when the next comes as the file is being taken", func(t *testing.T) {
+		r := begin(t)
+		r.is("fresh", file)
+		next := make(chan error, 1)
+		r.once("taken", func() {
+			go func() { _, err := r.s.See(context.Background(), r.root); next <- err }()
+			select {
+			case err := <-next:
+				t.Errorf("the next does not wait: %v", err)
+				next <- err
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
+		r.looks("the first", false)
+		must(t, <-next)
+		r.looks("after both", false)
+	})
 	// A process that stops after each step of taking the file.
 	accepting := func(r *roots, name string) {
 		r.t.Helper()
@@ -584,4 +602,121 @@ func TestNothingIsRecordedFromAnotherRoot(t *testing.T) {
 	if known, err := r.s.Known(ctx); err != nil || !slices.Equal(known.Folders, []string{"alpha"}) {
 		t.Errorf("known is %+v, %v", known, err)
 	}
+}
+
+// once has something happen at a point of the next decision about the root.
+func (r *roots) once(point string, happens func()) {
+	r.s.reached = func(at string) {
+		if at == point {
+			r.s.reached = nil
+			happens()
+		}
+	}
+	r.t.Cleanup(func() {
+		if r.s.reached != nil {
+			r.t.Errorf("no decision came to the point %q", point)
+		}
+	})
+}
+
+// The first assignments can be stored at any point of a decision about the root. What was
+// decided before them counts no more, as when they come after it: a root that was taken for
+// want of any workspace, and a file that an operator made before they named the workspaces.
+// So no workspace that they name ends in a root in which nobody has seen it.
+func TestTheFirstAssignmentsComeWhileTheRootIsDecidedOn(t *testing.T) {
+	const file = workspace.AcceptName
+	first := func(r *roots) {
+		if _, _, err := r.s.Assign(context.Background(), 1, of("one"), "process"); err != nil {
+			r.t.Error(err)
+		}
+	}
+	// others has the host know of another workspace, which it found itself.
+	others := func(r *roots) {
+		r.is("first", "gamma/.git/HEAD")
+		r.looks("the root before", false)
+		r.has("gamma")
+	}
+	for name, c := range map[string]struct {
+		point string
+		// before is what the host has seen, and root what is at the path then.
+		before, root func(r *roots)
+		is           bool
+	}{
+		"the first look at an empty root": {"read", nil, nil, false},
+		"another look at it":              {"read", func(r *roots) { r.looks("the root before", false); r.s.good.Store(false) }, nil, false},
+		"a root with other workspaces":    {"read", func(r *roots) { others(r); r.s.good.Store(false) }, nil, false},
+		"such a root, numbered anew":      {"read", others, func(r *roots) { r.is("rebooted", "gamma/.git/HEAD") }, false},
+		"its own root":                    {"read", nil, func(r *roots) { r.is("first", "alpha/.git/HEAD") }, true},
+		"a file that nobody has read yet": {"read", others, func(r *roots) { r.is("fresh", file) }, true},
+		"a file that is being taken":      {"taken", others, func(r *roots) { r.is("fresh", file) }, false},
+		"a file that is removed":          {"removed", others, func(r *roots) { r.is("fresh", file) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRoots(t)
+			for _, does := range []func(*roots){c.before, c.root} {
+				if does != nil {
+					does(r)
+				}
+			}
+			r.once(c.point, func() { first(r) })
+			r.looks("as the assignments come", !c.is)
+			r.looks("after them", !c.is)
+			for _, name := range []string{"first", "fresh"} {
+				if r.accepts(name) {
+					t.Errorf("the file stays in %s", name)
+				}
+			}
+			if c.is {
+				return
+			}
+			h, err := r.s.Holding(t.Context(), "alpha")
+			must(t, err, r.s.Update(t.Context(), func(tx *Tx) error {
+				if ended, err := tx.Ended("one"); err != nil || ended || h.Folder != (Folder{There: true, ID: "one"}) {
+					t.Errorf("the workspace is %+v, and has ended: %t, %v", h.Folder, ended, err)
+				}
+				return nil
+			}))
+			must(t, os.WriteFile(filepath.Join(r.path, file), nil, 0o644))
+			r.looks("with a file from then on", false)
+		})
+	}
+	t.Run("a file that was taken when the process stopped", func(t *testing.T) {
+		r := newRoots(t)
+		others(r)
+		r.is("fresh")
+		opened, err := r.root.Open()
+		must(t, err)
+		defer opened.Close()
+		must(t, r.s.Update(t.Context(), func(tx *Tx) error {
+			_, err := tx.exec(`UPDATE host SET accepting_root = ?`, opened.Identity())
+			return err
+		}))
+		first(r)
+		r.looks("after the assignments", true)
+	})
+	t.Run("a file from when the disk was missing", func(t *testing.T) {
+		r := newRoots(t)
+		r.is("mountpoint", file)
+		time.Sleep(3 * coarseClock)
+		others(r)
+		r.is("mountpoint")
+		r.looks("the folder below the disk", true)
+		first(r)
+		r.looks("the same after the assignments", true)
+	})
+}
+
+// A host that has no workspace takes any root. One that it finds in its root while it decides
+// about another is not lost for that.
+func TestAWorkspaceIsFoundWhileAnotherRootIsDecidedOn(t *testing.T) {
+	r := newRoots(t)
+	must(t, r.s.Update(t.Context(), func(tx *Tx) error { return tx.HasFolders(nil, "") }))
+	r.looks("the first root", false)
+	known, err := r.s.Known(t.Context())
+	must(t, err)
+	r.is("second")
+	r.once("read", func() { recorded(t)(r.s.Found(context.Background(), "alpha", known.Identity)) })
+	r.looks("another, as a workspace is found in the first", true)
+	r.is("first")
+	r.looks("the first", false)
 }

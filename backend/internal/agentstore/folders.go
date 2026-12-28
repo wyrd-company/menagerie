@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -121,6 +122,10 @@ func (t *Tx) told() (told bool, err error) {
 // has to have the repository of one of them, or an operator has to accept it, as any root that
 // is another folder than before. What else is in it proves nothing, and is found again then.
 // Nobody has made the folder of one that is being created.
+//
+// A file with which an operator accepts a root, and which is being taken now, was made before
+// anybody named these workspaces, so it gives none of them up. When the root was last seen
+// stays, so that no file from before that counts.
 func (t *Tx) tell(assignments []agentprotocol.Assignment) error {
 	if told, err := t.told(); err != nil || told {
 		return err
@@ -135,7 +140,7 @@ func (t *Tx) tell(assignments []agentprotocol.Assignment) error {
 		if _, err := t.exec(`DELETE FROM folders`); err != nil {
 			return err
 		}
-		if _, err := t.exec(`UPDATE host SET root_identity = NULL, root_seen_at = NULL`); err != nil {
+		if _, err := t.exec(`UPDATE host SET root_identity = NULL, accepting_root = NULL`); err != nil {
 			return err
 		}
 	}
@@ -306,15 +311,21 @@ func (s *Store) Open(ctx context.Context, root *workspace.Root) (*workspace.Open
 // lastRoot is the workspace root as the data have it, and the folder that is being accepted as
 // the next, "" for none.
 func (s *Store) lastRoot(ctx context.Context) (known workspace.Known, accepting string, err error) {
-	err = s.Update(ctx, func(t *Tx) (err error) {
-		if known, err = t.Known(); err != nil {
-			return err
-		}
-		_, err = t.row(`SELECT coalesce(accepting_root, '') FROM host`, nil, &accepting)
-		return err
-	})
+	err = s.Update(ctx, func(t *Tx) error { known, accepting, err = t.lastRoot(); return err })
 	return known, accepting, err
 }
+
+func (t *Tx) lastRoot() (known workspace.Known, accepting string, err error) {
+	if known, err = t.Known(); err != nil {
+		return known, "", err
+	}
+	_, err = t.row(`SELECT coalesce(accepting_root, '') FROM host`, nil, &accepting)
+	return known, accepting, err
+}
+
+// errDecidedAnew means that the data have something else of the root by now than what a
+// decision was made from, so that nothing of it was stored.
+var errDecidedAnew = errors.New("the data have another root by now")
 
 // decide says whether an opened root is this host's, and stores it. It is nil for one that is.
 func (s *Store) decide(ctx context.Context, opened *workspace.Opened) (err error) {
@@ -340,13 +351,31 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) (err error
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	// Somebody else can have decided since.
-	if known, accepting, err = s.lastRoot(ctx); err != nil {
+	for {
+		if err := s.decideFrom(ctx, opened); !errors.Is(err, errDecidedAnew) {
+			return err
+		}
+	}
+}
+
+// decideFrom decides from what the data say now, and is errDecidedAnew when they say something
+// else as it stores what it decided: the first assignments have come, or a workspace was found.
+// The root is looked at between two transactions, because it can take long to answer.
+func (s *Store) decideFrom(ctx context.Context, opened *workspace.Opened) error {
+	is := opened.Identity()
+	known, accepting, err := s.lastRoot(ctx)
+	if err != nil {
 		return err
 	}
-	taking := func(identity string) error {
+	s.reach("read")
+	stores := func(query string, args ...any) error {
 		return s.Update(ctx, func(t *Tx) error {
-			_, err := t.exec(`UPDATE host SET accepting_root = ?`, nullable(identity))
+			if now, taken, err := t.lastRoot(); err != nil {
+				return err
+			} else if taken != accepting || !reflect.DeepEqual(now, known) {
+				return errDecidedAnew
+			}
+			_, err := t.exec(query, args...)
 			return err
 		})
 	}
@@ -362,12 +391,19 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) (err error
 	case unread != nil:
 		return unread
 	case known.Accepts(mark), mark.File != "" && s.refused.root == is && s.refused.file != mark.File:
-		if err := taking(is); err != nil {
+		if err := stores(`UPDATE host SET accepting_root = ?`, is); err != nil {
 			return err
 		}
+		accepting = is
+		s.reach("taken")
 		if err := opened.Accept(); err != nil {
-			return errors.Join(err, taking(""))
+			// The file is there still, whatever else has changed.
+			return errors.Join(err, s.Update(ctx, func(t *Tx) error {
+				_, err := t.exec(`UPDATE host SET accepting_root = NULL`)
+				return err
+			}))
 		}
+		s.reach("removed")
 	case accepting == is:
 		// Its file was removed, and this process stopped before it said what follows.
 	default:
@@ -379,15 +415,18 @@ func (s *Store) decide(ctx context.Context, opened *workspace.Opened) (err error
 		}
 		return known.NotTheHosts(opened, mark)
 	}
-	if err := s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE host SET root_identity = ?, accepting_root = NULL, root_seen_at = ?`, is, time.Now().UnixMilli())
-		return err
-	}); err != nil {
+	if err := stores(`UPDATE host SET root_identity = ?, accepting_root = NULL, root_seen_at = ?`, is, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	s.good.Store(true)
 	s.refused.root, s.refused.file = "", ""
 	return nil
+}
+
+func (s *Store) reach(point string) {
+	if s.reached != nil {
+		s.reached(point)
+	}
 }
 
 // See lists the workspace root; see Open.

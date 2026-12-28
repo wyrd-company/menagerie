@@ -186,6 +186,10 @@ type Store struct {
 	// refused is the file with which an operator accepts a root that was last refused, and in
 	// which root, both "" once the host's was there again. Whoever decides has it.
 	refused struct{ root, file string }
+
+	// reached is called at each point of a decision about the root between which the data can
+	// change: a test's hook, nil otherwise.
+	reached func(point string)
 }
 
 // Open opens the database at path, and creates it with its folder when there is none.
