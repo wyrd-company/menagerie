@@ -535,6 +535,14 @@ func (e *elsewhere) joined(h *host, was facts, report store.TakeoverReport, take
 
 func versionOf(t testing.TB, path string) int { return version(t, path) }
 
+// isHandedOver says that a start finds nothing left to do. It looks into the database of the
+// controller only once that is gone: SQLite fails for whoever opens one as the agent renames it.
+func (h *host) isHandedOver() bool {
+	h.t.Helper()
+	_, err := os.Stat(h.controller())
+	return errors.Is(err, os.ErrNotExist) && h.finds() == "missing, no offer"
+}
+
 // is what a start of the agent finds, in the words of the package documentation.
 func (h *host) finds() string {
 	h.t.Helper()
@@ -662,7 +670,7 @@ func TestATakeoverStoppedAtAnyStepCompletes(t *testing.T) {
 				}
 				e.eventually("the offer is settled", e.settled)
 				e.awaitInventory()
-				e.eventually("nothing is left to do", func() bool { return h.finds() == "missing, no offer" })
+				e.eventually("nothing is left to do", h.isHandedOver)
 				now := e.takeover()
 				if before != nil && (now.Offer != before.Offer || !now.At.Equal(before.At)) {
 					t.Errorf("it was taken twice: %+v, and before %+v", now, before)
@@ -805,7 +813,7 @@ func TestAnAgentAloneStopsWhereSomethingWouldBeLost(t *testing.T) {
 		e.approves()
 		e.eventually("the offer is settled", e.settled)
 		e.awaitInventory()
-		e.eventually("nothing is left to do", func() bool { return h.finds() == "missing, no offer" })
+		e.eventually("nothing is left to do", h.isHandedOver)
 	}
 	t.Run("the database is put back", func(t *testing.T) {
 		t.Parallel()
@@ -862,7 +870,7 @@ func TestAnInstallThatWasTakenOverCanGoBack(t *testing.T) {
 		e.approves()
 		e.eventually("the offer is settled", e.settled)
 		e.awaitInventory()
-		e.eventually("nothing is left to do", func() bool { return h.finds() == "missing, no offer" })
+		e.eventually("nothing is left to do", h.isHandedOver)
 		p.kill()
 		return h, e, was
 	}
@@ -870,7 +878,7 @@ func TestAnInstallThatWasTakenOverCanGoBack(t *testing.T) {
 		e.Helper()
 		h.joins(e, "")
 		e.eventually("the install joins again", func() bool { return e.settled() && e.takeover().Offer != first })
-		e.eventually("nothing is left to do", func() bool { return h.finds() == "missing, no offer" })
+		e.eventually("nothing is left to do", h.isHandedOver)
 		return *e.takeover().Report
 	}
 	t.Run("before it was taken over", func(t *testing.T) {
