@@ -35,7 +35,7 @@ The form hides templates and backup repositories when it knows the host lacks th
 
 To abandon an unanswered create interview and free the workspace name, choose **Cancel create** while the job shows **Awaiting answers** (or reopen the create job from **Recent jobs** and cancel it there).
 
-Once the interview completes, the console runs `initialize-repository`, `generate`, `host-prerequisites`, `commit`, `backup`, `initialize-command`, `build`, and `up`. Templates declaring `customizations.menagerie` also run `read-definition`, `issue-key`, `bind`, `create-container`, `wait-for-sockets`, and `verify` (and `retire` to clean up superseded bindings or keys).
+After the interview, a create without a provisioning declaration runs `initialize-repository`, `generate`, `host-prerequisites`, `commit`, `backup`, `read-definition`, and `up`. Before `up`, the console adds `initialize-command` if the definition has one and `build` if it uses a Compose service or requires a build. A template with `customizations.menagerie` reads the definition before provisioning and can also run `issue-key`, `bind`, `create-container`, `wait-for-sockets`, `verify`, and `retire`.
 
 ![The job console of a completed create job with provisioning phases](assets/provisioning-console.png)
 

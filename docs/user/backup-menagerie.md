@@ -55,25 +55,38 @@ docker run --rm --user 0:0 --entrypoint tar \
   "$image" -C /source -cpf /backup/menagerie-data.tar .
 ```
 
-On a workspace host, stop any workspace containers or other processes still writing files you want to copy. Set `workspace_root` to the host's configured path and archive it separately. This includes `.git` and ignored files. [Git backup branches](manage-backups.md#restore-a-workspace-from-a-backup-branch) contain only files that were committed.
+On a workspace host, stop any workspace containers or other processes still writing files you want to copy. Set `workspace_root` to the host's configured path and `backup` to the backup directory from the previous step. The archive includes `.git` and ignored files. [Git backup branches](manage-backups.md#restore-a-workspace-from-a-backup-branch) contain only files that were committed.
 
 ```sh
 workspace_root=/srv/menagerie/workspaces
-sudo tar -C "$workspace_root" -cpf "$backup/workspaces.tar" .
+backup="$PWD/menagerie-full-backup"
+test -d "$backup" && sudo tar -C "$workspace_root" -cpf "$backup/workspaces.tar" .
 ```
 
-For a local Docker volume, use its mount point to reach `/var/lib/menagerie/state` on the host while Menagerie is stopped. For another volume driver, run a temporary container with the volume mounted, as above.
+For a local Docker volume, use its mount point to reach `/var/lib/menagerie/state` on the host while Menagerie is stopped. Use your deployment's data volume name. For another volume driver, run a temporary container with the volume mounted, as above.
 
 ```sh
-state="$(docker volume inspect --format '{{ .Mountpoint }}' "$volume")/state"
-sudo ls -l "$state"
+volume=menagerie_menagerie-data
+state="$(docker volume inspect --format '{{ .Mountpoint }}' "$volume")/state" &&
+  sudo ls -l "$state"
 ```
+
+For a backup alone, run `docker compose up -d menagerie` and start any workspace containers you stopped. If you are restoring or rolling back, finish that procedure before you start them again.
 
 ## Recover a lost database
 
 Stop the affected container and restore the volume from backup when possible. If you restore only a database, set aside the current file and any `-wal` and `-shm` files of that database before putting the backup in place. Match the original owner and mode before restarting. If you are also restoring the workspace root, finish restoring all workspace folders before starting the agent. Once the agent recognizes one workspace's Git repository, Menagerie can treat the workspaces still missing as deleted. Keep the volume and key files of the role you still have. Without an `agent.db` backup, keep the controller's data and let it send assignments to the agent again. Check which bindings and keys the agent could recover from the workspace definitions and containers.
 
-An older controller database restores the host approvals from the time of the backup, including keys and hosts retired since then. Before starting the controller, block access to its agent port. Check **Hosts** against your records and allow connections only from hosts and keys that should still be approved. Check each host's workspace list once it reconnects. The controller discovers workspace folders created after the backup without their backup repository assignment. Reattach the right repository with **Move backups** and verify the next backup. Any edits to registrations, policies or selections since the snapshot also need to be reapplied.
+### Recover an older controller database
+
+An older controller database brings back the host approvals from the backup, including keys and hosts retired since then.
+
+1. Block remote access to the agent port before starting the controller. In the controller Compose example, set `MENAGERIE_AGENT_BIND=127.0.0.1` in `.env` and start Menagerie.
+2. Compare the approved hosts and their `fingerprint` values in [`GET /api/hosts`](reference/workspace-api.md#get-apihosts) with your current approvals. In **Hosts**, use **Remove host** for any host removed since the backup that has no workspaces. If a removed host still has workspaces in the restored database, keep its address blocked. The controller refuses to remove it while those workspaces exist.
+3. Restore the controller's private bind address with remote access still blocked. For each host whose key was replaced since the backup, allow connections only from the current agent's address. In **Hosts**, compare the pending fingerprint under **Name already in use** with that agent's log. Choose **Approve host** to retire the earlier key. Check the approved fingerprint again before allowing another host to connect.
+4. Once you have checked the approvals and replaced earlier keys, allow your other approved agents to reconnect. Keep any removed host with workspaces blocked.
+
+Check each host's workspace list once it reconnects. The controller discovers workspace folders created after the backup without their backup repository assignment. Reattach the right repository with **Move backups** and verify the next backup. Reapply any edits to registrations, policies or selections made since the snapshot.
 
 ### Recover without a controller database backup
 

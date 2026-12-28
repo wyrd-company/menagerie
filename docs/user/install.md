@@ -149,9 +149,12 @@ sudo install -d -m 0700 -o "$wyrwood_user" -g "$wyrwood_group" "$consumer"
 docker compose create
 ```
 
-In Wyrwood, open **Bindings**, choose **Add binding** for the container name `menagerie`, and select its policy and access group. Wait for the binding to show **Ready**, then confirm the host has both sockets before you start Menagerie:
+In Wyrwood, open **Bindings** and choose **Add binding** for Menagerie. Choose the `name` key for a fixed container name, including `menagerie` in these examples. If your deployment uses Compose-generated names, choose the `compose` key for the project and service and use the consumer directory Wyrwood shows as the bind source. Select the policy and access group. For a group outside the list, choose **Another numeric GID** if offered and enter its host GID. Otherwise choose a group the Wyrwood agent can assign.
+
+Check **Ready** on the binding's **Status** tab. The **Bindings** list shows **Conforms**. Confirm both host sockets before starting Menagerie:
 
 ```sh
+consumer=/run/wyrwood/containers/menagerie
 sudo ls -l "$consumer/vault.sock" "$consumer/ssh-agent.sock"
 sudo test -S "$consumer/vault.sock" && sudo test -S "$consumer/ssh-agent.sock" &&
   docker compose up -d
@@ -183,6 +186,12 @@ Both services run as the owner of `workspace-root` (following symlinks if `works
 | GitHub (SSH) | SSH identity | None; `/etc/ssh/ssh_known_hosts` includes GitHub's host keys. |
 | Other host (SSH) | SSH identity | Mount a `known_hosts` file at `/etc/ssh/ssh_known_hosts:ro` on every workspace host that uses it. Add the verified key for the Git server and port. Include GitHub's host keys in the file if you also use GitHub over SSH. |
 | Other host (`https://`) | None | Public templates only. |
+
+For a non-default SSH port, put the host in brackets and put the port after it. Replace the sample host, port and key with the ones you verified for your server.
+
+```text
+[git.example.test]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK+M2+QSZbv+We2bYCa8ZiwOCLYJShmyLJFYwvGgc3Si
+```
 
 To trust a private certificate authority, append it to the image's CA bundle and set `SSL_CERT_FILE`:
 
@@ -222,10 +231,12 @@ If this host joined another controller and lost a workspace name, [protect the s
 
 1. Stop Menagerie and [back up the current state](backup-menagerie.md#copy-the-volume-and-workspaces-while-menagerie-is-stopped). Keep a copy of the configuration you used on 0.6.2.
 
-2. From `/var/lib/menagerie/state`, move any current `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm` to your backup folder outside the volume. Use the host path `$state` from the backup guide to copy the archived database while keeping its owner and mode:
+2. From `/var/lib/menagerie/state`, move any current `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm` to your backup folder outside the volume. Copy the archived database while keeping its owner and mode. For a local Docker volume, use your deployment's data volume name in this command:
 
    ```sh
-   sudo cp -p "$state/menagerie.db.before-split" "$state/menagerie.db"
+   volume=menagerie_menagerie-data
+   state="$(docker volume inspect --format '{{ .Mountpoint }}' "$volume")/state" &&
+     sudo cp -p "$state/menagerie.db.before-split" "$state/menagerie.db"
    ```
 
 3. Restore the 0.6.2 configuration with both roles and set `MENAGERIE_IMAGE` to `ghcr.io/wyrd-company/menagerie:0.6.2`. Start it with `docker compose up -d`. Sign in and verify that your workspaces and backup repository registrations are present.

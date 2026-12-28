@@ -37,7 +37,7 @@ Put a separate controller on a host without workspaces. It runs as an unprivileg
 | Field | What it shows |
 | --- | --- |
 | Status | **Connected** while the agent has a session, **Away** when it has none, or **Needs an update** for an incompatible agent version. **Waiting to join** means the controller has yet to finish importing an existing install. |
-| Last report | When the controller last received a workspace report or inventory from this agent. An agent can stay connected long after that report. |
+| Last report | Shown on an away host's card. It is when the controller last received a workspace report or inventory from that agent. An agent can stay connected long after that report. |
 | Architecture | The architecture the agent runs on, such as `amd64` or `arm64`. |
 | Free space | Space available on the filesystem containing `workspace-root` at the last inventory. |
 | Menagerie | The version the agent reports. |
@@ -72,15 +72,15 @@ For a host that already runs Menagerie, use [Join an existing install to a contr
    sudo install -d -m 0700 -o "$workspace_user" -g "$(id -gn "$workspace_user")" /srv/menagerie/workspaces
    ```
 
-   Run a Wyrwood agent on this host, version 0.7.1 or later. Follow [Configure Wyrwood and Git identities](install.md#configure-wyrwood-and-git-identities) for the credentials this host needs. Give it the GitHub Apps and SSH keys that the templates and backup repositories it will use require.
+   If you keep `workspace-socket`, [create its folder](install.md#prepare-the-host-and-start-menagerie) as well. Run Wyrwood 0.7.1 or later on this host. On the controller, check the credential on each registration the host will use in **Templates** and **Backups**. Reuse a Wyrwood policy that grants those credentials on this host, or [configure one](install.md#configure-wyrwood-and-git-identities) and select it when binding the container below.
 
-2. Download the agent's [compose.yml](examples/agent/compose.yml) and [config.yml](examples/agent/config.yml) into a deployment folder. Set `MENAGERIE_IMAGE` in its `.env` to the controller's image. On the controller host, run `docker inspect --type container --format '{{.Config.Image}}' menagerie` to see its active image reference. Use [the host mount table](install.md#prepare-the-host-and-start-menagerie) for the workspace root, optional workspace sockets, and Wyrwood consumer directory. Use the same absolute workspace root path in the config, on the host and inside the container. For a custom SSH Git server, [mount its verified host key in `known_hosts`](install.md#custom-git-hosts-and-private-certificates) using the commented line in Compose.
+2. Download the agent's [compose.yml](examples/agent/compose.yml) and [config.yml](examples/agent/config.yml) into a deployment folder. Set `MENAGERIE_IMAGE` in its `.env` to the controller's image. On the controller host, run `docker inspect --type container --format '{{.Config.Image}}' menagerie` to see its active image reference. Use [the host mount table](install.md#prepare-the-host-and-start-menagerie) for the workspace root, optional workspace sockets, and Wyrwood consumer directory. Use the same absolute workspace root path on the host and in the container, and make `config.yml` readable by the workspace root's owner. For a custom SSH Git server, [mount its verified host key in `known_hosts`](install.md#custom-git-hosts-and-private-certificates) using the commented line in Compose.
 
 3. On the controller, open **Hosts** and choose **Add a host**. Select **New machine**. Enter a stable name in **Host name (optional)**, then choose **Copy configuration**. Paste the `workspace-root`, `wyrwood-directory`, and `controller` settings into the downloaded `config.yml`, replacing those keys. Use the paths inside the agent container that match your mounts. An agent alone has no `oidc`, `listen`, `agents`, `template-versions` or `alerts` settings.
 
    ![New machine setup with the workspace root, Wyrwood directory, controller address and fingerprint](assets/hosts-add.png)
 
-4. Set `controller.address` to the private SSH address the agent can reach. Before using `controller.host-key`, compare the fingerprint shown in the configuration with the fingerprint in the controller's startup log. Use it only when they match. Keep the agent's stable `controller.name`. Without it Menagerie uses the name from Docker Engine. A name already in use proposes replacing that host's key. Changing the name later makes a different host that needs its own approval.
+4. Set `controller.address` to the private SSH address the agent can reach. With the controller Compose example, use the IP in `MENAGERIE_AGENT_BIND` and port 8022. Before using `controller.host-key`, compare the fingerprint shown in the configuration with the fingerprint in the controller's startup log. Use it only when they match. Keep the agent's stable `controller.name`. Without it Menagerie uses the name from Docker Engine. A name already in use proposes replacing that host's key. Changing the name later makes a different host that needs its own approval.
 
 5. [Create the container, bind it in Wyrwood, check its sockets, and start it](install.md#create-and-bind-the-workspace-host-container). Read the agent's fingerprint on the workspace host:
 
@@ -95,6 +95,8 @@ For a host that already runs Menagerie, use [Join an existing install to a contr
    ![A pending host entry showing the agent fingerprint and the Approve host and Reject buttons](assets/hosts-approval.png)
 
 If the name or fingerprint is wrong, choose **Reject**. An agent that keeps calling will appear again as pending. Stop it while you correct the configuration. If you see **Name already in use** for a different machine, give the agent another `controller.name` before restarting it.
+
+[Create a workspace](manage-workspaces.md#create-a-workspace) on the new host to verify it can use the template and backup credentials. When the job succeeds, check the backup branch with `git ls-remote <backup-url> refs/heads/<name>`. Use the backup repository URL and the workspace name from a shell with access to that repository.
 
 ## Replace an agent's key
 

@@ -76,7 +76,11 @@ If you changed your mind before confirming a takeover that is waiting, stop the 
 
 Restoring either database can put a folder that lost its name back on the original backup repository. Its next commit can overwrite the backup branch of the workspace that kept the name.
 
-If you no longer need the extra folder, save your work and [remove the copy](#remove-a-folder-that-lost-its-name) from the controller before rolling back. To keep the folder, leave `auto-commit` and `workspace-socket` out of the configuration you restore below. After the install starts, [use **Move backups**](manage-backups.md#move-a-workspaces-backups) on each workspace that lost its name and move it to a separate repository before using **Commit** or turning scheduled commits or the workspace socket back on. Once the moves succeed, run **Commit** through the controller on each workspace that kept its name and verify its files on the original backup branch.
+If you no longer need the extra folder, save your work and [remove the copy](#remove-a-folder-that-lost-its-name) from the controller before rolling back. To keep the folder, leave `auto-commit` and `workspace-socket` out of the configuration you restore below.
+
+After the install starts, [use **Move backups**](manage-backups.md#move-a-workspaces-backups) on each workspace that lost its name and move it to a separate repository. Until the move succeeds, leave scheduled commits and the workspace socket off. Avoid actions that can push to the shared branch, including **Commit**, **Delete**, **Upgrade** and **Apply branch**.
+
+On each workspace that kept its name, [commit from inside the workspace](manage-workspaces.md#commit-from-inside-a-workspace) if its socket is enabled, or make a change and wait for the next scheduled commit. Check its files on the original backup branch.
 
 ### Restore the database
 
