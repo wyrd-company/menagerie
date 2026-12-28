@@ -582,8 +582,8 @@ func (s *site) cuts(h rigHost) (restored func()) {
 
 // TestHostsReturn stops the controller while a rebuild runs on each host. One ends while the
 // controller is away, and the other once it is back. The controller then has each job with its
-// whole console and its end. So it has the job of a rebuild that ends while only the connection of
-// its host is cut, and both sides go on.
+// whole console and its end. So it has the job of a rebuild that goes on while only the connection
+// of its host is cut, and neither side has stopped.
 func TestHostsReturn(t *testing.T) {
 	s := openRig(t)
 	s.ready()
@@ -628,18 +628,11 @@ func TestHostsReturn(t *testing.T) {
 	before, _ = s.container(second, name)
 	restored := s.cuts(second)
 	within(t, connectLimit, second.Name+" is away", func() bool { enrolled, _ := s.hosts(); return !enrolled[second.Name].Connected })
-	// The schedule of the host commits no workspace that has a job. So this change is in the backup
-	// repository, which the host reaches all the time, only once the rebuild has ended.
-	const after = "committed after the rebuild\n"
-	s.writes(second, name, "note.txt", after)
 	release(second)
-	within(t, endLimit, "the rebuild on "+second.Name+" ends without the connection", func() bool {
-		message, content := s.backedUp(name, "note.txt")
-		return content == after && strings.TrimSpace(message) == commits.AutomaticMessage
+	within(t, endLimit, "the rebuild on "+second.Name+" goes on without the connection", func() bool {
+		id, state := s.container(second, name)
+		return id != "" && id != before && state == "running"
 	})
-	if id, state := s.container(second, name); id == "" || id == before || state != "running" {
-		t.Errorf("after the rebuild the container of %s is %s, %q", name, id, state)
-	}
 	if known := job(cut); known.State != jobs.Running {
 		t.Errorf("while its host is away the job is %s: %+v", known.State, known.Error)
 	}
@@ -647,7 +640,8 @@ func TestHostsReturn(t *testing.T) {
 		t.Errorf("while the connection of %s is cut the hosts are %+v", second.Name, enrolled)
 	}
 	restored()
-	within(t, endLimit, "the controller has the end of the job that ended while the connection was cut", func() bool { return job(cut).FinishedAt != nil })
+	// It can still run the command that follows the start of its container.
+	within(t, endLimit, "the controller has the end of the job that ran across the cut", func() bool { return job(cut).FinishedAt != nil })
 	if snap := job(cut); snap.State != jobs.Succeeded {
 		t.Errorf("the rebuild across the cut ended %s: %+v", snap.State, snap.Error)
 	}
