@@ -69,6 +69,7 @@ MUTANTS = [
     ("and-its-push-does-not-land-later", "backend/internal/jobs/jobs.go", "\tjob.cancel(errors.New(why.Message))\n", "", "TestABackupThatRunsAtTheAnswerEndsWithIt", "backend/cmd/menagerie"),
     ("which-has-ended-before-the-host-joins", OFFERS, "\t\tcase <-ended:\n", "\t\tcase <-ended:\n\t\tdefault:\n", STOPPED),
     ("a-session-does-not-wait-for-it", OFFERS, "\t\tcase <-ctx.Done():\n\t\t\treturn false\n\t\t}\n\t}\n\tfor _, name", "\t\t}\n\t}\n\tfor _, name", UNENDED),
+    ("nor-reports-before-it-has-ended", OFFERS, "\t\tcase <-ctx.Done():\n\t\t\treturn false\n\t\t}\n\t}\n\tfor _, name", "\t\tcase <-ctx.Done():\n\t\t}\n\t}\n\tfor _, name", "TestAHostReportsOnlyOnceTheCommitsOfATakenNameHaveEnded", "backend/cmd/menagerie"),
     ("nor-is-the-answer-stored-again", OFFERS, "\tif !a.settled {\n", "\tif true {\n", UNENDED),
     ("another-job-of-the-name-goes-on", "backend/internal/jobs/jobs.go", "\tif !ok || job.operation != operation {\n", "\tif !ok {\n", STOPPED, AGENT),
     ("and-says-why", "backend/internal/jobs/limits.go", "\tcase err != nil && j.stopped != nil:\n", "\tcase false && err != nil && j.stopped != nil:\n", "TestAJobThatIsStoppedSaysWhenItHasEnded"),

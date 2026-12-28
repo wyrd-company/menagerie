@@ -1099,7 +1099,7 @@ Type: object.
 | --- | --- | --- | --- | --- | --- |
 | `state` | string | `"done"` |  | Yes |  |
 | `offerId` | string |  |  | Yes |  |
-| `at` | string (date-time) |  |  | Yes |  |
+| `at` | string (date-time) |  |  | Yes | When it was taken, by the controller's clock. Once the host's reportedAt is later, the commits that ran there on a name in nameTaken have ended. Then a commit of the workspace that keeps the name puts its backup branch right. |
 | `workspaces` | array of string |  |  | Yes | The workspaces that the host has here since. |
 | `replaced` | array of string |  |  | Yes | Those of them that the host had here before as other workspaces. What managers had decided of those here went. |
 | `unfinishedCreates` | array of string |  |  | Yes | The workspaces whose create had not finished. They were not taken. A folder that is there is found, without a backup repository. |

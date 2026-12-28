@@ -58,6 +58,43 @@ type joining struct {
 
 	mu     sync.Mutex
 	logged []string
+	// line is the connection of the agent to its controller, and deaf says that the agent hears
+	// nothing on it.
+	line io.ReadWriteCloser
+	deaf bool
+}
+
+// line is what the agent has of its connection.
+type line struct {
+	io.ReadWriteCloser
+	j *joining
+}
+
+func (l line) Read(b []byte) (int, error) {
+	n, err := l.ReadWriteCloser.Read(b)
+	l.j.mu.Lock()
+	deaf := l.j.deaf
+	l.j.mu.Unlock()
+	if deaf && err == nil {
+		// What came is lost, and nothing comes until the connection ends.
+		_, err = io.Copy(io.Discard, l.ReadWriteCloser)
+		return 0, errors.Join(io.ErrUnexpectedEOF, err)
+	}
+	return n, err
+}
+
+// deafens has the agent hear nothing more on its connection, and cuts end it. The next one is whole.
+func (j *joining) deafens() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.deaf = true
+}
+
+func (j *joining) cuts() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.deaf = false
+	_ = j.line.Close()
 }
 
 func joins(t *testing.T) *joining {
@@ -150,7 +187,16 @@ func joins(t *testing.T) *joining {
 	}
 	j.key = ssh.FingerprintSHA256(dial.Key.PublicKey())
 	leave := dialController(ctx, agent.Options{Data: held, HandOver: handOver, Jobs: j.manager, HostRequests: agent.HostRequests{Root: root, Status: docker, Credentials: credentials},
-		Host: func() agentprotocol.Host { return host(&config.Config{}, root) }, Logf: j.logs}, dial.Dial)
+		Host: func() agentprotocol.Host { return host(&config.Config{}, root) }, Logf: j.logs}, func(ctx context.Context) (io.ReadWriteCloser, error) {
+		conn, err := dial.Dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.line = conn
+		return line{conn, j}, nil
+	})
 	j.stops = sync.OnceFunc(func() { cancel(); leave(); j.manager.Wait() })
 	t.Cleanup(j.stops)
 	// A test that fails while its Git host hangs ends too.
@@ -195,6 +241,15 @@ func (j *joining) eventually(what string, is func() bool) {
 	}
 }
 
+func (j *joining) closed(what string, is <-chan struct{}) {
+	j.Helper()
+	select {
+	case <-is:
+	case <-time.After(20 * time.Second):
+		j.Fatalf("this has not happened: %s", what)
+	}
+}
+
 // branch is what the notes of a workspace are in its backup branch.
 func (j *joining) branch(name string) string {
 	j.Helper()
@@ -232,7 +287,9 @@ func (j *joining) sweeps() {
 }
 
 // office is what the controller has of the takeover of the host.
-func (j *joining) office() *controller.HostTakeover {
+func (j *joining) office() *controller.HostTakeover { j.Helper(); return j.host().Takeover }
+
+func (j *joining) host() controller.EnrolledHost {
 	j.Helper()
 	all, _, err := j.hosts.Enrolled(j.Context())
 	if err != nil {
@@ -240,10 +297,10 @@ func (j *joining) office() *controller.HostTakeover {
 	}
 	for _, h := range all {
 		if h.Name == "office" {
-			return h.Takeover
+			return h
 		}
 	}
-	return nil
+	return controller.EnrolledHost{}
 }
 
 // approved has a manager approve the key, and waits until the offer waits for them.
@@ -371,7 +428,7 @@ func TestABackupThatRunsAtTheAnswerEndsWithIt(t *testing.T) {
 	j.git.Before(func(string) { hold() })
 	j.writes(j.dir, "shared", "of the office, not pushed before the answer")
 	j.sweeps()
-	<-arrived
+	j.closed("the push has arrived", arrived)
 	job, ok := j.manager.Active("shared")
 	if !ok {
 		t.Fatal("no job of shared runs")
@@ -411,7 +468,7 @@ func TestATakeoverDoesNotWaitForAGitHostThatHangs(t *testing.T) {
 	j.writes(j.dir, "shared", "of the office")
 	hung := j.relay.Hangs(backuptest.FromHost, 0)
 	j.sweeps()
-	<-hung
+	j.closed("the push hangs", hung)
 	job, ok := j.manager.Active("shared")
 	if !ok {
 		t.Fatal("no job of shared runs")
@@ -436,7 +493,7 @@ func TestATakeoverDoesNotWaitForAGitHostThatHangs(t *testing.T) {
 	hung = j.relay.Hangs(backuptest.FromHost, 0)
 	j.writes(j.dir, "alpha", "of the office")
 	j.sweeps()
-	<-hung
+	j.closed("the push of alpha hangs", hung)
 	stopped := make(chan struct{})
 	go func() { j.stops(); close(stopped) }()
 	select {
@@ -445,5 +502,72 @@ func TestATakeoverDoesNotWaitForAGitHostThatHangs(t *testing.T) {
 		t.Error("the process does not stop while a push hangs")
 		j.relay.Goes()
 		<-stopped
+	}
+}
+
+// TestAHostReportsOnlyOnceTheCommitsOfATakenNameHaveEnded has a commit of the workspace whose name
+// another host has take long to end as the offer is settled. Whoever looks at the list of hosts knows
+// that it has ended once the host has reported something after the takeover: that is so when the
+// session ends meanwhile, and when the answer was lost and comes again in the next session. What the
+// host reported before the takeover is older.
+func TestAHostReportsOnlyOnceTheCommitsOfATakenNameHaveEnded(t *testing.T) {
+	for name, ways := range map[string]struct{ deaf, cut bool }{
+		"in one session":                    {},
+		"the session ends meanwhile":        {cut: true},
+		"the answer comes again":            {deaf: true},
+		"it comes again, and that one ends": {deaf: true, cut: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := joins(t)
+			j.approved()
+			began, ended := make(chan struct{}), make(chan struct{})
+			ends := sync.OnceFunc(func() { close(ended) })
+			// The process would wait for it.
+			t.Cleanup(ends)
+			job, err := j.manager.Start("shared", agentprotocol.OperationCommit, func(ctx context.Context, _ *jobs.Run) error { close(began); <-ended; return ctx.Err() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-began
+			hasReported := func() bool {
+				h := j.host()
+				return h.Takeover != nil && h.Takeover.Report != nil && h.ReportedAt.After(h.Takeover.At)
+			}
+			waits := func(what string, is func() bool) {
+				t.Helper()
+				j.eventually(what, func() bool {
+					if hasReported() {
+						t.Fatalf("the host has reported something, and the commit of shared is %s", job.Snapshot().State)
+					}
+					return is()
+				})
+			}
+			if ways.deaf {
+				j.deafens()
+			}
+			j.confirmed()
+			waits("the offer is taken", func() bool { return j.office().Report != nil })
+			if ways.deaf {
+				j.cuts()
+			}
+			waits("the host has stored the answer", func() bool {
+				_, err := j.held.BackedUp(t.Context(), "shared")
+				return errors.Is(err, agentstore.ErrNotAssigned)
+			})
+			if ways.cut {
+				now := func() io.ReadWriteCloser { j.mu.Lock(); defer j.mu.Unlock(); return j.line }
+				before := now()
+				j.cuts()
+				waits("the host has connected again", func() bool { return now() != before })
+			}
+			for until := time.Now().Add(300 * time.Millisecond); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+				waits("the commit goes on", func() bool { return job.Snapshot().State == jobs.Running })
+			}
+			ends()
+			j.eventually("the host reports", hasReported)
+			if snap := job.Snapshot(); snap.State != jobs.Failed || snap.Error.Kind != agent.KindNameTaken {
+				t.Errorf("by then the commit is %+v, %+v", snap, snap.Error)
+			}
+		})
 	}
 }

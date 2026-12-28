@@ -169,6 +169,9 @@ type elsewhere struct {
 	decided     *store.Store
 	hosts       *controller.Controller
 	stops       func()
+	// always is checked each time that the test looks whether something has happened, nil for
+	// nothing.
+	always func()
 }
 
 func newElsewhere(t *testing.T) *elsewhere {
@@ -227,8 +230,24 @@ func (e *elsewhere) starts() {
 func (e *elsewhere) eventually(what string, is func() bool) {
 	e.Helper()
 	for deadline := time.Now().Add(20 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+		if e.always != nil {
+			e.always()
+		}
 		if time.Now().After(deadline) {
 			e.Fatalf("this has not happened: %s", what)
+		}
+	}
+}
+
+// reportsOnceSettled says at each look that a host whose last report is later than its takeover has
+// stored the answer: no process of it begins a commit of a taken name from then on, and those of an
+// earlier process have ended with it.
+func (e *elsewhere) reportsOnceSettled(h *host) {
+	e.always = func() {
+		for _, is := range e.enrolled() {
+			if t := is.Takeover; t != nil && t.Report != nil && is.ReportedAt.After(t.At) && strings.HasSuffix(h.finds(), ", an open offer") {
+				e.Errorf("the host has reported at %s, after the takeover at %s, and has not stored the answer", is.ReportedAt, t.At)
+			}
 		}
 	}
 }
@@ -547,7 +566,8 @@ func (h *host) finds() string {
 
 // TestATakeoverStoppedAtAnyStepCompletes kills the agent at each step of a takeover, stops the
 // controller at each of its, and loses the answer. Each next start goes on, and in the end the
-// controller has all of the install once. The cases are the rows of the package documentation.
+// controller has all of the install once. Meanwhile a report of the host says that it has the answer.
+// The cases are the rows of the package documentation.
 func TestATakeoverStoppedAtAnyStepCompletes(t *testing.T) {
 	was := before(t, install(t).controller())
 	kill := func(step string) func(*testing.T, *host, *elsewhere) {
@@ -615,6 +635,7 @@ func TestATakeoverStoppedAtAnyStepCompletes(t *testing.T) {
 			t.Run(row[0]+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				h, e := install(t), newElsewhere(t)
+				e.reportsOnceSettled(h)
 				stop(t, h, e)
 				found := h.finds()
 				if inDivision := slices.Contains([]string{stepCopied, stepImported, stepWritten}, name); inDivision && found == "undivided, no offer" {
