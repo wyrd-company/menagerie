@@ -162,13 +162,15 @@ func (p *policies) run(workspace string, q *queued) {
 
 		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
 		a := appliedPolicies{job: job}
+		var refusal error
 		if err := p.c.settled(p.c.ctx, job); err != nil {
-			// The controller stops, which whoever waits hears of too.
+			// The controller stops, which whoever waits hears of too. The job is not decided,
+			// so what it was refused for is not to be read.
 			a = appliedPolicies{}
-		} else if job.stays {
+		} else if refusal = job.refusal; job.stays {
 			a = appliedPolicies{}
-		} else if job.refusal != nil {
-			a = appliedPolicies{err: job.refusal}
+		} else if refusal != nil {
+			a = appliedPolicies{err: refusal}
 		}
 		for _, outcome := range waiting {
 			outcome <- a
@@ -179,7 +181,7 @@ func (p *policies) run(workspace string, q *queued) {
 
 		p.mu.Lock()
 		q.wanted = q.wanted || a.job == nil && a.err == nil
-		if q.rootless = lacksRoot(job.refusal); q.rootless && q.back {
+		if q.rootless = lacksRoot(refusal); q.rootless && q.back {
 			q.tried = true
 		}
 	}

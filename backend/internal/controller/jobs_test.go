@@ -653,6 +653,39 @@ func TestAStoppedControllerAnswersWhoWaits(t *testing.T) {
 	}
 }
 
+// TestAControllerStopsWhilePoliciesAreUndecided stops the controller while the command that applies a
+// workspace's policies has its assignment read, so nobody has decided it. What the end of the
+// session makes of that job is not looked at by whoever had it asked for, which the race detector
+// says.
+func TestAControllerStopsWhilePoliciesAreUndecided(t *testing.T) {
+	// Now and then the two do not meet.
+	for n := range 5 {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			inBubble(t, func(r *rig) {
+				r.has("alpha")
+				answered := make(chan error, 1)
+				over := r.unread(func() {
+					go func() {
+						job, err := r.hosts.ApplyPolicies(r.Context(), "alpha")
+						if job != nil {
+							err = errors.Join(err, fmt.Errorf("there is a job %s", job.ID()))
+						}
+						answered <- err
+					}()
+				})
+				defer over()
+				if len(answered) != 0 {
+					r.Fatalf("the policies are decided: %v", <-answered)
+				}
+				r.stopController()
+				if err := <-answered; err != nil && !errors.Is(err, controller.ErrOffline) {
+					r.Errorf("whoever waits gets %v", err)
+				}
+			})
+		})
+	}
+}
+
 func TestNothingIsRecordedForAHostThatIsAway(t *testing.T) {
 	inBubble(t, func(r *rig) {
 		r.network.Cut()
