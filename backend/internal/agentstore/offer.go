@@ -80,18 +80,39 @@ func (s *Store) ForgetOffer(ctx context.Context) error {
 // host, or this host does not know that it is none.
 var ErrNoCopy = errors.New("this host does not know the folder as one whose name another host's workspace has")
 
+// ErrReplacedCopy means that a folder has come in the place of one whose removal had begun.
+var ErrReplacedCopy = errors.New("is another one than the one whose removal had begun")
+
 // RemovesCopy decides that the folder of a name goes, whose workspace is another host's, the one
 // with this ID. In the same transaction it stores that this folder is being removed, by its
 // identity, so an assignment that comes later finds that decided. It is ErrNoCopy when an
 // assignment here has the name, when the offer that has the assignments is open, when the folder
 // is that very workspace, and when it is not there.
+//
+// It is ErrReplacedCopy when another folder of the name had begun to go and never went. Who asks
+// again means that one, as far as this host knows, so the one that is there now stays. That the
+// other had begun is forgotten with the refusal, so the next request is of this one.
 func (s *Store) RemovesCopy(ctx context.Context, name, id, folder string) error {
-	return s.Update(ctx, func(t *Tx) error {
+	replaced := false
+	if err := s.Update(ctx, func(t *Tx) error {
 		if err := t.isCopy(name, id); err != nil {
 			return err
 		}
+		var began string
+		if _, err := t.row(`SELECT coalesce(removing, '') FROM workspaces WHERE name = ?`, []any{name}, &began); err != nil {
+			return err
+		}
+		if replaced = began != "" && began != folder; replaced {
+			return t.SetRemoving(name, "")
+		}
 		return t.SetRemoving(name, folder)
-	})
+	}); err != nil {
+		return err
+	}
+	if replaced {
+		return fmt.Errorf("the folder %s %w; the same request again removes this one", name, ErrReplacedCopy)
+	}
+	return nil
 }
 
 // IsCopy is the check of RemovesCopy alone.

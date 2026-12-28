@@ -114,6 +114,8 @@ MUTANTS = [
     ("it-is-not-the-workspace-itself", STORED, 'id == "" || folder.ID == id:', 'id == "":', NO_COPY, PROVISIONING),
     ("it-is-decided-at-its-turn", COPY, "\tif err := s.opts.Data.RemovesCopy(ctx, name, s.assignment.WorkspaceID, is); err != nil {\n", "\tif err := s.opts.Data.SetRemoving(ctx, name, is); err != nil {\n", NO_COPY),
     ("and-stored", STORED, "\t\treturn t.SetRemoving(name, folder)\n", "\t\treturn nil\n", REPEATED, PROVISIONING),
+    ("a-replaced-folder-stays-once", STORED, 'replaced = began != "" && began != folder; replaced {', 'replaced = false && began != folder; replaced {', "TestAFolderInThePlaceOfOneThatBeganToGoStaysOnce", PROVISIONING),
+    ("and-is-not-refused-for-ever", STORED, '\t\t\treturn t.SetRemoving(name, "")\n', '\t\t\treturn nil\n', "TestAFolderInThePlaceOfOneThatBeganToGoStaysOnce", PROVISIONING),
     ("another-folder-stays", COPY, 'now == "" || now != is {', 'now == "" {', NO_COPY),
     ("its-key-is-left", COPY, "\t\tif err := s.opts.Data.ForgetKey(ctx, name, key); err != nil {\n", "\t\tif err := s.revokeKey(ctx, name, key, p); err != nil {\n", LEAVES),
     ("the-console-names-the-volumes", COPY, "\tif len(volumes) > 0 {\n", "\tif false && len(volumes) > 0 {\n", LEAVES),

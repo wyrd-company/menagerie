@@ -36,7 +36,8 @@ func (s *Steps) Copy(ctx context.Context, folder string) (is string, err error) 
 //
 // That the folder goes is decided in one transaction with the look at whose the name is, before
 // anything is removed. Each step treats what is already gone as done, so a removal that stopped is
-// repeated by the same command.
+// repeated by the same command. When another folder has come in the place of that one since, the
+// command fails once and says so, and removes it when it is given again.
 func (s *Steps) RemoveCopy(ctx context.Context, folder, is string, p devcontainer.Progress) error {
 	if err := p.Phase("unbind"); err != nil {
 		return fmt.Errorf("%w; nothing was removed", err)
@@ -68,7 +69,7 @@ func (s *Steps) RemoveCopy(ctx context.Context, folder, is string, p devcontaine
 		return err
 	}
 	if err := s.opts.Data.RemovesCopy(ctx, name, s.assignment.WorkspaceID, is); err != nil {
-		return fmt.Errorf("%w; nothing was removed", err)
+		return fmt.Errorf("nothing was removed: %w", err)
 	}
 	fmt.Fprintf(p.Log(""), "removing the folder %s, whose name a workspace on another host has; it is not backed up\n", name)
 	for _, bound := range held.Names {

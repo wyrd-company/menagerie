@@ -119,6 +119,44 @@ func TestARemovalOfACopyThatStoppedCanBeRepeated(t *testing.T) {
 	}
 }
 
+// TestAFolderInThePlaceOfOneThatBeganToGoStaysOnce has a removal stop once the folder is known by its
+// identity, and somebody put another folder there. The request that would finish the removal says
+// so and removes nothing, whatever stopped in between, and the one after it removes this folder.
+func TestAFolderInThePlaceOfOneThatBeganToGoStaysOnce(t *testing.T) {
+	h, s, at := aCopy(t)
+	h.failOn["remove-containers"] = errors.New("stopped here")
+	if err := h.removesCopy(s, at); err == nil {
+		t.Fatal("no failure")
+	}
+	// Both are there for a moment, so that the second is not the first by its number.
+	if err := errors.Join(os.Rename(at, at+".old"), os.MkdirAll(filepath.Join(at, ".git"), 0o755), os.WriteFile(filepath.Join(at, "work.txt"), []byte("somebody's\n"), 0o644), os.RemoveAll(at+".old")); err != nil {
+		t.Fatal(err)
+	}
+	h.failOn, h.calls = map[string]error{}, nil
+	err := h.removesCopy(s, at)
+	if !errors.Is(err, agentstore.ErrReplacedCopy) {
+		t.Fatalf("the request comes to %v", err)
+	}
+	for _, says := range []string{"nothing was removed", "the folder sample is another one than the one whose removal had begun", "the same request again removes this one"} {
+		if !strings.Contains(err.Error(), says) {
+			t.Errorf("%q does not say %q", err, says)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(at, "work.txt")); err != nil || len(h.calls) != 0 {
+		t.Errorf("the work is gone: %v, with the calls %v", err, h.calls)
+	}
+	if removing, err := h.data.Removing(t.Context(), "sample"); err != nil || removing != "" {
+		t.Errorf("the data say that %q is being removed, %v", removing, err)
+	}
+	if err := h.removesCopy(s, at); err != nil {
+		t.Fatal(err)
+	}
+	h.wantGone(t, "sample")
+	if _, err := os.Lstat(at); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder is there: %v", err)
+	}
+}
+
 // TestAFolderThatIsNoCopyStays asks for the removal of a folder that this host does not know as
 // one whose name another host has, before the command is taken and once its turn comes. Nothing
 // is changed.

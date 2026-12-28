@@ -93,7 +93,7 @@ A wait that begins a change begins one outside the workspace folder, or has othe
 | The repository, after a delete that stopped | The folder is the one in which that delete began, before and after the look, and `.git` is not in it. | The repeated delete makes no second backup, and a start is refused. |
 | The mark of an unfinished create | The file is not there, or `.git` is no folder. Any other error fails the start or the push. | A push replaces the branch without keeping a deleted workspace's. |
 | The branch's commit | The repository was read, and has no such reference. | The first commit is made. |
-| A workspace in a folder of a taken name | The controller's data have the name with another host's workspace, looked up right before the command is sent. This host's data have the folder, no assignment of the name and no offer that waits, in the transaction that stores that the folder goes. The folder is the one that was there when the command was taken, by its device and inode. | A `remove-copy` removes the folder without a backup. |
+| A workspace in a folder of a taken name | The controller's data have the name with another host's workspace, looked up right before the command is sent. This host's data have the folder, no assignment of the name and no offer that waits, in the transaction that stores that the folder goes. The folder is the one that was there when the command was taken, by its device and inode, and no other one of the name had begun to go. | A `remove-copy` removes the folder without a backup. |
 | A name or key that the host holds | A row of the agent's data. A file of an earlier release that cannot be read stops the first start. | A delete removes only what is held. |
 
 ## What no check covers
