@@ -23,7 +23,6 @@ const credentials: Credentials = {
       fingerprint: "SHA256:samplegit",
       hosts: ["local"],
       publicKey: gitKey,
-      hosts: ["local"],
     },
   ],
   sshAgent: null,
@@ -258,7 +257,6 @@ it("changes a repository's credential only after a Validate with it passes", asy
         fingerprint: "SHA256:sampleother",
         hosts: ["local"],
         publicKey: otherKey,
-        hosts: ["local"],
       },
     ],
   };

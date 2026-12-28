@@ -12,6 +12,7 @@ const catalog: Policies = {
     name,
     valueNames: [],
     inGrant: true,
+    notGrantedOn: [],
   })),
   settings: {
     required: ["workspace"],

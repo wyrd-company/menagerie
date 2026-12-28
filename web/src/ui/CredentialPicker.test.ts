@@ -56,7 +56,14 @@ it("says when a saved App no longer serves the repository, and keeps it chosen",
 it("does not swap a saved key the agent no longer offers for its only key", () => {
   const credentials = {
     githubApps: [],
-    sshKeys: [{ name: "other", publicKey: "ssh-ed25519 BBBB", fingerprint: "SHA256:other" }],
+    sshKeys: [
+      {
+        name: "other",
+        publicKey: "ssh-ed25519 BBBB",
+        fingerprint: "SHA256:other",
+        hosts: ["local"],
+      },
+    ],
     sshAgent: null,
   };
   expect(effectiveChoice("git@h:o/r", credentials, { sshKey: "ssh-ed25519 AAAA" })).toBeNull();

@@ -26,7 +26,6 @@ function stubApi(
   template: Workspace["template"] = { id: "sample", name: "Sample kit" },
   applied: Pick<Workspace, "appliedVersion" | "appliedCommit" | "needsUpgrade"> = {
     appliedVersion: "1.0.0",
-    host: { name: "local", connected: true, reportedAt: null },
     appliedCommit: "c100",
     needsUpgrade: true,
   },
@@ -41,6 +40,7 @@ function stubApi(
           workspaces: [
             {
               name: "sample",
+              host: { name: "local", connected: true, reportedAt: null },
               state: "running",
               containerId: "c1",
               backupRepository: null,
