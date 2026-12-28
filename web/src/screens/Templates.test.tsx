@@ -19,6 +19,7 @@ const kit: Template = {
   currentVersion: "1.0.0",
   runnerImage: null,
   credential: null,
+  unusableOn: [],
   workspaces: ["alpha"],
   newestVersion: "1.3.0",
   versions: found("1.0.0", "1.1.0", "1.2.0", "1.3.0"),
@@ -102,23 +103,26 @@ afterEach(() => {
 });
 
 const agentKey = {
+  hosts: ["local"],
   name: "sample-template-key",
   fingerprint: "SHA256:sampleTemplateKey",
   publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleTemplateKey",
 };
 const credentials = () =>
   Response.json({
-    githubApps: [{ name: "example-org", server: "https://git.example.invalid" }],
+    githubApps: [{ name: "example-org", server: "https://git.example.invalid", hosts: ["local"] }],
     sshKeys: [
       agentKey,
       {
         ...agentKey,
+        hosts: ["local"],
         name: "sample-other",
         publicKey: "ssh-ed25519 BBBB",
         fingerprint: "SHA256:other",
       },
     ],
     sshAgent: null,
+    unavailableOn: [],
   });
 
 describe("a template's credential", () => {

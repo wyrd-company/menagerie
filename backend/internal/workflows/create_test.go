@@ -15,6 +15,9 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -22,13 +25,13 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
-func TestOperationsAreStartCreateUpgradeApplyBranchAndDelete(t *testing.T) {
+func TestTheOperationsOfTheWorkflows(t *testing.T) {
 	var names []string
 	for name := range New(Options{}).Operations() {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if !reflect.DeepEqual(names, []string{api.OperationApplyBranch, api.OperationCreate, api.OperationDelete, api.OperationMoveBackup, api.OperationStart, api.OperationUpgrade}) {
+	if !reflect.DeepEqual(names, []string{agentprotocol.OperationApplyBranch, agentprotocol.OperationCreate, agentprotocol.OperationDelete, agentprotocol.OperationMoveBackup, agentprotocol.OperationRemoveCopy, agentprotocol.OperationStart, agentprotocol.OperationUpgrade}) {
 		t.Fatalf("operations %v", names)
 	}
 }
@@ -276,9 +279,10 @@ func TestACreateWhoseInterviewWaitsStaysInMenageriesData(t *testing.T) {
 // listed as no-folder: a create of its name is refused and a delete runs.
 func TestAWorkspaceWithNoFolderIsRefusedACreateAndTakesADelete(t *testing.T) {
 	w := newWorld(t)
-	if err := w.data.HoldName(context.Background(), "gone", "container-gone", "sample-host", true); err != nil {
+	if err := w.own.HoldName(context.Background(), "gone", "container-gone", "sample-host", true); err != nil {
 		t.Fatal(err)
 	}
+	w.look(t)
 	status, body := w.do(t, http.MethodGet, "/api/workspaces", "")
 	if status != http.StatusOK || !strings.Contains(body, `"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gone","state":"no-folder","containerId":null,"activeJob":null}`) {
 		t.Fatalf("list: %d %s", status, body)
@@ -307,6 +311,7 @@ func TestAWorkspaceWithNoFolderIsRefusedACreateAndTakesADelete(t *testing.T) {
 func TestCreateAndUpgradeRequestsAreCheckedBeforeAnyJob(t *testing.T) {
 	w := newWorld(t)
 	writeFile(t, w.root, "existing/file", "x")
+	w.look(t)
 	cases := []struct {
 		body, kind string
 		status     int
@@ -319,7 +324,7 @@ func TestCreateAndUpgradeRequestsAreCheckedBeforeAnyJob(t *testing.T) {
 		{`{"operation":"create","workspace":"existing","templateId":"sample"}`, KindWorkspaceExists, 409},
 		{`{"operation":"upgrade","workspace":"absent"}`, "workspace-not-found", 404},
 		{`{"operation":"upgrade","workspace":"existing","templateId":"sample"}`, "invalid-request", 400},
-		{`{"operation":"upgrade","workspace":"existing"}`, KindTemplateNotRegistered, 409},
+		{`{"operation":"upgrade","workspace":"existing"}`, api.KindTemplateNotRegistered, 409},
 		{`{"operation":"upgrade","workspace":"x.lock"}`, "invalid-workspace-name", 400},
 	}
 	for _, tc := range cases {
@@ -362,7 +367,7 @@ func TestMissingHostPrerequisitesStopACreateBeforeItsCommit(t *testing.T) {
 	if head == nil {
 		t.Error("the check ran after the commit")
 	}
-	if snap.State != jobs.Failed || snap.Error.Kind != api.KindHostPrerequisitesMissing {
+	if snap.State != jobs.Failed || snap.Error.Kind != agent.KindHostPrerequisitesMissing {
 		t.Fatalf("%+v %+v", snap, snap.Error)
 	}
 	for _, want := range []string{"/absent/one, /absent/two", "absent-net", "nothing was committed or started", "start the workspace when this is fixed"} {
@@ -389,6 +394,27 @@ func TestMissingHostPrerequisitesStopACreateBeforeItsCommit(t *testing.T) {
 	}
 }
 
+// lookedFor has the host look for the folder of a workspace whose create waits, and returns the
+// workspace's ID. That the folder is not there yet does not end the workspace.
+func (w *world) lookedFor(t *testing.T, name string) (id string) {
+	t.Helper()
+	if err := w.data.Update(t.Context(), func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID(name); return err }); err != nil {
+		t.Fatal(err)
+	}
+	w.look(t)
+	known, err := w.own.Known(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.own.Gone(t.Context(), name, agentstore.Folder{}, known.Identity); err != nil {
+		t.Fatal(err)
+	}
+	if holding, err := w.own.Holding(t.Context(), name); err != nil || holding.Ended != "" || holding.Folder.There {
+		t.Fatalf("the host holds %+v, %v", holding, err)
+	}
+	return id
+}
+
 // A create records the backup repository it names from its start; one
 // that names none takes the only registered repository, and with two
 // registered it must name one. An unregistered one is refused before any
@@ -404,9 +430,13 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 	if !strings.Contains(logText(job), "backing up to Backups (backups)") {
 		t.Fatalf("log:\n%s", logText(job))
 	}
+	id := w.lookedFor(t, "alpha")
 	w.answer(t, job, sessionAsking)
 	if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
 		t.Fatalf("%+v\n%s", snap.Error, logText(job))
+	}
+	if holding, err := w.own.Holding(ctx, "alpha"); err != nil || holding.Folder.ID != id || holding.Ended != "" {
+		t.Errorf("the host holds %+v, %v", holding, err)
 	}
 
 	other, err := w.data.RegisterBackupRepository(ctx, store.BackupRepository{Name: "Other", URL: filepath.Join(t.TempDir(), "other.git")})
@@ -419,7 +449,7 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 		kind   string
 	}{
 		{`{"operation":"create","workspace":"beta","templateId":"sample"}`, http.StatusBadRequest, "invalid-request"},
-		{`{"operation":"create","workspace":"beta","templateId":"sample","backupRepositoryId":"absent"}`, http.StatusNotFound, KindUnknownBackupRepository},
+		{`{"operation":"create","workspace":"beta","templateId":"sample","backupRepositoryId":"absent"}`, http.StatusNotFound, api.KindUnknownBackupRepository},
 		{`{"operation":"start","workspace":"alpha","backupRepositoryId":"backups"}`, http.StatusBadRequest, "invalid-request"},
 	} {
 		status, body := w.do(t, http.MethodPost, "/api/jobs", c.body)
@@ -433,9 +463,59 @@ func TestACreateRecordsItsBackupRepository(t *testing.T) {
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	started, _ := w.manager.Get(snap.JobID)
+	started, _ := w.hosts.Get(snap.JobID)
 	waitWaiting(t, started, 0)
 	if got, _, _ := w.data.WorkspaceBackupRepository(ctx, "beta"); got.ID != other.ID {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// TestACreateCancelledAsItMakesItsFolderKeepsItsData ends every job's context
+// right before the folder is made. The workspace has a folder from then on, so it
+// keeps its template and its backup repository.
+func TestACreateCancelledAsItMakesItsFolderKeepsItsData(t *testing.T) {
+	w := newWorld(t)
+	answer := w.tmpl.answerInterview
+	w.tmpl.answerInterview = func(s templates.Selector, session, submission json.RawMessage) (*templates.Reply, error) {
+		w.cancel()
+		return answer(s, session, submission)
+	}
+	job := w.startJob(t, "create", "alpha", "sample")
+	waitWaiting(t, job, 0)
+	w.lookedFor(t, "alpha")
+	_, _ = w.answer(t, job, sessionAsking)
+	if snap := waitEnded(t, job); snap.State != jobs.Failed {
+		t.Fatalf("%+v", snap)
+	}
+	if _, err := os.Lstat(filepath.Join(w.root, "alpha")); err != nil {
+		t.Fatalf("the create made no folder, so it shows nothing: %v", err)
+	}
+	if repository, ok, err := w.data.WorkspaceBackupRepository(t.Context(), "alpha"); err != nil || !ok || repository.ID != "backups" {
+		t.Errorf("the workspace backs up to %+v, %v", repository, err)
+	}
+	if id, err := w.data.WorkspaceTemplate(t.Context(), "alpha"); err != nil || id != "sample" {
+		t.Errorf("the workspace's template is %q, %v", id, err)
+	}
+}
+
+// That a folder cannot be looked for does not say that it is there.
+func TestACreateWhoseFolderCannotBeLookedForDoesNotSayThatItExists(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root looks everywhere")
+	}
+	w := newWorld(t)
+	create := w.flows.Operations()[agentprotocol.OperationCreate]
+	command := agentprotocol.StartJob{Operation: agentprotocol.OperationCreate, Parameters: agentprotocol.CreateParameters{},
+		Assignment: agentprotocol.Assignment{Workspace: "alpha", Template: &agentprotocol.Template{ID: "sample"}}}
+	if _, err := create(t.Context(), command); err != nil {
+		t.Fatalf("a create of a name that is free: %v", err)
+	}
+	if err := os.Chmod(w.root, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(w.root, 0o755) })
+	var refused *agentprotocol.Error
+	if _, err := create(t.Context(), command); !errors.Is(err, os.ErrPermission) || errors.As(err, &refused) {
+		t.Errorf("the create is refused with %v", err)
 	}
 }

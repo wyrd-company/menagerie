@@ -13,10 +13,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,10 +46,18 @@ const (
 	DefaultCandidateFolder  = "/var/lib/menagerie/candidates"
 )
 
-// Config is the Menagerie configuration document.
+// Config is the Menagerie configuration document. Its keys decide which roles the process has;
+// see IsController and IsAgent.
 type Config struct {
+	roles roles
+
 	// Listen is the HTTP listen address of the workspace service.
 	Listen string `yaml:"listen"`
+	// Agents lets the agents of other hosts connect. Absent, there is no host but this one.
+	Agents *Agents `yaml:"agents"`
+	// Controller is the controller of an agent alone. Beside OIDC the agent belongs to the
+	// controller in its own process.
+	Controller *Controller `yaml:"controller"`
 	// WorkspaceRoot is the folder whose direct child folders are the
 	// workspaces, unless their names start with a dot. It has the same path
 	// in the container and on the host.
@@ -99,6 +109,24 @@ type Config struct {
 	// Provisioning names the host's provisioning services. Absent, a
 	// definition with a provisioning declaration cannot be provisioned.
 	Provisioning *Provisioning `yaml:"provisioning"`
+}
+
+// Agents is where the controller waits for the agents of other hosts.
+type Agents struct {
+	// Listen is the address of the SSH listener for them. An agent that connects waits until
+	// a manager approves its key.
+	Listen string `yaml:"listen"`
+}
+
+func (a *Agents) validate() error {
+	if a.Listen == "" {
+		return errors.New("agents.listen is required")
+	}
+	_, port, err := net.SplitHostPort(a.Listen)
+	if n, invalid := strconv.ParseUint(port, 10, 16); err != nil || invalid != nil || n == 0 {
+		return errors.New("agents.listen must be an address with a port, such as :8022")
+	}
+	return nil
 }
 
 // Provisioning names what provisioning a workspace uses on this host.
@@ -282,11 +310,12 @@ type OperationLimits struct {
 	Delete        Duration `yaml:"delete"`
 	ApplyPolicies Duration `yaml:"apply-policies"`
 	MoveBackup    Duration `yaml:"move-backup"`
+	RemoveCopy    Duration `yaml:"remove-copy"`
 }
 
 // ByName maps each operation name to its limit, empty included.
 func (o OperationLimits) ByName() map[string]Duration {
-	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup}
+	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup, "remove-copy": o.RemoveCopy}
 }
 
 // Alerts names the webhook that receives job alerts.
@@ -390,8 +419,10 @@ func Parse(data []byte) (*Config, error) {
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, errors.New("expected a single YAML document")
 	}
+	var wrong []error
+	cfg.roles, wrong = decideRoles(data)
 	cfg.applyDefaults()
-	if err := errors.Join(append(givenEmpty(data), cfg.validate())...); err != nil {
+	if err := errors.Join(append(append(wrong, givenEmpty(data)...), cfg.validate())...); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
@@ -480,8 +511,11 @@ func resolved(n *yaml.Node) *yaml.Node {
 }
 
 func (c *Config) applyDefaults() {
-	if c.Listen == "" {
+	if c.IsController() && c.Listen == "" {
 		c.Listen = DefaultListen
+	}
+	if !c.IsAgent() {
+		return
 	}
 	if c.TemplateService.Socket == "" {
 		c.TemplateService.Socket = DefaultTemplateSocket
@@ -512,6 +546,62 @@ func (c *Config) applyDefaults() {
 
 func (c *Config) validate() error {
 	var errs []error
+	if c.IsController() {
+		errs = append(errs, c.validateController()...)
+	}
+	if c.IsAgent() {
+		errs = append(errs, c.validateAgent()...)
+	}
+	return errors.Join(errs...)
+}
+
+// validateController checks the controller's keys.
+func (c *Config) validateController() []error {
+	errs := c.OIDC.validate()
+	if c.Agents != nil {
+		if err := c.Agents.validate(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.Alerts != nil {
+		errs = append(errs, c.Alerts.validate()...)
+	}
+	if c.TemplateVersions != nil {
+		if c.TemplateVersions.Every == "" {
+			errs = append(errs, errors.New("template-versions.every is required"))
+		} else if err := c.TemplateVersions.Every.validate("template-versions.every"); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+func (o OIDC) validate() []error {
+	var errs []error
+	if o.Issuer == "" {
+		errs = append(errs, errors.New("oidc.issuer is required"))
+	} else if err := auth.ValidateIssuer(o.Issuer); err != nil {
+		errs = append(errs, fmt.Errorf("oidc.issuer %w", err))
+	}
+	if o.ClientID == "" {
+		errs = append(errs, errors.New("oidc.client-id is required"))
+	}
+	if o.RedirectURL == "" {
+		errs = append(errs, errors.New("oidc.redirect-url is required"))
+	} else if err := auth.ValidateRedirectURL(o.RedirectURL); err != nil {
+		errs = append(errs, fmt.Errorf("oidc.redirect-url %w", err))
+	}
+	if o.Scopes != nil && len(o.Scopes) == 0 {
+		errs = append(errs, errors.New("oidc.scopes must not be empty when given"))
+	} else if err := auth.ValidateScopes(o.Scopes); err != nil {
+		errs = append(errs, fmt.Errorf("oidc.scopes %w", err))
+	}
+	return errs
+}
+
+// validateAgent checks an agent's keys.
+func (c *Config) validateAgent() []error {
+	var errs []error
 	requireAbsolute := func(field, value string) {
 		switch {
 		case value == "":
@@ -541,23 +631,8 @@ func (c *Config) validate() error {
 	if c.WorkspaceRoot == "/" {
 		errs = append(errs, errors.New("workspace-root must not be the filesystem root"))
 	}
-	if c.OIDC.Issuer == "" {
-		errs = append(errs, errors.New("oidc.issuer is required"))
-	} else if err := auth.ValidateIssuer(c.OIDC.Issuer); err != nil {
-		errs = append(errs, fmt.Errorf("oidc.issuer %w", err))
-	}
-	if c.OIDC.ClientID == "" {
-		errs = append(errs, errors.New("oidc.client-id is required"))
-	}
-	if c.OIDC.RedirectURL == "" {
-		errs = append(errs, errors.New("oidc.redirect-url is required"))
-	} else if err := auth.ValidateRedirectURL(c.OIDC.RedirectURL); err != nil {
-		errs = append(errs, fmt.Errorf("oidc.redirect-url %w", err))
-	}
-	if c.OIDC.Scopes != nil && len(c.OIDC.Scopes) == 0 {
-		errs = append(errs, errors.New("oidc.scopes must not be empty when given"))
-	} else if err := auth.ValidateScopes(c.OIDC.Scopes); err != nil {
-		errs = append(errs, fmt.Errorf("oidc.scopes %w", err))
+	if !c.IsController() {
+		errs = append(errs, c.Controller.validate()...)
 	}
 	if c.RegistryCredentials != nil {
 		errs = append(errs, c.RegistryCredentials.validate()...)
@@ -565,20 +640,10 @@ func (c *Config) validate() error {
 	if c.JobLimits != nil {
 		errs = append(errs, c.JobLimits.validate()...)
 	}
-	if c.Alerts != nil {
-		errs = append(errs, c.Alerts.validate()...)
-	}
 	if c.AutoCommit != nil {
 		if c.AutoCommit.Every == "" {
 			errs = append(errs, errors.New("auto-commit.every is required"))
 		} else if err := c.AutoCommit.Every.validate("auto-commit.every"); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if c.TemplateVersions != nil {
-		if c.TemplateVersions.Every == "" {
-			errs = append(errs, errors.New("template-versions.every is required"))
-		} else if err := c.TemplateVersions.Every.validate("template-versions.every"); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -607,7 +672,7 @@ func (c *Config) validate() error {
 			names[name] = i
 		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 func (l *JobLimits) validate() []error {

@@ -2,17 +2,26 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
-	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
+	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -37,49 +46,8 @@ func (*listed) Check(context.Context, string, string, *templates.Credential) (*t
 	return &templates.Checked{Source: startSource, Commit: startCommit, Definition: true}, nil
 }
 
-// startState gives alpha a registered template and an applied record for
-// startCommit, as an earlier release left them.
-func startState(t *testing.T) (*workspace.Root, *store.Store) {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "alpha"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"applications":[{"target":".","template":"` + startSource + `@1.0.0","source":"` + startSource + `","commit":"` + startCommit + `"}]}`
-	if err := os.WriteFile(filepath.Join(dir, "alpha", registry.RecordName), []byte(record), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	root, err := workspace.NewRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, ctx := testData(t), context.Background()
-	if _, err := data.Discover(ctx, []string{"alpha"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := data.RegisterTemplate(ctx, store.Template{ID: "kit", Name: "Kit", Address: startSource, Source: startSource,
-		CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: startCommit},
-		map[string]store.AppliedVersion{"alpha": {}}); err != nil {
-		t.Fatal(err)
-	}
-	return root, data
-}
-
-// The first start of this release takes each workspace's applied version
-// over from its applied record.
-func TestAFirstStartImportsTheAppliedVersions(t *testing.T) {
-	root, data := startState(t)
-	ctx := context.Background()
-	if err := prepareData(ctx, &config.Config{}, root, data, undeclared{}, provisioning.Records{Folder: t.TempDir()}); err != nil {
-		t.Fatal(err)
-	}
-	applied, err := data.AppliedVersion(ctx, "alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if applied.Commit != startCommit {
-		t.Fatalf("a first start did not import alpha's applied record: alpha's applied version is %+v, want commit %s", applied, startCommit)
-	}
+func (l *listed) CheckSince(ctx context.Context, address, ref, _ string, credential *templates.Credential) (*templates.Checked, error) {
+	return l.Check(ctx, address, ref, credential)
 }
 
 func TestStartupRefusesTheRemovedTemplatesKey(t *testing.T) {
@@ -106,92 +74,119 @@ func TestStartupRefusesTheRemovedTemplatesKey(t *testing.T) {
 // A start checks every registered template for new versions at once, with
 // no request, and records the check.
 func TestAStartChecksTheTemplatesWithNoRequest(t *testing.T) {
-	root, data := startState(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	versions := &registry.Registry{Data: data, Templates: &listed{}, Root: root}
-	stop := checkVersions(ctx, &config.Config{}, versions)
-	defer stop()
-	const within = 10 * time.Second
-	for deadline := time.Now().Add(within); ; time.Sleep(20 * time.Millisecond) {
-		tpl, err := data.Template(ctx, "kit")
+	synctest.Test(t, func(t *testing.T) {
+		root, err := workspace.NewRoot(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !tpl.CheckedAt.IsZero() {
-			break
+		data := testData(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if _, err := data.RegisterTemplate(ctx, store.Template{ID: "kit", Name: "Kit", Address: startSource, Source: startSource,
+			CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: startCommit}); err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a start recorded no version check of the kit within %s, with no request", within)
+		if _, err := data.NameOwnHost(ctx, "sample-host"); err != nil {
+			t.Fatal(err)
 		}
-	}
+		cfg := &config.Config{}
+		of := agent.Options{
+			Host: func() agentprotocol.Host { return host(cfg, root) }, Jobs: jobs.NewManager(ctx, jobs.Options{}),
+			HostRequests: agent.HostRequests{Root: root, Templates: templatecheck.Checks{Templates: &listed{}}},
+		}
+		controllertest.Complete(t, &of)
+		hosts, err := controller.New(ctx, controllerOptions(cfg, data, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { cancel(); hosts.Wait() }()
+		versions := &registry.Registry{Data: data, Hosts: hosts}
+		stop := checkVersions(ctx, &config.Config{}, versions, hosts)
+		defer stop()
+		// The controller has started its schedule before it can see any agent.
+		synctest.Wait()
+		before, err := data.Template(ctx, "kit")
+		if err != nil || !before.CheckedAt.IsZero() {
+			t.Fatalf("check before a host connected: %+v, %v", before, err)
+		}
+		disconnect := dialController(ctx, of, hosts.Pipe("sample-host"))
+		defer disconnect()
+		const within = 10 * time.Second
+		for deadline := time.Now().Add(within); ; time.Sleep(20 * time.Millisecond) {
+			tpl, err := data.Template(ctx, "kit")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tpl.CheckedAt.IsZero() {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("a start recorded no version check of the kit within %s, with no request", within)
+			}
+		}
+	})
 }
 
-// The first start of this release gives the configured repository to every
-// workspace, a folder restored since an earlier release's first start, with
-// no data yet, included; that folder also joins its template as the list
-// would join it.
-func TestAFirstStartGivesEveryWorkspaceTheConfiguredRepository(t *testing.T) {
-	root, data := startState(t)
-	ctx := context.Background()
-	record := `{"applications":[{"target":".","template":"` + startSource + `@1.0.0","source":"` + startSource + `","commit":"` + startCommit + `"}]}`
-	restored := filepath.Join(root.Path(), "restored")
-	if err := os.Mkdir(restored, 0o755); err != nil {
+// TestAPartThatDoesNotStartClosesThoseBefore has each part of the agent's start fail in turn. The
+// error is that of the part, and the sockets that were opened before it are closed again.
+func TestAPartThatDoesNotStartClosesThoseBefore(t *testing.T) {
+	// The image has the client of the workspace sockets beside the service.
+	client, err := clientPath()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(restored, registry.RecordName), []byte(record), 0o644); err != nil {
+	if err := os.WriteFile(client, []byte("sample client"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{WorkspaceRepository: "ssh://git@git.example.invalid/example-org/workspace-backups.git"}
-	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"alpha", "restored"} {
-		r, ok, err := data.WorkspaceBackupRepository(ctx, name)
-		if err != nil || !ok || r.URL != cfg.WorkspaceRepository {
-			t.Errorf("%s: %+v %v %v", name, r, ok, err)
-		}
-	}
-	if id, err := data.WorkspaceTemplate(ctx, "restored"); err != nil || id != "kit" {
-		t.Fatalf("the restored folder's template is %q, %v", id, err)
-	}
-}
-
-// A later start lists no folders, so a workspace whose folder is away
-// during it keeps its data, its backup repository included.
-func TestALaterStartKeepsAnAbsentWorkspacesData(t *testing.T) {
-	root, data := startState(t)
-	ctx := context.Background()
-	cfg := &config.Config{WorkspaceRepository: "ssh://git@git.example.invalid/example-org/workspace-backups.git"}
-	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
-		t.Fatal(err)
-	}
-	alpha := filepath.Join(root.Path(), "alpha")
-	if err := os.Rename(alpha, alpha+".away"); err != nil {
-		t.Fatal(err)
-	}
-	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
-		t.Fatal(err)
-	}
-	if r, ok, err := data.WorkspaceBackupRepository(ctx, "alpha"); err != nil || !ok || r.URL != cfg.WorkspaceRepository {
-		t.Fatalf("%+v %v %v", r, ok, err)
-	}
-}
-
-// The first start keeps the data of a workspace whose folder is away
-// during it, and gives it the configured repository with the rest.
-func TestAFirstStartKeepsAnAbsentWorkspace(t *testing.T) {
-	root, data := startState(t)
-	ctx := context.Background()
-	alpha := filepath.Join(root.Path(), "alpha")
-	if err := os.Rename(alpha, filepath.Join(filepath.Dir(root.Path()), "alpha-away")); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config.Config{WorkspaceRepository: "ssh://git@git.example.invalid/example-org/workspace-backups.git"}
-	if err := importBackupRepository(ctx, cfg, root, data); err != nil {
-		t.Fatal(err)
-	}
-	if r, ok, err := data.WorkspaceBackupRepository(ctx, "alpha"); err != nil || !ok || r.URL != cfg.WorkspaceRepository {
-		t.Fatalf("%+v %v %v", r, ok, err)
+	t.Cleanup(func() { os.Remove(client) })
+	for name, c := range map[string]struct {
+		change func(t *testing.T, cfg *config.Config)
+		says   string
+	}{
+		"the workspace sockets": {func(t *testing.T, cfg *config.Config) {
+			cfg.WorkspaceSocket.Folder = filepath.Join(cfg.WorkspaceSocket.Folder, "absent")
+		}, "workspace-socket.folder"},
+		"the hook runner socket": {func(t *testing.T, cfg *config.Config) {
+			if err := os.WriteFile(cfg.TemplateService.HookRunnerSocket, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "hook runner socket"},
+		"what provisions": {func(_ *testing.T, cfg *config.Config) {
+			cfg.Provisioning = &config.Provisioning{Wyrwood: &config.Wyrwood{Controller: "no address"}}
+		}, "ssh://"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A socket's path is short.
+			short, err := os.MkdirTemp("", "ws")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(short) })
+			root, sockets := filepath.Join(short, "root"), filepath.Join(short, "sockets")
+			if err := errors.Join(os.MkdirAll(filepath.Join(root, "alpha"), 0o755), os.Mkdir(sockets, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+			cfg := &config.Config{WorkspaceRoot: root, WyrwoodDirectory: short, WorkspaceSocket: &config.WorkspaceSocket{Folder: sockets},
+				TemplateService: config.TemplateService{HookRunnerSocket: filepath.Join(short, "hooks.sock")}}
+			c.change(t, cfg)
+			on, err := openHost(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer on.docker.Close()
+			own, err := startAgent(t.Context(), cfg, on, controllertest.AgentData(t))
+			if err == nil {
+				own.close()
+			}
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Fatalf("the start came to %v, without %q", err, c.says)
+			}
+			for _, socket := range []string{filepath.Join(sockets, "alpha", devcontainer.WorkspaceSocketName), filepath.Join(short, "hooks.sock")} {
+				if conn, err := net.Dial("unix", socket); err == nil {
+					conn.Close()
+					t.Errorf("%s still answers", socket)
+				}
+			}
+		})
 	}
 }

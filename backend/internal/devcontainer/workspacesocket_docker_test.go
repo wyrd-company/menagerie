@@ -23,6 +23,7 @@ import (
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/commits"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
@@ -72,7 +73,11 @@ func newSocketFixture(t *testing.T) *socketFixture {
 	}
 	t.Cleanup(func() { os.RemoveAll(folder) })
 	f := &socketFixture{h: h, root: root, remote: remote, jobs: jobs.NewManager(context.Background(), jobs.Options{}), folder: folder, client: client}
-	f.commits = commits.New(commits.Options{Root: root, Remote: &backup.Remote{URL: remote}, Jobs: f.jobs})
+	f.commits = commits.New(commits.Options{
+		Root: root, Jobs: f.jobs,
+		Assigned: func(_ context.Context, name string) (agentprotocol.Assignment, error) { return assigned(name), nil },
+		Remote:   func(agentprotocol.Assignment) commits.Remote { return &backup.Remote{URL: remote} },
+	})
 	f.open(t)
 	f.rt = devcontainer.New(h.client, h.options(devcontainer.Options{
 		Environ:  func() []string { return []string{"SOCKETS=" + folder} },

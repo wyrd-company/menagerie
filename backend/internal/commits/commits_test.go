@@ -16,8 +16,9 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"gopkg.in/yaml.v3"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -46,10 +47,14 @@ func (r *fakeRemote) count() int {
 }
 
 type fixture struct {
-	root    *workspace.Root
-	remote  *fakeRemote
-	jobs    *jobs.Manager
-	commits *Commits
+	root   *workspace.Root
+	remote *fakeRemote
+	// repositories are those an assignment can name, by ID. "own" is remote.
+	repositories map[string]*fakeRemote
+	// unassigned is why the host cannot say where a workspace is backed up, by its name.
+	unassigned map[string]error
+	jobs       *jobs.Manager
+	commits    *Commits
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -59,9 +64,22 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{root: root, remote: &fakeRemote{}, jobs: jobs.NewManager(context.Background(), jobs.Options{})}
-	f.commits = New(Options{Root: root, Remote: f.remote, Jobs: f.jobs})
+	f.repositories = map[string]*fakeRemote{"backups": {}, "own": f.remote}
+	f.unassigned = map[string]error{}
+	f.commits = New(f.options(f.jobs))
 	t.Cleanup(f.jobs.Wait)
 	return f
+}
+
+// options back up to the repository of an assignment. This host has assigned each
+// workspace to "own".
+func (f *fixture) options(manager *jobs.Manager) Options {
+	return Options{Root: f.root, Jobs: manager,
+		Assigned: func(_ context.Context, name string) (agentprotocol.Assignment, error) {
+			return agentprotocol.Assignment{Workspace: name, BackupRepository: &agentprotocol.BackupRepository{ID: "own"}}, f.unassigned[name]
+		},
+		Remote: func(a agentprotocol.Assignment) Remote { return f.repositories[a.BackupRepository.ID] },
+	}
 }
 
 // workspace creates a workspace whose branch has a root commit.
@@ -137,7 +155,7 @@ func TestACommitJobCommitsThenBacksUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := wait(t, job)
-	if snap.State != jobs.Succeeded || snap.Operation != api.OperationCommit {
+	if snap.State != jobs.Succeeded || snap.Operation != agentprotocol.OperationCommit {
 		t.Fatalf("job %+v", snap)
 	}
 	commit, changed, pushed := outcome.Result()
@@ -202,22 +220,28 @@ func TestAFailedCommitBacksNothingUp(t *testing.T) {
 	}
 }
 
-func TestTheAPIOperationCommitsAnExistingWorkspace(t *testing.T) {
+// TestTheOperationCommitsAnExistingWorkspace commits with the command's message
+// and backs up to the repository of the command's assignment.
+func TestTheOperationCommitsAnExistingWorkspace(t *testing.T) {
 	f := newFixture(t)
 	folder := f.workspace(t, "alpha")
 	write(t, folder, "new.txt", "new\n")
 	op := f.commits.Operation()
+	command := func(name string) agentprotocol.StartJob {
+		return agentprotocol.StartJob{Operation: agentprotocol.OperationCommit, Assignment: agentprotocol.Assignment{Workspace: name, BackupRepository: &agentprotocol.BackupRepository{ID: "backups"}},
+			Parameters: agentprotocol.CommitParameters{Message: "docs: note"}}
+	}
 	for name, want := range map[string]string{"missing": "workspace-not-found", "..": "invalid-workspace-name"} {
-		var re *api.RequestError
-		if _, err := op(api.JobRequest{Operation: api.OperationCommit, Workspace: name}); !errors.As(err, &re) || re.Kind != want {
+		var refused *agentprotocol.Error
+		if _, err := op(t.Context(), command(name)); !errors.As(err, &refused) || refused.Kind != want {
 			t.Errorf("%s: %v, want %s", name, err, want)
 		}
 	}
-	runner, err := op(api.JobRequest{Operation: api.OperationCommit, Workspace: "alpha"})
+	runner, err := op(t.Context(), command("alpha"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := f.jobs.Start("alpha", api.OperationCommit, runner)
+	job, err := f.jobs.Start("alpha", agentprotocol.OperationCommit, runner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +251,11 @@ func TestTheAPIOperationCommitsAnExistingWorkspace(t *testing.T) {
 	repo, _ := git.PlainOpen(folder)
 	head, _ := repo.Head()
 	c, _ := repo.CommitObject(head.Hash())
-	if c.Message != APIMessage {
+	if c.Message != "docs: note" {
 		t.Fatalf("message %q", c.Message)
+	}
+	if f.remote.count() != 0 || f.repositories["backups"].count() != 1 {
+		t.Fatalf("pushed %d times to the workspace's repository and %d to the assignment's", f.remote.count(), f.repositories["backups"].count())
 	}
 }
 
@@ -237,7 +264,7 @@ func TestTheAPIOperationCommitsAnExistingWorkspace(t *testing.T) {
 func hold(t *testing.T, f *fixture, name string) func() {
 	t.Helper()
 	release := make(chan struct{})
-	job, err := f.jobs.Start(name, api.OperationStart, func(context.Context, *jobs.Run) error {
+	job, err := f.jobs.Start(name, agentprotocol.OperationStart, func(context.Context, *jobs.Run) error {
 		<-release
 		return nil
 	})
@@ -286,7 +313,7 @@ func TestASweepCommitsOnlyIdleWorkspacesWithChanges(t *testing.T) {
 		t.Fatalf("started %v", started)
 	}
 	for _, j := range f.jobs.List() {
-		if j.Operation == api.OperationCommit {
+		if j.Operation == agentprotocol.OperationCommit {
 			wait(t, mustGet(t, f, j.JobID))
 		}
 	}
@@ -299,7 +326,7 @@ func TestASweepCommitsOnlyIdleWorkspacesWithChanges(t *testing.T) {
 	// The busy workspace was skipped, not queued, and its check changed
 	// nothing.
 	for _, j := range f.jobs.List() {
-		if j.Workspace == "busy" && j.Operation == api.OperationCommit {
+		if j.Workspace == "busy" && j.Operation == agentprotocol.OperationCommit {
 			t.Fatalf("a commit was queued for the busy workspace: %+v", j)
 		}
 	}
@@ -361,7 +388,7 @@ func TestScheduleSweepsOnEachTickOnly(t *testing.T) {
 	cancel()
 	<-done
 	list := f.jobs.List()
-	if len(list) != 1 || list[0].Operation != api.OperationCommit {
+	if len(list) != 1 || list[0].Operation != agentprotocol.OperationCommit {
 		t.Fatalf("jobs %+v", list)
 	}
 	snap := wait(t, mustGet(t, f, list[0].JobID))
@@ -373,6 +400,34 @@ func TestScheduleSweepsOnEachTickOnly(t *testing.T) {
 	c, _ := repo.CommitObject(head.Hash())
 	if _, err := c.File("new.txt"); c.Message != AutomaticMessage || err != nil {
 		t.Fatalf("commit %q: %v", c.Message, err)
+	}
+}
+
+// TestABackupThatHangsEndsAtItsTimeLimit has a Git host that accepts the connection of a backup and
+// says nothing. The job ends as its time limit says.
+func TestABackupThatHangsEndsAtItsTimeLimit(t *testing.T) {
+	f, host := newFixture(t), backuptest.New(t)
+	write(t, f.workspace(t, "alpha"), "new.txt", "new\n")
+	relay := host.Relay(t)
+	relay.Hangs(backuptest.FromHost, 0)
+	manager := jobs.NewManager(t.Context(), jobs.Options{Limits: jobs.Limits{Phases: map[string]time.Duration{"backup": 200 * time.Millisecond}}})
+	options := f.options(manager)
+	options.Remote = func(agentprotocol.Assignment) Remote {
+		return &backup.Remote{URL: relay.URL("backups.git"), Auth: backup.AgentAuth(host.AgentPath, relay.KnownHosts)}
+	}
+	job, _, err := New(options).Start("alpha", AutomaticMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-job.Done():
+	case <-time.After(10 * time.Second):
+		t.Error("the job goes on after its time limit")
+		relay.Goes()
+		<-job.Done()
+	}
+	if snap := job.Snapshot(); snap.State != jobs.Failed || snap.Error.Kind != jobs.KindTimedOut || snap.Phase != "backup" {
+		t.Errorf("the job is %+v, %+v", snap, snap.Error)
 	}
 }
 
@@ -394,8 +449,8 @@ func TestTheCommitOperationAndItsKindsAreDocumented(t *testing.T) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if ops := doc.Components.Schemas["JobRequest"].Properties["operation"].Enum; !slices.Contains(ops, api.OperationCommit) {
-		t.Errorf("operation %s undocumented: %v", api.OperationCommit, ops)
+	if ops := doc.Components.Schemas["JobRequest"].Properties["operation"].Enum; !slices.Contains(ops, agentprotocol.OperationCommit) {
+		t.Errorf("operation %s undocumented: %v", agentprotocol.OperationCommit, ops)
 	}
 	kinds := doc.Components.Schemas["JobError"].Properties["kind"].Examples
 	for _, kind := range []string{KindCommitFailed, KindBackupFailed} {
@@ -417,7 +472,7 @@ func TestAJobStartedAsMenagerieShutsDownWritesNothing(t *testing.T) {
 	cancel()
 	manager := jobs.NewManager(ctx, jobs.Options{})
 	t.Cleanup(manager.Wait)
-	c := New(Options{Root: f.root, Remote: f.remote, Jobs: manager})
+	c := New(f.options(manager))
 	job, outcome, err := c.Start("alpha", "chore: too late")
 	if err != nil {
 		t.Fatal(err)
@@ -428,5 +483,49 @@ func TestAJobStartedAsMenagerieShutsDownWritesNothing(t *testing.T) {
 	}
 	if commit, changed, _ := outcome.Result(); commit != "" || changed || tip(t, folder, "alpha") != before || f.remote.count() != 0 {
 		t.Fatalf("outcome %s %t, tip %s, pushes %v", commit, changed, tip(t, folder, "alpha"), f.remote.pushes)
+	}
+}
+
+// TestAWorkspaceWithoutAKnownRepositoryIsNotCommitted starts no commit of a folder that no
+// controller assigned to this host, nor of one whose repository is being recorded. A job
+// that finds so once it has the slot writes nothing.
+func TestAWorkspaceWithoutAKnownRepositoryIsNotCommitted(t *testing.T) {
+	f := newFixture(t)
+	unknown := errors.New("the controller has not assigned it")
+	for _, name := range []string{"alpha", "taken"} {
+		write(t, f.workspace(t, name), "new.txt", "new\n")
+	}
+	f.unassigned["taken"] = unknown
+	taken := filepath.Join(f.root.Path(), "taken")
+	before := tip(t, taken, "taken")
+	if _, _, err := f.commits.Start("taken", "a commit"); !errors.Is(err, ErrNotBackedUp) || !errors.Is(err, unknown) {
+		t.Errorf("a commit of it: %v", err)
+	}
+	var logged []string
+	if started := f.commits.Sweep(func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }); !slices.Equal(started, []string{"alpha"}) || len(logged) != 0 {
+		t.Errorf("a sweep commits %v and says %q", started, logged)
+	}
+	f.jobs.Wait()
+	delete(f.unassigned, "taken")
+	release := make(chan struct{})
+	options := f.options(f.jobs)
+	looks := 0
+	options.Assigned = func(context.Context, string) (agentprotocol.Assignment, error) {
+		if looks++; looks == 1 {
+			return agentprotocol.Assignment{BackupRepository: &agentprotocol.BackupRepository{ID: "own"}}, nil
+		}
+		<-release
+		return agentprotocol.Assignment{}, unknown
+	}
+	job, _, err := New(options).Start("taken", "a commit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if snap := wait(t, job); snap.State != jobs.Failed || snap.Error.Kind != KindCommitFailed {
+		t.Errorf("the job is %+v %+v", snap, snap.Error)
+	}
+	if got := tip(t, taken, "taken"); got != before || f.remote.count() != 1 {
+		t.Errorf("the branch moved from %s to %s, and %d backups were made", before, got, f.remote.count())
 	}
 }

@@ -4,7 +4,8 @@
 //   references: configuration
 // ---
 
-// Package gitclient is go-git's HTTP transport with one addition: a
+// Package gitclient is go-git's transports with one addition to each. A
+// transfer over SSH ends with its context; see Bound. And an HTTP
 // request whose context WithoutRedirects marked follows no redirect, so
 // credentials never reach a redirect's target, on the same origin or
 // another. Importing the package installs the transport for http and

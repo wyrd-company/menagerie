@@ -10,21 +10,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-git/go-git/v5/plumbing"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // Job error kinds of the apply-branch operation, beside backup-failed and
@@ -36,25 +34,32 @@ const (
 	KindApplyFailed    = "apply-failed"
 )
 
-// applyBranch validates an apply-branch request. It changes nothing.
-func (w *Workflows) applyBranch(req api.JobRequest) (jobsRunner, error) {
-	if _, err := backup.Branch(req.Workspace); err != nil {
-		return nil, &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-workspace-name", Message: err.Error()}
+// applyBranch checks an apply-branch. It changes nothing.
+func (w *Workflows) applyBranch(_ context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	name := command.Assignment.Workspace
+	if _, err := w.named(name); err != nil {
+		return nil, err
 	}
-	if req.Branch == "" {
-		return nil, &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-request", Message: "branch is required"}
-	}
-	if _, err := backup.ApplyBranch(req.Branch); err != nil {
-		return nil, &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-branch", Message: err.Error()}
-	}
-	folder, err := w.opts.Root.Folder(req.Workspace)
-	if errors.Is(err, workspace.ErrNotFound) {
-		return nil, &api.RequestError{Status: http.StatusNotFound, Kind: "workspace-not-found", Message: err.Error()}
-	}
+	parameters, err := parametersOf[agentprotocol.ApplyBranchParameters](command)
 	if err != nil {
 		return nil, err
 	}
-	return (&applying{w: w, name: req.Workspace, folder: folder, branch: req.Branch}).run, nil
+	if _, err := backup.ApplyBranch(parameters.Branch); err != nil {
+		return nil, &agentprotocol.Error{Kind: "invalid-branch", Message: err.Error()}
+	}
+	folder, err := agent.ExistingFolder(w.opts.Root, name)
+	if err != nil {
+		return nil, err
+	}
+	a := &applying{w: w, runtime: w.opts.Runtime(command.Assignment), name: name, folder: folder, branch: parameters.Branch, remote: w.backups(command.Assignment), applied: appliedOf(command.Assignment)}
+	if known := parameters.Template; known != nil {
+		tpl := templateOf(command.Assignment, agentprotocol.PinnedVersion{Version: known.CurrentVersion})
+		for _, v := range known.Versions {
+			a.versions = append(a.versions, applied.Version{Version: v.Version, Tag: v.Tag, Commit: given(v.Commit)})
+		}
+		a.template, a.moved = &tpl, known.CurrentMoved
+	}
+	return a.run, nil
 }
 
 // applying is one apply-branch job.
@@ -63,34 +68,45 @@ func (w *Workflows) applyBranch(req api.JobRequest) (jobsRunner, error) {
 // workspace repository's address or a transport error, which may carry
 // it.
 type applying struct {
-	w      *Workflows
-	name   string
-	folder string
+	w       *Workflows
+	runtime Runtime
+	name    string
+	folder  string
+	// own is the folder for what the job does itself.
+	own    string
 	branch string
+	remote backupOf
+	// template is the workspace's registered template at its current version, nil
+	// for none, versions are those its checks found, and moved says that the tag of
+	// the current one has moved.
+	template *template
+	versions []applied.Version
+	moved    bool
+	// applied is the version last applied before the job.
+	applied applied.State
 	// running is whether the devcontainer ran before the apply stopped
 	// it; stopped is whether the apply has left it stopped.
 	running, stopped bool
-	// record is the version change the planned merge makes, when it
-	// touches the applied record.
-	record *appliedVersionChange
-}
-
-type appliedVersionChange struct {
-	previous, next store.AppliedVersion
+	// record is the version that the applied record gives after the planned merge, nil
+	// when the merge does not touch it.
+	record *applied.State
 }
 
 func (a *applying) run(ctx context.Context, run *jobs.Run) error {
-	run.Phase("fetch")
+	if err := run.Phase("fetch"); err != nil {
+		return fmt.Errorf("%w; nothing was changed", err)
+	}
+	a.own = run.Own(a.folder)
 	defer func() {
-		if err := backup.RemoveFetched(a.folder, a.name); err != nil {
+		if err := backup.RemoveFetched(a.own, a.name); err != nil {
 			fmt.Fprintf(run.Log(""), "could not delete %s; the next apply replaces it\n", backup.FetchedRef)
 		}
 	}()
-	r, err := remote(ctx, a.w.opts.Remotes, a.name, run)
+	r, err := a.remote.remote(run)
 	if err != nil {
 		return &jobs.Failure{Kind: KindFetchFailed, Err: fmt.Errorf("the workspace has no backup repository to fetch branch %s from; nothing was changed", a.branch)}
 	}
-	fetched, err := r.Fetch(ctx, a.folder, a.name, a.branch, run.Log("fetch: "))
+	fetched, err := r.Fetch(ctx, a.own, a.name, a.branch, run.Log("fetch: "))
 	if errors.Is(err, backup.ErrBranchNotFound) {
 		return &jobs.Failure{Kind: KindBranchNotFound, Err: fmt.Errorf("the workspace repository has no branch %s; nothing was changed", a.branch)}
 	}
@@ -116,8 +132,10 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 		// The workspace's own branch then contains the remote's commit, so
 		// the push only moves the remote forward.
 		if a.branch == a.name {
-			run.Phase("backup")
-			if err := push(ctx, a.w.opts.Remotes, a.folder, a.name, run); err != nil {
+			if err := run.Phase("backup"); err != nil {
+				return fmt.Errorf("%w; branch %s is already applied, and is not backed up", err, a.branch)
+			}
+			if err := push(ctx, a.remote, a.folder, a.name, run); err != nil {
 				return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("branch %s is already applied, but the backup of the workspace failed", a.branch)}
 			}
 		}
@@ -128,12 +146,14 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 	// does. What it wrote before it stopped is committed, and the merge is
 	// planned again on top of it. A refusal returns the devcontainer to
 	// its state before the stop.
-	status, err := a.w.opts.Runtime.Status(ctx, a.folder)
+	status, err := a.runtime.Status(ctx, a.folder)
 	if err != nil {
-		return api.ContainerFailure(fmt.Errorf("reading the devcontainer's state failed: %w; nothing was applied", err))
+		return agent.ContainerFailure(fmt.Errorf("reading the devcontainer's state failed: %w; nothing was applied", err))
 	}
 	a.running = status.State == devcontainer.StateRunning
-	run.Phase("stop")
+	if err := run.Phase("stop"); err != nil {
+		return fmt.Errorf("%w; nothing was applied", err)
+	}
 	a.stopped = true
 	// Written as a console line, so it stays when a time limit replaces
 	// the job's error.
@@ -142,8 +162,8 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 			fmt.Fprintln(run.Log(""), StoppedNotice)
 		}
 	}()
-	if err := a.w.opts.Runtime.Stop(ctx, a.folder, run); err != nil {
-		return api.ContainerFailure(fmt.Errorf("the devcontainer did not stop: %w; nothing was applied", err))
+	if err := a.runtime.Stop(ctx, a.folder, run); err != nil {
+		return agent.ContainerFailure(fmt.Errorf("the devcontainer did not stop: %w; nothing was applied", err))
 	}
 	again, failure := a.backUp(ctx, run, true)
 	if failure != nil {
@@ -160,11 +180,16 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 	if a.branch == a.name {
 		kept = "committed but not backed up"
 	}
-	run.Phase("apply")
+	if err := run.Phase("apply"); err != nil {
+		return fmt.Errorf("%w; nothing was applied", err)
+	}
 	if failure := a.unmounted(ctx, run); failure != nil {
 		return a.resume(ctx, run, failure)
 	}
-	applied, err := plan.Write(a.folder, run.Log("apply: "))
+	if err := run.Here(); err != nil {
+		return fmt.Errorf("%w; nothing was applied", err)
+	}
+	applied, err := plan.Write(a.own, run.Log("apply: "))
 	var refused *backup.NotApplicableError
 	var failed *backup.ApplyError
 	switch {
@@ -177,23 +202,21 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 	}
 	fmt.Fprintf(run.Log(""), "applied branch %s (%s): the workspace branch moved from %s to %s\n", a.branch, applied.Outcome, applied.Before, applied.Hash)
 	if record := a.record; record != nil {
-		if err := a.w.opts.Data.SetAppliedVersionIfUnchanged(context.WithoutCancel(ctx), a.name, record.previous, record.next); err != nil {
-			fmt.Fprintf(run.Log(""), "recording version %s as the workspace's applied version failed: %v\n", record.next.Version, err)
-		} else {
-			fmt.Fprintf(run.Log(""), "the workspace's applied version is now %s, at commit %q\n", record.next.Version, record.next.Commit)
-		}
+		fmt.Fprintf(run.Log(""), "the workspace's applied version is now %s, at commit %q\n", record.Version, record.Commit)
 	}
 
-	run.Phase("backup")
-	if err := push(ctx, a.w.opts.Remotes, a.folder, a.name, run); err != nil {
+	if err := run.Phase("backup"); err != nil {
+		return fmt.Errorf("%w; branch %s was applied as %s, and is not backed up", err, a.branch, applied.Hash)
+	}
+	if err := push(ctx, a.remote, a.folder, a.name, run); err != nil {
 		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("branch %s was applied as %s, but its backup failed; the devcontainer was not rebuilt", a.branch, applied.Hash)}
 	}
-	if err := a.w.opts.Runtime.Rebuild(ctx, a.folder, run); err != nil {
+	if err := a.runtime.Rebuild(ctx, a.folder, run); err != nil {
 		if started(err) {
 			a.stopped = false
-			return api.ContainerFailure(fmt.Errorf("branch %s was applied and backed up as %s: %w", a.branch, applied.Hash, err))
+			return agent.ContainerFailure(fmt.Errorf("branch %s was applied and backed up as %s: %w", a.branch, applied.Hash, err))
 		}
-		return api.ContainerFailure(fmt.Errorf("branch %s was applied and backed up as %s, but the devcontainer did not rebuild: %w", a.branch, applied.Hash, err))
+		return agent.ContainerFailure(fmt.Errorf("branch %s was applied and backed up as %s, but the devcontainer did not rebuild: %w", a.branch, applied.Hash, err))
 	}
 	a.stopped = false
 	return nil
@@ -212,7 +235,7 @@ const MountedReason = "a running container mounts the workspace folder"
 // inside it, or of a folder that contains it. The console names each by
 // its short id.
 func (a *applying) unmounted(ctx context.Context, run *jobs.Run) error {
-	ids, err := a.w.opts.Runtime.Mounting(ctx, a.folder)
+	ids, err := a.runtime.Mounting(ctx, a.folder)
 	if err != nil {
 		return &jobs.Failure{Kind: KindApplyFailed, Err: fmt.Errorf("listing the running containers failed: %w; nothing was applied", err)}
 	}
@@ -231,8 +254,10 @@ func (a *applying) unmounted(ctx context.Context, run *jobs.Run) error {
 // branch is not pushed before the apply: the push would replace the
 // commits about to be applied on the remote.
 func (a *applying) backUp(ctx context.Context, run *jobs.Run, onlyChanged bool) (backup.Commit, error) {
-	run.Phase("backup-local-changes")
-	c, err := backup.CommitAll(a.folder, a.name, fmt.Sprintf("Back up local changes before applying %s", a.branch), run.Log("commit: "))
+	if err := run.Phase("backup-local-changes"); err != nil {
+		return backup.Commit{}, fmt.Errorf("%w; nothing was applied", err)
+	}
+	c, err := backup.CommitAll(a.own, a.name, fmt.Sprintf("Back up local changes before applying %s", a.branch), run.Log("commit: "))
 	if err != nil {
 		return c, &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("committing local changes failed: %w; nothing was applied", err)}
 	}
@@ -246,8 +271,10 @@ func (a *applying) backUp(ctx context.Context, run *jobs.Run, onlyChanged bool) 
 		fmt.Fprintf(run.Log(""), "the workspace's own branch %s is not pushed before the apply, so that its commits stay on the workspace repository\n", a.name)
 	case onlyChanged && !c.Changed:
 	default:
-		run.Phase("backup")
-		if err := push(ctx, a.w.opts.Remotes, a.folder, a.name, run); err != nil {
+		if err := run.Phase("backup"); err != nil {
+			return c, fmt.Errorf("%w; nothing was applied", err)
+		}
+		if err := push(ctx, a.remote, a.folder, a.name, run); err != nil {
 			return c, &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace before applying %s failed; nothing was applied", a.branch)}
 		}
 	}
@@ -258,8 +285,10 @@ func (a *applying) backUp(ctx context.Context, run *jobs.Run, onlyChanged bool) 
 // refuses a merge that would move the workspace's applied record backward
 // (see forward).
 func (a *applying) plan(ctx context.Context, run *jobs.Run, fetched, head plumbing.Hash) (*backup.Plan, error) {
-	run.Phase("plan")
-	plan, err := backup.PlanApply(a.folder, a.name, a.branch, run.Log("apply: "))
+	if err := run.Phase("plan"); err != nil {
+		return nil, fmt.Errorf("%w; nothing was applied", err)
+	}
+	plan, err := backup.PlanApply(a.own, a.name, a.branch, run.Log("apply: "))
 	var refused *backup.NotApplicableError
 	switch {
 	case errors.As(err, &refused):
@@ -280,7 +309,7 @@ func (a *applying) plan(ctx context.Context, run *jobs.Run, fetched, head plumbi
 // forward reads, before anything is written, only the applied record a
 // planned merge would leave, when it changes the record. The workspace
 // must have a registered template; the record must be a file of at most
-// recordLimit bytes that Toha can read; the one rule (registry.RecordVersion)
+// recordLimit bytes that Toha can read; the one rule (applied.VersionOf)
 // must give it a version: of the template's source, at a full object id,
 // the found version whose tag is at that commit, the ref's when the ref is
 // a version; that version must not be the current version while its tag
@@ -288,10 +317,10 @@ func (a *applying) plan(ctx context.Context, run *jobs.Run, fetched, head plumbi
 // or, while that version is unknown, its found tag's commit must be the
 // record's and descend from the applied commit, as an upgrade checks.
 // Anything else refuses the apply as not-applicable, naming both versions
-// or commits, quoted. It returns the stored applied version and the one
-// the record gives, or nil when the merge leaves the record as it is.
-func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*appliedVersionChange, error) {
-	change, err := plan.Change(a.folder, registry.RecordName, recordLimit)
+// or commits, quoted. It returns the version that the record gives, or nil when
+// the merge leaves the record as it is.
+func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*applied.State, error) {
+	change, err := plan.Change(a.own, applied.FileName, recordLimit)
 	if err != nil {
 		return nil, &jobs.Failure{Kind: KindApplyFailed, Err: fmt.Errorf("reading the applied record branch %s would write failed: %w; nothing was applied", a.branch, err)}
 	}
@@ -299,26 +328,15 @@ func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*appliedVers
 		return nil, nil
 	}
 	refuse := func(format string, args ...any) error {
-		return &backup.NotApplicableError{Reason: fmt.Sprintf(format, args...), Paths: []string{registry.RecordName}}
+		return &backup.NotApplicableError{Reason: fmt.Sprintf(format, args...), Paths: []string{applied.FileName}}
 	}
-	id, err := a.w.opts.Data.WorkspaceTemplate(ctx, a.name)
-	if err != nil {
-		return nil, err
-	}
-	if id == "" {
+	if a.template == nil {
 		return nil, refuse("the branch changes the applied record of workspace %s, which has no registered template to check it against", a.name)
 	}
-	tpl, err := a.w.opts.Data.Template(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	applied, err := a.w.opts.Data.AppliedVersion(ctx, a.name)
-	if err != nil {
-		return nil, err
-	}
-	was := "version " + applied.Version
-	if applied.Version == "" {
-		was = fmt.Sprintf("an unknown version at commit %q", applied.Commit)
+	tpl, previous := *a.template, a.applied
+	was := "version " + previous.Version
+	if previous.Version == "" {
+		was = fmt.Sprintf("an unknown version at commit %q", previous.Commit)
 	}
 	switch {
 	case !change.After.Present:
@@ -328,49 +346,49 @@ func (a *applying) forward(ctx context.Context, plan *backup.Plan) (*appliedVers
 	case change.After.TooLarge:
 		return nil, refuse("the branch leaves an applied record larger than %d bytes, where the workspace has %s", recordLimit, was)
 	}
-	record, err := registry.ParseApplied(change.After.Data)
+	record, err := applied.Parse(change.After.Data)
 	if err != nil {
 		return nil, refuse("the branch leaves an applied record Toha cannot read (%v), where the workspace has %s", err, was)
 	}
 	// One rule gives every applied version taken from a record: the found
 	// version whose tag is at the record's commit, the ref's when the ref
 	// is a version.
-	found, err := registry.RecordVersion(record, tpl)
+	found, err := applied.VersionOf(record, applied.Template{ID: tpl.ID, Source: tpl.Source, Versions: a.versions})
 	if err != nil {
 		return nil, refuse("the branch's applied record gives no version: %v; the workspace has %s", err, was)
 	}
-	if found.Version == tpl.CurrentVersion && tpl.CurrentMoved() {
+	if found.Version == tpl.Version.Version && a.moved {
 		return nil, refuse("the branch's applied record names version %s, whose tag has moved since Menagerie recorded it; upgrade the template to that version again first", found.Version)
 	}
-	out := &appliedVersionChange{previous: applied, next: store.AppliedVersion{Version: found.Version, Commit: record.Commit}}
-	if applied.Version != "" {
-		if registry.Newer(applied.Version, found.Version) {
-			return nil, refuse("the branch's applied record names version %s, older than the workspace's version %s", found.Version, applied.Version)
+	out := &applied.State{Version: found.Version, Commit: record.Commit}
+	if previous.Version != "" {
+		if applied.Newer(previous.Version, found.Version) {
+			return nil, refuse("the branch's applied record names version %s, older than the workspace's version %s", found.Version, previous.Version)
 		}
 		return out, nil
 	}
 	// An unknown applied version moves only to a record whose commit
 	// descends from the applied commit.
-	if applied.Commit == "" {
+	if previous.Commit == "" {
 		return nil, refuse("the branch's applied record names version %s at commit %q, and the workspace's applied version and commit are not known, so it cannot be told to move forward", found.Version, record.Commit)
 	}
-	checked, err := a.w.opts.Templates.CheckSince(ctx, tpl.Address, found.Tag, applied.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))
+	checked, err := a.w.opts.Templates.CheckSince(ctx, tpl.Address, found.Tag, previous.Commit, templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key))
 	var unavailable *templates.UnavailableError
 	switch {
 	case errors.As(err, &unavailable):
-		return nil, &jobs.Failure{Kind: KindTemplateUnavailable, Err: fmt.Errorf("the template service could not say whether version %s descends from the applied commit %q: %w; nothing was applied", found.Version, applied.Commit, err)}
+		return nil, &jobs.Failure{Kind: KindTemplateUnavailable, Err: fmt.Errorf("the template service could not say whether version %s descends from the applied commit %q: %w; nothing was applied", found.Version, previous.Commit, err)}
 	case err != nil:
-		return nil, refuse("the template service refused to check version %s against the applied commit %q%s (%s)", found.Version, applied.Commit, gitcreds.Phrase(tpl.Credential), refusalKind(err))
+		return nil, refuse("the template service refused to check version %s against the applied commit %q%s (%s)", found.Version, previous.Commit, gitcreds.Phrase(tpl.Credential), refusalKind(err))
 	case checked.Commit != record.Commit:
 		return nil, refuse("the branch's applied record names version %s at commit %q, but its tag is now at commit %q", found.Version, record.Commit, checked.Commit)
 	case !*checked.Descends:
-		return nil, refuse("the branch's applied record names version %s at commit %q, which does not descend from the workspace's applied commit %q", found.Version, record.Commit, applied.Commit)
+		return nil, refuse("the branch's applied record names version %s at commit %q, which does not descend from the workspace's applied commit %q", found.Version, record.Commit, previous.Commit)
 	}
 	return out, nil
 }
 
 // recordLimit bounds the applied record Apply branch reads.
-var recordLimit int64 = registry.MaxRecord
+var recordLimit int64 = applied.MaxRecord
 
 // refusal lists a refused apply's paths in the console and is its job
 // failure.
@@ -399,12 +417,12 @@ func (a *applying) resume(ctx context.Context, run *jobs.Run, failure error) err
 	}
 	start, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
-	if err := a.w.opts.Runtime.Start(start, a.folder, run); started(err) {
+	if err := a.runtime.Start(start, a.folder, run); started(err) {
 		fmt.Fprintln(run.Log(""), err)
 	} else if err != nil {
 		fmt.Fprintf(run.Log(""), "starting the devcontainer again failed: %v\n", err)
 		fmt.Fprintln(run.Log(""), failure)
-		return api.ContainerFailure(fmt.Errorf("nothing was applied, and the devcontainer did not start again: %w", err))
+		return agent.ContainerFailure(fmt.Errorf("nothing was applied, and the devcontainer did not start again: %w", err))
 	}
 	a.stopped = false
 	return failure

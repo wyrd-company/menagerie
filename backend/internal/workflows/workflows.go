@@ -13,7 +13,11 @@
 // applies the merge, commits, backs up and rebuilds. Apply-branch fetches a
 // branch of the workspace repository, backs up every local change, brings
 // the branch into the workspace, backs up and rebuilds. Delete backs up and
-// removes the workspace from the host.
+// removes the workspace from the host. Remove-copy removes a folder whose name a workspace of
+// another host has, and backs nothing up.
+//
+// The workspace root can go away while a job waits. README.md lists the waits of every
+// operation, also of those that other packages run, with the check after each.
 package workflows
 
 import (
@@ -21,18 +25,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"sync"
 	"time"
 
-	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
+	"github.com/wyrd-company/menagerie/backend/internal/credential"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/registrycreds"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -66,41 +72,47 @@ type Runtime interface {
 	// Delete removes a workspace from the host, and runs save, which commits
 	// and backs the workspace up, before it removes anything.
 	Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error
+	// Copy identifies a folder whose name another host's workspace has, and RemoveCopy removes
+	// it from this host.
+	Copy(ctx context.Context, folder string) (is string, err error)
+	RemoveCopy(ctx context.Context, folder, is string, p devcontainer.Progress) error
 }
 
-// Remotes resolves a workspace's backup repository.
-// *backuprepos.Registry satisfies it.
+// Remotes reaches a backup repository. *backups.Repositories satisfies it.
 type Remotes interface {
-	For(ctx context.Context, workspace string) (*backup.Remote, error)
-	// Remote is the registered repository repo, reached with its
-	// credential.
-	Remote(repo store.BackupRepository) *backup.Remote
+	// Remote is the repository repo, reached with its credential.
+	Remote(repo agentprotocol.BackupRepository) *backup.Remote
 }
 
 // Options compose the workflows.
 type Options struct {
 	Root *workspace.Root
-	// Data is Menagerie's data, which holds the registered templates and a
-	// workspace from the start of its create.
-	Data      *store.Store
-	Policies  api.PolicySource
+	// Holds says whether this host holds a container name or a key for a workspace,
+	// which a delete then removes also when the folder is gone.
+	Holds func(ctx context.Context, workspace string) (bool, error)
+	// Record has the controller record the backup repository that a job moved a
+	// workspace's backups to, and returns once this host knows that it has. A refusal is
+	// an *agentprotocol.Error.
+	Record    func(ctx context.Context, job string, of agentprotocol.Assignment, to agentprotocol.BackupRepository) error
 	Templates Templates
-	// Remotes gives each workspace the backup repository its backups go to
-	// and Apply branch fetches from.
+	// Remotes reaches the backup repository the workspace's backups go to and
+	// Apply branch fetches from.
 	Remotes Remotes
-	Runtime Runtime
+	// Runtime is that of a job, which works from the assignment of its command.
+	Runtime func(agentprotocol.Assignment) Runtime
 	// Hooks runs the template service's hooks in throwaway containers.
 	// Nil refuses every hook.
 	Hooks *throwaway.HookRunner
-	// RunnerImage returns the runner image of a registered template's hooks.
-	RunnerImage func(ctx context.Context, templateID string) (string, error)
+	// RunnerImage returns the image a template's hooks run in: the template's
+	// own, or another when it has none, "".
+	RunnerImage func(ctx context.Context, own string) (string, error)
 	// RestartLimit bounds the start of a devcontainer an apply refused
 	// after stopping it; zero is DefaultRestartLimit.
 	RestartLimit time.Duration
 }
 
-// Workflows owns the create, upgrade, apply-branch and delete operations, and the
-// interviews of the first two.
+// Workflows owns the create, upgrade, apply-branch and delete operations of an
+// agent, and the interviews of the first two.
 type Workflows struct {
 	opts Options
 
@@ -113,30 +125,18 @@ func New(opts Options) *Workflows {
 	return &Workflows{opts: opts, interviews: map[string]*interview{}}
 }
 
-// Operations returns the start, create, upgrade, apply-branch, delete and
-// move-backup operations.
-func (w *Workflows) Operations() api.Operations {
-	return api.Operations{
-		api.OperationStart:       w.start,
-		api.OperationCreate:      w.create,
-		api.OperationUpgrade:     w.upgrade,
-		api.OperationApplyBranch: w.applyBranch,
-		api.OperationDelete:      w.delete,
-		api.OperationMoveBackup:  w.moveBackup,
+// Operations returns the start, create, upgrade, apply-branch, delete,
+// remove-copy and move-backup operations.
+func (w *Workflows) Operations() agent.Operations {
+	return agent.Operations{
+		agentprotocol.OperationStart:       w.start,
+		agentprotocol.OperationCreate:      w.create,
+		agentprotocol.OperationUpgrade:     w.upgrade,
+		agentprotocol.OperationApplyBranch: w.applyBranch,
+		agentprotocol.OperationDelete:      w.delete,
+		agentprotocol.OperationRemoveCopy:  w.removeCopy,
+		agentprotocol.OperationMoveBackup:  w.moveBackup,
 	}
-}
-
-// Request kinds of the create and upgrade operations.
-const (
-	KindTemplateNotRegistered = "template-not-registered"
-	KindUpgradeNotNeeded      = "upgrade-not-needed"
-	KindTemplateVersionMoved  = "template-version-moved"
-)
-
-// moved refuses a create or an upgrade of a template whose current
-// version's tag has moved.
-func moved(tpl store.Template) error {
-	return &api.RequestError{Status: http.StatusConflict, Kind: KindTemplateVersionMoved, Message: registry.MovedMessage(tpl)}
 }
 
 // Job error kinds of the create and upgrade operations, beside the
@@ -152,145 +152,142 @@ const (
 	KindBackupFailed        = "backup-failed"
 )
 
-// request checks the workspace name both operations share. It changes
-// nothing.
-func (w *Workflows) request(req api.JobRequest) (string, error) {
-	if err := workspace.ValidName(req.Workspace); err != nil {
-		return "", &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-workspace-name", Message: err.Error()}
+// named resolves the folder of a workspace whose name is also a branch, which
+// create and upgrade need. It changes nothing.
+func (w *Workflows) named(name string) (string, error) {
+	if err := workspace.ValidName(name); err != nil {
+		return "", &agentprotocol.Error{Kind: agent.KindInvalidWorkspaceName, Message: err.Error()}
 	}
-	if _, err := backup.Branch(req.Workspace); err != nil {
-		return "", &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-workspace-name", Message: err.Error()}
+	if _, err := backup.Branch(name); err != nil {
+		return "", &agentprotocol.Error{Kind: agent.KindInvalidWorkspaceName, Message: err.Error()}
 	}
-	return w.opts.Root.FolderPath(req.Workspace)
+	return w.opts.Root.FolderPath(name)
 }
 
-// create names a registered template, whose current version its job pins.
-// It refuses a workspace whose folder exists, one Menagerie's data holds,
-// being created or listed with no folder, and a template whose current
-// version's tag has moved.
-func (w *Workflows) create(req api.JobRequest) (jobsRunner, error) {
-	folder, err := w.request(req)
-	if err != nil {
-		return nil, err
+// parametersOf are the command's parameters, whose type its operation decides.
+func parametersOf[P agentprotocol.Parameters](command agentprotocol.StartJob) (P, error) {
+	parameters, ok := command.Parameters.(P)
+	if !ok {
+		return parameters, fmt.Errorf("a %s with parameters of another operation", command.Operation)
 	}
-	if req.TemplateID == "" {
-		return nil, &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-request", Message: "templateId is required"}
-	}
-	tpl, err := w.opts.Data.Template(context.Background(), req.TemplateID)
-	if errors.Is(err, store.ErrNoTemplate) {
-		return nil, &api.RequestError{Status: http.StatusNotFound, Kind: api.KindUnknownTemplate, Message: fmt.Sprintf("no registered template has the id %q", req.TemplateID)}
-	} else if err != nil {
-		return nil, err
-	}
-	if tpl.CurrentMoved() {
-		return nil, moved(tpl)
-	}
-	backups, err := w.createBackups(req.BackupRepositoryID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
-		return nil, &api.RequestError{Status: http.StatusConflict, Kind: KindWorkspaceExists, Message: fmt.Sprintf("workspace %s already exists", req.Workspace)}
-	}
-	claimed, err := w.opts.Data.Claimed(context.Background(), req.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	if claimed {
-		return nil, &api.RequestError{Status: http.StatusConflict, Kind: KindWorkspaceExists, Message: fmt.Sprintf("workspace %s already exists in Menagerie's data: it is being created, or its folder is gone and it still holds a binding or a key, which its delete removes", req.Workspace)}
-	}
-	return (&creation{w: w, name: req.Workspace, folder: folder, template: req.TemplateID, backups: backups, policies: req.Policies}).run, nil
+	return parameters, nil
 }
 
-// KindUnknownBackupRepository refuses a request that names no registered
-// backup repository.
-const KindUnknownBackupRepository = api.KindUnknownBackupRepository
+// create refuses a workspace whose folder exists.
+func (w *Workflows) create(_ context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	name := command.Assignment.Workspace
+	folder, err := w.named(name)
+	if err != nil {
+		return nil, err
+	}
+	parameters, err := parametersOf[agentprotocol.CreateParameters](command)
+	if err != nil {
+		return nil, err
+	}
+	if command.Assignment.Template == nil {
+		return nil, fmt.Errorf("the create of workspace %s names no template", name)
+	}
+	if _, err := os.Lstat(folder); err == nil {
+		return nil, &agentprotocol.Error{Kind: KindWorkspaceExists, Message: fmt.Sprintf("workspace %s already exists", name)}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("whether workspace %s exists cannot be read: %w", name, err)
+	}
+	return (&creation{w: w, name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
+		remote: w.backups(command.Assignment), assignment: command.Assignment}).run, nil
+}
 
-// createBackups is the backup repository a create names, or, when it names
-// none, the only registered one.
-func (w *Workflows) createBackups(id string) (string, error) {
-	ctx := context.Background()
-	if id == "" {
-		registered, err := w.opts.Data.BackupRepositories(ctx)
-		if err != nil {
-			return "", err
+// upgrade applies the version the command names, for a workspace whose folder
+// exists.
+func (w *Workflows) upgrade(_ context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	name := command.Assignment.Workspace
+	if _, err := w.named(name); err != nil {
+		return nil, err
+	}
+	folder, err := agent.ExistingFolder(w.opts.Root, name)
+	if err != nil {
+		return nil, err
+	}
+	parameters, err := parametersOf[agentprotocol.UpgradeParameters](command)
+	if err != nil {
+		return nil, err
+	}
+	if command.Assignment.Template == nil {
+		return nil, fmt.Errorf("the upgrade of workspace %s names no template", name)
+	}
+	return (&upgrading{w: w, runtime: w.opts.Runtime(command.Assignment), name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
+		remote: w.backups(command.Assignment), previous: appliedOf(command.Assignment), reanswer: parameters.Reanswer}).run, nil
+}
+
+// template is the template of a job: that of the command's assignment at the version
+// that the command pins.
+type template struct {
+	ID          string
+	Source      string
+	Address     string
+	RunnerImage string
+	Credential  credential.Credential
+	// Version is the pinned version. Its commit is "" when no check has recorded one.
+	Version applied.Version
+}
+
+func templateOf(assignment agentprotocol.Assignment, version agentprotocol.PinnedVersion) template {
+	out := template{Version: applied.Version{Version: version.Version, Tag: version.Tag, Commit: given(version.Commit)}}
+	if t := assignment.Template; t != nil {
+		out.ID, out.Source, out.Address, out.RunnerImage, out.Credential = t.ID, t.Source, t.Address, given(t.RunnerImage), gitcreds.Assigned(t.Credential)
+	}
+	return out
+}
+
+// appliedOf is the template version last applied to the workspace.
+func appliedOf(assignment agentprotocol.Assignment) applied.State {
+	if a := assignment.Applied; a != nil {
+		return applied.State{Version: given(a.Version), Commit: given(a.Commit)}
+	}
+	return applied.State{}
+}
+
+// given is what s points to, or "".
+func given(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// backups gives a job the backup repository its command names, or a
+// *backups.NoRepositoryError.
+type backupOf func() (*backup.Remote, error)
+
+func (w *Workflows) backups(assignment agentprotocol.Assignment) backupOf {
+	return func() (*backup.Remote, error) {
+		if assignment.BackupRepository == nil {
+			return nil, &backups.NoRepositoryError{Workspace: assignment.Workspace}
 		}
-		if len(registered) != 1 {
-			return "", &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-request", Message: "backupRepositoryId is required: name one of the registered backup repositories"}
-		}
-		return registered[0].ID, nil
+		return w.opts.Remotes.Remote(*assignment.BackupRepository), nil
 	}
-	if _, err := w.opts.Data.BackupRepository(ctx, id); errors.Is(err, store.ErrNoBackupRepository) {
-		return "", &api.RequestError{Status: http.StatusNotFound, Kind: KindUnknownBackupRepository, Message: fmt.Sprintf("no registered backup repository has the id %q", id)}
-	} else if err != nil {
-		return "", err
-	}
-	return id, nil
-}
-
-// upgrade applies the current version of the workspace's registered
-// template. It takes no templateId, and it is refused when the workspace has
-// no registered template, when its applied version is that version or a
-// newer one, so no upgrade applies an older version, and while that
-// version's tag has moved.
-func (w *Workflows) upgrade(req api.JobRequest) (jobsRunner, error) {
-	if _, err := w.request(req); err != nil {
-		return nil, err
-	}
-	if req.TemplateID != "" {
-		return nil, &api.RequestError{Status: http.StatusBadRequest, Kind: "invalid-request", Message: "an upgrade takes no templateId: it applies the current version of the workspace's template"}
-	}
-	folder, err := w.opts.Root.Folder(req.Workspace)
-	if errors.Is(err, workspace.ErrNotFound) {
-		return nil, &api.RequestError{Status: http.StatusNotFound, Kind: "workspace-not-found", Message: err.Error()}
-	}
-	if err != nil {
-		return nil, err
-	}
-	ctx := context.Background()
-	id, err := w.opts.Data.WorkspaceTemplate(ctx, req.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	if id == "" {
-		return nil, &api.RequestError{Status: http.StatusConflict, Kind: KindTemplateNotRegistered, Message: fmt.Sprintf("workspace %s has no registered template; register the template its applied record names, which joins it", req.Workspace)}
-	}
-	tpl, err := w.opts.Data.Template(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	applied, err := w.opts.Data.AppliedVersion(ctx, req.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	if applied.Version != "" && !registry.Newer(tpl.CurrentVersion, applied.Version) {
-		return nil, &api.RequestError{Status: http.StatusConflict, Kind: KindUpgradeNotNeeded, Message: fmt.Sprintf("workspace %s already has version %s of template %s, whose current version is %s", req.Workspace, applied.Version, tpl.ID, tpl.CurrentVersion)}
-	}
-	if tpl.CurrentMoved() {
-		return nil, moved(tpl)
-	}
-	return (&upgrading{w: w, name: req.Workspace, folder: folder, template: id, reanswer: req.Reanswer}).run, nil
 }
 
 // start starts a workspace, and finishes a create that failed after
 // generation.
-func (w *Workflows) start(req api.JobRequest) (jobsRunner, error) {
-	folder, err := api.ExistingFolder(w.opts.Root, req.Workspace)
+func (w *Workflows) start(_ context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	name := command.Assignment.Workspace
+	folder, err := agent.ExistingFolder(w.opts.Root, name)
 	if err != nil {
 		return nil, err
 	}
+	runtime := w.opts.Runtime(command.Assignment)
 	return func(ctx context.Context, run *jobs.Run) error {
-		pending, err := backup.CreatePending(folder, req.Workspace)
+		pending, err := backup.CreatePending(run.Own(folder), name)
 		if err != nil {
 			return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("reading the workspace repository failed: %w; the devcontainer was not started", err)}
 		}
 		if !pending {
-			return api.ContainerFailure(w.opts.Runtime.Start(ctx, folder, run))
+			return agent.ContainerFailure(runtime.Start(ctx, folder, run))
 		}
 		fmt.Fprintf(run.Log(""), "the workspace's create did not finish; finishing it\n")
-		saving := &saving{w: w, name: req.Workspace, folder: folder,
+		saving := &saving{runtime: runtime, name: name, folder: folder, remote: w.backups(command.Assignment),
 			output:  backup.Output{Record: backup.RecordName},
-			message: fmt.Sprintf("Create workspace %s", req.Workspace),
+			message: fmt.Sprintf("Create workspace %s", name),
 		}
 		return saving.finish(ctx, run, "nothing was committed or started; start the workspace again when this is fixed")
 	}, nil
@@ -299,8 +296,8 @@ func (w *Workflows) start(req api.JobRequest) (jobsRunner, error) {
 // selector names the workspace and the template version a job pinned: its
 // registered template's address with the current version's tag and commit,
 // and the template's credential.
-func (w *Workflows) selector(name, folder string, tpl store.Template) templates.Selector {
-	return templates.Selector{Workspace: name, Target: folder, Address: tpl.Address, Ref: tpl.CurrentTag, Commit: tpl.CurrentCommit,
+func (w *Workflows) selector(name, folder string, tpl template) templates.Selector {
+	return templates.Selector{Workspace: name, Target: folder, Address: tpl.Address, Ref: tpl.Version.Tag, Commit: tpl.Version.Commit,
 		Credential: templates.CredentialOf(tpl.Credential.App, tpl.Credential.Key)}
 }
 
@@ -311,7 +308,7 @@ type hooks struct{ grant *throwaway.HookGrant }
 // grantHooks lets the template service run the template's hooks against
 // targets of kind, for the job's folder, in its runner image and console,
 // until revoke. The hooks stop when ctx, the job's, is cancelled.
-func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder, template string, kind throwaway.TargetKind) (hooks, error) {
+func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder string, tpl template, kind throwaway.TargetKind) (hooks, error) {
 	if w.opts.Hooks == nil {
 		return hooks{}, nil
 	}
@@ -319,12 +316,13 @@ func (w *Workflows) grantHooks(ctx context.Context, run *jobs.Run, folder, templ
 	grant, err := w.opts.Hooks.Grant(ctx, throwaway.HookJob{
 		ID:     run.JobID(),
 		Folder: folder,
+		Here:   run.Here,
 		Target: kind,
 		Image: func(ctx context.Context) (string, error) {
 			if image == nil {
 				return "", &throwaway.ImageError{Err: throwaway.Reason("no runner image is configured")}
 			}
-			return image(ctx, template)
+			return image(ctx, tpl.RunnerImage)
 		},
 		Log: run.Log,
 	})
@@ -356,9 +354,9 @@ func (h hooks) kind(fallback string) string {
 	var credErr *registrycreds.Error
 	switch {
 	case errors.As(err, &credErr):
-		return api.KindRegistryCredentialsUnavailable
+		return agent.KindRegistryCredentialsUnavailable
 	case err != nil:
-		return api.KindRunnerImageUnavailable
+		return agent.KindRunnerImageUnavailable
 	}
 	return fallback
 }

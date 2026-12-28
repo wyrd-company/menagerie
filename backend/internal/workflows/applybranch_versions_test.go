@@ -91,6 +91,8 @@ func TestApplyBranchMovesTheAppliedRecordOnlyForward(t *testing.T) {
 	src := sampleTemplate.Source
 	cases := []struct {
 		name string
+		// unread has the create write a record that says no commit.
+		unread bool
 		// prepare changes the world after the create, before the apply.
 		prepare func(t *testing.T, w *world)
 		record  *string
@@ -125,11 +127,7 @@ func TestApplyBranchMovesTheAppliedRecordOnlyForward(t *testing.T) {
 				return &templates.Checked{Source: src, Commit: "1200000000000000000000000000000000000012", Definition: true, Descends: ptr(true)}, nil
 			}
 		}, record: toha(src, "1.1.0", laterCommit), refused: []string{laterCommit, "1200000000000000000000000000000000000012"}},
-		{name: "unknown version and commit", prepare: func(t *testing.T, w *world) {
-			if err := w.data.SetAppliedVersion(context.Background(), "alpha", store.AppliedVersion{}); err != nil {
-				t.Fatal(err)
-			}
-		}, record: toha(src, "1.1.0", laterCommit), refused: []string{"not known"}},
+		{name: "unknown version and commit", unread: true, record: toha(src, "1.1.0", laterCommit), refused: []string{"not known"}},
 		{name: "unknown version, record with no commit", prepare: func(t *testing.T, w *world) { w.unknown(t, "alpha") },
 			record: toha(src, "1.1.0", ""), refused: []string{`commit ""`, "not a full Git object id"}},
 		{name: "a version no tag gives", record: toha(src, "v9.9.9", untagged),
@@ -157,7 +155,7 @@ func TestApplyBranchMovesTheAppliedRecordOnlyForward(t *testing.T) {
 			recordLimit = 64
 			t.Cleanup(func() { recordLimit = before })
 		}, record: toha(src, "1.1.0", laterCommit), refused: []string{"larger than 64 bytes"}},
-		{name: "same version", record: toha(src, "1.0.0", appliedCommit), want: store.AppliedVersion{Version: "1.0.0", Commit: appliedCommit}},
+		{name: "same version", record: ptr(*toha(src, "1.0.0", appliedCommit) + "\n"), want: store.AppliedVersion{Version: "1.0.0", Commit: appliedCommit}},
 		{name: "newer version", record: toha(src, "1.1.0", laterCommit), want: store.AppliedVersion{Version: "1.1.0", Commit: laterCommit}},
 		{name: "version at its commit", prepare: func(t *testing.T, w *world) {
 			if _, err := w.data.RecordCheck(context.Background(), "sample", 0, []store.Version{
@@ -189,6 +187,9 @@ func TestApplyBranchMovesTheAppliedRecordOnlyForward(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
+			if tc.unread {
+				w.generates(t, "1.0.0", "")
+			}
 			w.createWorkspace(t, "alpha")
 			folder := filepath.Join(w.root, "alpha")
 			if tc.prepare != nil {
@@ -252,9 +253,7 @@ func TestApplyBranchMovesTheAppliedRecordOnlyForward(t *testing.T) {
 // commit, as a record whose ref is no version gives.
 func (w *world) unknown(t *testing.T, name string) {
 	t.Helper()
-	if err := w.data.SetAppliedVersion(context.Background(), name, store.AppliedVersion{Commit: appliedCommit}); err != nil {
-		t.Fatal(err)
-	}
+	w.applied(t, name, store.AppliedVersion{Commit: appliedCommit})
 }
 
 // untemplated leaves the workspace with no registered template, as one

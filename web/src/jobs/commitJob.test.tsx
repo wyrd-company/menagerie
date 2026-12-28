@@ -9,6 +9,7 @@ import { initialJobView } from "./jobView.ts";
 
 const job = {
   jobId: "j1",
+  host: "local",
   workspace: "sample",
   operation: "commit",
   state: "running",
@@ -49,6 +50,7 @@ describe("a commit job", () => {
                     template: null,
                     backupRepository: null,
                     appliedVersion: null,
+                    host: { name: "local", connected: true, reportedAt: null },
                     appliedCommit: null,
                     needsUpgrade: false,
                     name: "sample",

@@ -9,7 +9,8 @@ import (
 
 type quietProgress struct{}
 
-func (quietProgress) Phase(string)         {}
+func (quietProgress) Phase(string) error   { return nil }
+func (quietProgress) Here() error          { return nil }
 func (quietProgress) Log(string) io.Writer { return io.Discard }
 
 // A step after the build refuses to run before it: it has no image to use.

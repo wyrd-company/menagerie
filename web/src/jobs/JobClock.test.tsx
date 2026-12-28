@@ -6,6 +6,7 @@ import { initialJobView, type JobView } from "./jobView.ts";
 
 const job: Job = {
   jobId: "job-1",
+  host: "local",
   workspace: "sample-space",
   operation: "rebuild",
   state: "running",

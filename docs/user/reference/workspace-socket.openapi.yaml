@@ -102,7 +102,7 @@ components:
               properties:
                 kind:
                   type: string
-                  examples: [commit-failed, backup-failed, timed-out, internal-error]
+                  examples: [commit-failed, backup-failed, name-taken, timed-out, internal-error]
     RefusalEnvelope:
       type: object
       required: [error]
@@ -127,7 +127,9 @@ components:
                 - shutting-down
             activeJobId:
               type: string
-              description: Present with workspace-busy.
+              description: >-
+                Present with workspace-busy when a job holds the workspace. Without it, Menagerie
+                does not know yet where the workspace's backups go, or cannot use its workspace root now.
             retryAfterSeconds:
               type: integer
               description: Present with rate-limited.

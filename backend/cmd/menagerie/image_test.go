@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ import (
 	dockerclient "github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/stdcopy"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/auth"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
@@ -202,7 +204,7 @@ func TestImage(t *testing.T) {
 	templates := newTemplateHost(t, filepath.Join(base, "templates"))
 	templates.kitRepository(t, "sample-kit", false)
 
-	port := freePort(t)
+	port, agentsPort := freePort(t), freePort(t)
 	site := fmt.Sprintf("http://localhost:%d", port)
 	group := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Managers", "name": auth.ManagersGroup})
 	other := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Other", "name": "other"})
@@ -212,6 +214,8 @@ func TestImage(t *testing.T) {
 
 	// The default template service socket and data folder: the image's.
 	writeTo(t, base, "config.yml", fmt.Sprintf(`listen: 127.0.0.1:%d
+agents:
+  listen: 127.0.0.1:%d
 workspace-root: %s
 workspace-repository: ssh://git@localhost:1/backups.git
 wyrwood-directory: %s
@@ -219,7 +223,7 @@ oidc:
   issuer: %s
   client-id: %s
   redirect-url: %s
-`, port, rootDir, wyrwood, p.url, client["id"], site+auth.CallbackPath))
+`, port, agentsPort, rootDir, wyrwood, p.url, client["id"], site+auth.CallbackPath))
 
 	created, err := p.docker.ContainerCreate(ctx,
 		&container.Config{
@@ -322,6 +326,61 @@ done`
 		startInterview(t, b, site, "beta")
 	})
 
+	// hostKey is the controller's, which each start has to have.
+	var hostKey string
+	hosts := func(t *testing.T, b *http.Client) (list struct {
+		ControllerHostKey string
+		Hosts, Pending    []struct{ Name, Fingerprint string }
+	}) {
+		t.Helper()
+		s := fetch(t, b, http.MethodGet, site+"/api/hosts", nil, nil)
+		if err := json.Unmarshal([]byte(s.body), &list); err != nil || s.status != http.StatusOK {
+			t.Fatalf("the hosts: %d %s", s.status, s.body)
+		}
+		return list
+	}
+
+	t.Run("a manager approves the agent of another host and removes the host", func(t *testing.T) {
+		c.t = t
+		b := signInBrowser()
+		if s, _ := p.signIn(t, b, "sample-manager", site+"/"); s.status != http.StatusOK {
+			t.Fatalf("sign-in answered %d", s.status)
+		}
+		hostKey = hosts(t, b).ControllerHostKey
+		if out := c.mustExec("stat", "-c", "%a", agentsession.ControllerKeyPath); out != "600" {
+			t.Errorf("the controller's key has the mode %s", out)
+		}
+		agent, err := agentsession.Enroll(agentsession.SSH{Address: fmt.Sprintf("127.0.0.1:%d", agentsPort), HostKey: hostKey, Name: "another-host"}, filepath.Join(t.TempDir(), "agent-key"), t.Logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := func() {
+			t.Helper()
+			if _, err := agent.Dial(ctx); !errors.Is(err, agentsession.ErrNotApproved) {
+				t.Fatalf("the agent gets %v", err)
+			}
+		}
+		refused()
+		pending := hosts(t, b).Pending
+		if len(pending) != 1 || pending[0].Name != "another-host" {
+			t.Fatalf("pending are %+v", pending)
+		}
+		header := http.Header{"Content-Type": {"application/json"}, "Sec-Fetch-Site": {"same-origin"}}
+		body, _ := json.Marshal(map[string]string{"fingerprint": pending[0].Fingerprint})
+		if s := fetch(t, b, http.MethodPost, site+"/api/hosts/another-host/approvals", bytes.NewReader(body), header); s.status != http.StatusNoContent {
+			t.Fatalf("the approval: %d %s", s.status, s.body)
+		}
+		conn, err := agent.Dial(ctx)
+		if err != nil {
+			t.Fatalf("the approved agent gets %v", err)
+		}
+		conn.Close()
+		if s := fetch(t, b, http.MethodDelete, site+"/api/hosts/another-host", nil, header); s.status != http.StatusNoContent {
+			t.Fatalf("the removal: %d %s", s.status, s.body)
+		}
+		refused()
+	})
+
 	t.Run("a non-manager is denied", func(t *testing.T) {
 		c.t = t
 		s, _ := p.signIn(t, signInBrowser(), "sample-other", site+"/")
@@ -355,6 +414,9 @@ done`
 			b := signInBrowser()
 			if s, _ := p.signIn(t, b, "sample-manager", site+"/"); s.status != http.StatusOK {
 				t.Fatalf("sign-in after restart answered %d", s.status)
+			}
+			if got := hosts(t, b).ControllerHostKey; got != hostKey || got == "" {
+				t.Errorf("after the restart the controller's key is %q, not %q", got, hostKey)
 			}
 			startInterview(t, b, site, fmt.Sprintf("gamma%d", i))
 		})

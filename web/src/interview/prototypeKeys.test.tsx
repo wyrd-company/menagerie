@@ -98,6 +98,7 @@ describe.each(names)("a workspace or state named %s", (name) => {
                     template: null,
                     backupRepository: null,
                     appliedVersion: null,
+                    host: { name: "local", connected: true, reportedAt: null },
                     appliedCommit: null,
                     needsUpgrade: false,
                   },
@@ -118,6 +119,7 @@ describe.each(names)("a workspace or state named %s", (name) => {
     expect(screen.getByText(name)).toBeInTheDocument();
     const job = {
       jobId: "j",
+      host: "local",
       workspace: "sample",
       operation: name,
       state: "running",
