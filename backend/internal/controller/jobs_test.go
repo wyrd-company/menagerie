@@ -931,6 +931,30 @@ func TestAQueuedSelectionIsAppliedOnce(t *testing.T) {
 	})
 }
 
+func TestQueuedPoliciesLogRealRefusalsButNotAMissingWorkspace(t *testing.T) {
+	inBubble(t, func(r *rig) {
+		r.has("alpha")
+		r.refuse(&agentprotocol.Error{Kind: "workspace-not-found", Message: "workspace not found: alpha"})
+		r.hosts.QueuePolicies("alpha")
+		synctest.Wait()
+		r.refuse(&agentprotocol.Error{Kind: "provisioning-unavailable", Message: "Wyrwood cannot be reached"})
+		r.hosts.QueuePolicies("alpha")
+		synctest.Wait()
+
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		var refusals []string
+		for _, line := range r.logged {
+			if strings.Contains(line, "the policies of workspace alpha were not applied") {
+				refusals = append(refusals, line)
+			}
+		}
+		if want := []string{"menagerie: the policies of workspace alpha were not applied: Wyrwood cannot be reached"}; !slices.Equal(refusals, want) {
+			r.Fatalf("queued policy refusals logged %q, want %q", refusals, want)
+		}
+	})
+}
+
 func TestAnAlertIsSentOnceForAJob(t *testing.T) {
 	const failed = "failed rebuild alpha operation-failed"
 	t.Run("while connected", func(t *testing.T) {

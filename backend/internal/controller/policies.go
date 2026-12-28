@@ -8,12 +8,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // policies are the workspaces whose policies wait to be applied.
@@ -156,7 +158,7 @@ func (p *policies) tryLocked(workspace string, q *queued) {
 // run has a workspace's command sent until its agent has decided it, or until it
 // has to wait for something that tries it again. What happened to the command's job
 // says whether the policies stay queued.
-func (p *policies) run(workspace string, q *queued) {
+func (p *policies) run(name string, q *queued) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for q.wanted && q.tried {
@@ -165,7 +167,7 @@ func (p *policies) run(workspace string, q *queued) {
 		q.rootless, q.back = false, false
 		p.mu.Unlock()
 
-		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
+		job := p.c.ask(p.c.ctx, Command{Workspace: name, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
 		a := appliedPolicies{job: job}
 		if err := p.c.settled(p.c.ctx, job); err != nil {
 			// The controller stops, which whoever waits hears of too.
@@ -179,7 +181,11 @@ func (p *policies) run(workspace string, q *queued) {
 			outcome <- a
 		}
 		if a.err != nil && len(waiting) == 0 {
-			p.c.opts.Logf("menagerie: the policies of workspace %s were not applied: %v", workspace, a.err)
+			var refusal *agentprotocol.Error
+			missing := errors.Is(a.err, workspace.ErrNotFound) || errors.As(a.err, &refusal) && refusal.Kind == "workspace-not-found"
+			if !missing {
+				p.c.opts.Logf("menagerie: the policies of workspace %s were not applied: %v", name, a.err)
+			}
 		}
 
 		p.mu.Lock()
@@ -189,7 +195,7 @@ func (p *policies) run(workspace string, q *queued) {
 		}
 	}
 	q.trying = false
-	if !q.wanted && p.queued[workspace] == q {
-		delete(p.queued, workspace)
+	if !q.wanted && p.queued[name] == q {
+		delete(p.queued, name)
 	}
 }
