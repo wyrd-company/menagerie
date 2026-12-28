@@ -237,7 +237,9 @@ func (t *Tx) TakePolicySettings(settings PolicySettings) error {
 	if _, err := t.exec(`UPDATE policy_settings SET document = ?, next_group_id = ? WHERE id = 1`, string(raw), next); err != nil {
 		return err
 	}
-	return t.require(settings.Required)
+	// The host whose settings they are applies the policies of its workspaces with its first inventory.
+	_, err = t.require(settings.Required)
+	return err
 }
 
 // TemplateOf is the registered template of a source, or ErrNoTemplate.

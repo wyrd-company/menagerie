@@ -6,11 +6,13 @@ import { CreateWorkspace } from "./CreateWorkspace.tsx";
 import { WorkspacePolicies, policyStatus } from "./WorkspacePolicies.tsx";
 
 const catalog: Policies = {
+  unavailableOn: [],
   grant: { agents: ["host"], policies: ["*"], actions: ["read", "bind", "change"] },
   policies: ["workspace", "bob-ssh", "ira-ssh"].map((name) => ({
     name,
     valueNames: [],
     inGrant: true,
+    notGrantedOn: [],
   })),
   settings: {
     required: ["workspace"],
@@ -33,6 +35,7 @@ const workspace: Workspace = {
   template: null,
   backupRepository: null,
   appliedVersion: null,
+  host: { name: "local", connected: true, reportedAt: null },
   appliedCommit: null,
   needsUpgrade: false,
 };

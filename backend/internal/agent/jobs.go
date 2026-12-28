@@ -75,6 +75,7 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 	if err := a.usable(ctx); err != nil {
 		return err
 	}
+	checkedCredentials := false
 	for {
 		ended := a.opts.Jobs.Ended(workspace)
 		if p.Operation == agentprotocol.OperationRemoveCopy {
@@ -84,6 +85,15 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 			}
 		} else if err := a.current(ctx, p.Operation, p.Assignment); err != nil {
 			return err
+		}
+		// Local validation still decides whether the workspace exists during a create.
+		// StartAfter can retry the same command after another job ends. A successful
+		// check still belongs to this assignment, which current checks on each retry.
+		if _, busy := a.opts.Jobs.Active(workspace); !busy && !checkedCredentials {
+			if err := a.checkJobCredentials(ctx, p); err != nil {
+				return err
+			}
+			checkedCredentials = true
 		}
 		runner, err := operation(ctx, p)
 		if err != nil {

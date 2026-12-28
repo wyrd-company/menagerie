@@ -139,9 +139,15 @@ func (s *Store) BackedUp(ctx context.Context, workspace string) (out agentprotoc
 
 // Undecided says that the controller was asked to record a repository for the workspace
 // and that its answer is not known.
-func (t *Tx) Undecided(workspace string) (undecided bool, err error) {
-	_, err = t.row(`SELECT recording_job IS NOT NULL FROM workspaces WHERE name = ?`, []any{workspace}, &undecided)
-	return undecided, err
+func (t *Tx) Undecided(workspace string) (bool, error) {
+	job, err := t.RecordingJob(workspace)
+	return job != "", err
+}
+
+// RecordingJob names the job whose repository decision is still to be recorded here.
+func (t *Tx) RecordingJob(workspace string) (job string, err error) {
+	_, err = t.row(`SELECT coalesce(recording_job, '') FROM workspaces WHERE name = ?`, []any{workspace}, &job)
+	return job, err
 }
 
 // Recording stores that a job of this process asks the controller to record another

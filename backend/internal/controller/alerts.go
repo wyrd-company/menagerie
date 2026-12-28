@@ -36,9 +36,9 @@ func (c *Controller) alert(host, process string, d due) {
 	}
 	switch d.event {
 	case alerts.EventJobFailed:
-		c.opts.Alerts.JobFailed(d.snap, attempted)
+		c.opts.Alerts.JobFailed(host, d.snap, attempted)
 	case alerts.EventJobLongRunning:
-		c.opts.Alerts.JobLongRunning(d.snap, attempted)
+		c.opts.Alerts.JobLongRunning(host, d.snap, attempted)
 	}
 }
 

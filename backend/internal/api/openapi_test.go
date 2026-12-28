@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
@@ -115,5 +117,34 @@ func TestOpenAPIJobAgreesWithTheSnapshot(t *testing.T) {
 	}
 	if a, b := joinSorted(documented), joinSorted(encoded); a != b {
 		t.Errorf("job documented:\n%s\n\nencoded:\n%s", a, b)
+	}
+}
+
+// validateOpenAPIResponse checks the body of a real handler against its documented schema.
+func validateOpenAPIResponse(t *testing.T, route string, body []byte) {
+	t.Helper()
+	data, err := os.ReadFile("../../../docs/specifications/workspace-api.openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	if err := compiler.AddResource("openapi", document); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile("openapi#/paths/" + strings.ReplaceAll(route, "/", "~1") + "/get/responses/200/content/application~1json/schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(instance); err != nil {
+		t.Fatalf("%s body violates OpenAPI: %v", route, err)
 	}
 }

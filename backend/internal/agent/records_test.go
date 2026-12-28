@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -102,6 +103,61 @@ func TestAMoveKeepsItsSlotUntilItIsRecorded(t *testing.T) {
 			}, func(r *rig) { r.there(at("alpha", "old")) })
 		})
 	}
+}
+
+// The controller has switched the repository, while the move still holds the
+// slot because its agent has been unable to record the reply locally.
+func TestAWorkspaceIsBusyWhileItsMoveRecordsTheReply(t *testing.T) {
+	inBubble(t, func(r *rig) agent.Operations {
+		operations := moves(r)
+		operations["stop"] = r.waiting
+		return operations
+	}, func(r *rig) {
+		c := &recorder{r: r}
+		r.answer = c.answer
+		s := r.session()
+		db, err := sql.Open("sqlite", "file:"+r.data.Path())
+		r.ok(err)
+		defer db.Close()
+		_, err = db.Exec(`CREATE TRIGGER hold_recorded BEFORE UPDATE OF recording_job ON workspaces
+			WHEN old.recording_job IS NOT NULL AND new.recording_job IS NULL
+			BEGIN SELECT raise(FAIL, 'test holds the local record'); END`)
+		r.ok(err)
+		move := start(jobA, "rebuild", "alpha")
+		move.Assignment = at("alpha", "old")
+		_, err = ask(r, s, move)
+		r.ok(err)
+		synctest.Wait()
+		if _, err := r.data.BackedUp(r.Context(), "alpha"); c.recorded != 1 || !errors.Is(err, agentstore.ErrUndecided) {
+			r.Fatalf("recorded %d times at the controller; agent reports %v", c.recorded, err)
+		}
+		job, active := r.jobs.Active("alpha")
+		if !active || job.ID() != jobA {
+			r.Fatal("the move no longer holds the slot")
+		}
+		stop := start(jobB, "stop", "alpha")
+		stop.Assignment = at("alpha", "old")
+		var refusal *agentprotocol.Error
+		if _, err := ask(r, s, stop); !errors.As(err, &refusal) || refusal.Kind != agent.KindWorkspaceBusy || refusal.ActiveJobID != jobA {
+			r.Fatalf("command during the move: %v", err)
+		}
+		_, err = db.Exec(`DROP TRIGGER hold_recorded`)
+		r.ok(err)
+		<-job.Done()
+		if job.Snapshot().State != jobs.Succeeded {
+			r.Fatalf("the move ended %+v", job.Snapshot())
+		}
+		if _, err := ask(r, s, stop); kind(err) != agent.KindWorkspaceBusy {
+			r.Fatalf("a replay of the refused command: %v", err)
+		}
+		stop.JobID = agentprotocol.NewID()
+		if _, err := ask(r, s, stop); kind(err) != agentprotocol.KindAssignmentOutdated {
+			r.Fatalf("a fresh command with the old repository: %v", err)
+		}
+		stop.Assignment = at("alpha", "new")
+		_, err = ask(r, s, stop)
+		r.ok(err)
+	}, func(r *rig) { r.there(at("alpha", "old")) })
 }
 
 // TestAMoveWaitsForTheConnection has no session as the job asks: it keeps the slot, no

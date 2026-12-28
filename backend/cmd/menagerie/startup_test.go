@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
@@ -72,47 +74,57 @@ func TestStartupRefusesTheRemovedTemplatesKey(t *testing.T) {
 // A start checks every registered template for new versions at once, with
 // no request, and records the check.
 func TestAStartChecksTheTemplatesWithNoRequest(t *testing.T) {
-	root, err := workspace.NewRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := testData(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if _, err := data.RegisterTemplate(ctx, store.Template{ID: "kit", Name: "Kit", Address: startSource, Source: startSource,
-		CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: startCommit}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := data.NameOwnHost(ctx, "sample-host"); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config.Config{}
-	of := agent.Options{
-		Host: func() agentprotocol.Host { return host(cfg, root) }, Jobs: jobs.NewManager(ctx, jobs.Options{}),
-		HostRequests: agent.HostRequests{Root: root, Templates: templatecheck.Checks{Templates: &listed{}}},
-	}
-	controllertest.Complete(t, &of)
-	hosts, disconnect, err := connectAgent(ctx, "sample-host", controllerOptions(cfg, data, nil), of)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer disconnect()
-	versions := &registry.Registry{Data: data, Hosts: hosts}
-	stop := checkVersions(ctx, &config.Config{}, versions)
-	defer stop()
-	const within = 10 * time.Second
-	for deadline := time.Now().Add(within); ; time.Sleep(20 * time.Millisecond) {
-		tpl, err := data.Template(ctx, "kit")
+	synctest.Test(t, func(t *testing.T) {
+		root, err := workspace.NewRoot(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !tpl.CheckedAt.IsZero() {
-			break
+		data := testData(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if _, err := data.RegisterTemplate(ctx, store.Template{ID: "kit", Name: "Kit", Address: startSource, Source: startSource,
+			CurrentVersion: "1.0.0", CurrentTag: "1.0.0", CurrentCommit: startCommit}); err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a start recorded no version check of the kit within %s, with no request", within)
+		if _, err := data.NameOwnHost(ctx, "sample-host"); err != nil {
+			t.Fatal(err)
 		}
-	}
+		cfg := &config.Config{}
+		of := agent.Options{
+			Host: func() agentprotocol.Host { return host(cfg, root) }, Jobs: jobs.NewManager(ctx, jobs.Options{}),
+			HostRequests: agent.HostRequests{Root: root, Templates: templatecheck.Checks{Templates: &listed{}}},
+		}
+		controllertest.Complete(t, &of)
+		hosts, err := controller.New(ctx, controllerOptions(cfg, data, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { cancel(); hosts.Wait() }()
+		versions := &registry.Registry{Data: data, Hosts: hosts}
+		stop := checkVersions(ctx, &config.Config{}, versions, hosts)
+		defer stop()
+		// The controller has started its schedule before it can see any agent.
+		synctest.Wait()
+		before, err := data.Template(ctx, "kit")
+		if err != nil || !before.CheckedAt.IsZero() {
+			t.Fatalf("check before a host connected: %+v, %v", before, err)
+		}
+		disconnect := dialController(ctx, of, hosts.Pipe("sample-host"))
+		defer disconnect()
+		const within = 10 * time.Second
+		for deadline := time.Now().Add(within); ; time.Sleep(20 * time.Millisecond) {
+			tpl, err := data.Template(ctx, "kit")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tpl.CheckedAt.IsZero() {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("a start recorded no version check of the kit within %s, with no request", within)
+			}
+		}
+	})
 }
 
 // TestAPartThatDoesNotStartClosesThoseBefore has each part of the agent's start fail in turn. The

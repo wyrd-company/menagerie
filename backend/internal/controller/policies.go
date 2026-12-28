@@ -8,12 +8,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // policies are the workspaces whose policies wait to be applied.
@@ -59,6 +61,11 @@ func (c *Controller) ApplyPolicies(ctx context.Context, workspace string) (*Job,
 	case <-c.ctx.Done():
 		return nil, ErrOffline
 	}
+}
+
+// QueuePolicies starts or queues an apply without waiting for the host to decide it.
+func (c *Controller) QueuePolicies(workspace string) {
+	c.policies.want(workspace, nil)
 }
 
 // want queues a workspace's policies and tries them. outcome gets what the next command
@@ -151,7 +158,7 @@ func (p *policies) tryLocked(workspace string, q *queued) {
 // run has a workspace's command sent until its agent has decided it, or until it
 // has to wait for something that tries it again. What happened to the command's job
 // says whether the policies stay queued.
-func (p *policies) run(workspace string, q *queued) {
+func (p *policies) run(name string, q *queued) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for q.wanted && q.tried {
@@ -160,33 +167,38 @@ func (p *policies) run(workspace string, q *queued) {
 		q.rootless, q.back = false, false
 		p.mu.Unlock()
 
-		job := p.c.ask(p.c.ctx, Command{Workspace: workspace, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
+		job := p.c.ask(p.c.ctx, Command{Workspace: name, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
 		a := appliedPolicies{job: job}
-		var refusal error
+		rootless := false
 		if err := p.c.settled(p.c.ctx, job); err != nil {
 			// The controller stops, which whoever waits hears of too. The job is not decided,
 			// so what it was refused for is not to be read.
 			a = appliedPolicies{}
-		} else if refusal = job.refusal; job.stays {
+		} else if job.stays {
+			rootless = lacksRoot(job.refusal)
 			a = appliedPolicies{}
-		} else if refusal != nil {
-			a = appliedPolicies{err: refusal}
+		} else if job.refusal != nil {
+			a = appliedPolicies{err: job.refusal}
 		}
 		for _, outcome := range waiting {
 			outcome <- a
 		}
 		if a.err != nil && len(waiting) == 0 {
-			p.c.opts.Logf("menagerie: the policies of workspace %s were not applied: %v", workspace, a.err)
+			var refusal *agentprotocol.Error
+			missing := errors.Is(a.err, workspace.ErrNotFound) || errors.As(a.err, &refusal) && refusal.Kind == "workspace-not-found"
+			if !missing {
+				p.c.opts.Logf("menagerie: the policies of workspace %s were not applied: %v", name, a.err)
+			}
 		}
 
 		p.mu.Lock()
 		q.wanted = q.wanted || a.job == nil && a.err == nil
-		if q.rootless = lacksRoot(refusal); q.rootless && q.back {
+		if q.rootless = rootless; q.rootless && q.back {
 			q.tried = true
 		}
 	}
 	q.trying = false
-	if !q.wanted && p.queued[workspace] == q {
-		delete(p.queued, workspace)
+	if !q.wanted && p.queued[name] == q {
+		delete(p.queued, name)
 	}
 }

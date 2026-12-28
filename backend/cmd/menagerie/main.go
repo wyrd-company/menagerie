@@ -364,7 +364,7 @@ func serveManagers(ctx context.Context, cfg *config.Config, decided *store.Store
 	}
 	// After the hook runner socket is served: a check of a private https template on this host
 	// reaches its token through that socket's credential route.
-	defer checkVersions(ctx, cfg, versions)()
+	defer checkVersions(ctx, cfg, versions, hosts)()
 	agentErrors, err := serveAgents(hosts, cfg.Agents)
 	if err != nil {
 		return err
@@ -428,11 +428,19 @@ func dataOptions(cfg *config.Config, on onHost) firststart.Options {
 // checkVersions checks every registered template for new versions now,
 // then every template-versions.every, until ctx ends. stop ends the
 // schedule's ticker.
-func checkVersions(ctx context.Context, cfg *config.Config, versions *registry.Registry) (stop func()) {
-	ticks := time.NewTicker(cfg.TemplateVersionsEvery())
-	go versions.Schedule(ctx, ticks.C, log.Printf)
-	log.Printf("menagerie: checking templates for new versions now and every %s", cfg.TemplateVersionsEvery())
-	return ticks.Stop
+func checkVersions(ctx context.Context, cfg *config.Config, versions *registry.Registry, hosts *controller.Controller) (stop func()) {
+	ctx, stop = context.WithCancel(ctx)
+	go func() {
+		if err := hosts.AwaitAnyHost(ctx); err != nil {
+			return
+		}
+		every := cfg.TemplateVersionsEvery()
+		ticks := time.NewTicker(every)
+		defer ticks.Stop()
+		log.Printf("menagerie: checking templates for new versions now and every %s", every)
+		versions.Schedule(ctx, ticks.C, log.Printf)
+	}()
+	return stop
 }
 
 // workspaceSockets opens the socket folder, when one is configured, with

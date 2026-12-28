@@ -153,7 +153,9 @@ func (r *Registry) checkAll(ctx context.Context, logf func(format string, args .
 		return
 	}
 	if slices.ContainsFunc(list, func(tpl store.Template) bool { return tpl.Credential.Key != "" }) {
-		ctx = r.Hosts.CredentialRound(ctx, logf)
+		round, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ctx = r.Hosts.CredentialRound(round, logf)
 	}
 	for _, tpl := range list {
 		if ctx.Err() != nil {

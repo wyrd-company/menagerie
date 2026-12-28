@@ -181,7 +181,7 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	}
 
 	_, data = f.do(t, "GET", "/api/credentials", "")
-	want := `{"githubApps":[{"name":"sample-org","server":"https://git.example.invalid","hosts":["local"]}],"sshKeys":[{"name":"` + backuptest.UserKeyName + `","fingerprint":"` + ssh.FingerprintSHA256(host.UserKey) + `","publicKey":"` + key + `","hosts":["local"]}],"sshAgent":null}`
+	want := `{"githubApps":[{"name":"sample-org","server":"https://git.example.invalid","hosts":["local"]}],"sshKeys":[{"name":"` + backuptest.UserKeyName + `","fingerprint":"` + ssh.FingerprintSHA256(host.UserKey) + `","publicKey":"` + key + `","hosts":["local"]}],"sshAgent":null,"unavailableOn":[]}`
 	if strings.TrimSpace(string(data)) != want {
 		t.Fatalf("%s\nwant %s", data, want)
 	}
@@ -195,7 +195,7 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	}
 	f.hostOptions.Credentials = nil
 	f.connectLocal(t)
-	if _, data = f.do(t, "GET", "/api/credentials", ""); strings.TrimSpace(string(data)) != `{"githubApps":[],"sshKeys":[],"sshAgent":null}` {
+	if _, data = f.do(t, "GET", "/api/credentials", ""); strings.TrimSpace(string(data)) != `{"githubApps":[],"sshKeys":[],"sshAgent":null,"unavailableOn":[]}` {
 		t.Fatalf("no source: %s", data)
 	}
 }

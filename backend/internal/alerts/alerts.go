@@ -45,6 +45,7 @@ type Payload struct {
 	Event     string      `json:"event"`
 	JobID     string      `json:"jobId"`
 	Workspace string      `json:"workspace"`
+	Host      string      `json:"host"`
 	Operation string      `json:"operation"`
 	Phase     string      `json:"phase"`
 	State     jobs.State  `json:"state"`
@@ -139,13 +140,13 @@ func New(opts Options) (*Webhook, error) {
 // JobFailed sends a job-failed alert. attempted is called once its delivery was
 // tried, whatever came of it, and never for an alert that is dropped before. It runs
 // beside the deliveries, and its context ends when Close has waited its time.
-func (w *Webhook) JobFailed(s jobs.Snapshot, attempted func(context.Context)) {
-	w.send(EventJobFailed, s, attempted)
+func (w *Webhook) JobFailed(host string, s jobs.Snapshot, attempted func(context.Context)) {
+	w.send(EventJobFailed, host, s, attempted)
 }
 
 // JobLongRunning sends a job-long-running alert, as JobFailed does.
-func (w *Webhook) JobLongRunning(s jobs.Snapshot, attempted func(context.Context)) {
-	w.send(EventJobLongRunning, s, attempted)
+func (w *Webhook) JobLongRunning(host string, s jobs.Snapshot, attempted func(context.Context)) {
+	w.send(EventJobLongRunning, host, s, attempted)
 }
 
 // Close stops new alerts and waits, up to the delivery time limit, for the
@@ -186,11 +187,12 @@ func (w *Webhook) run() {
 	}
 }
 
-func (w *Webhook) send(event string, s jobs.Snapshot, attempted func(context.Context)) {
+func (w *Webhook) send(event, host string, s jobs.Snapshot, attempted func(context.Context)) {
 	body, err := json.Marshal(Payload{
 		Event:     event,
 		JobID:     s.JobID,
 		Workspace: s.Workspace,
+		Host:      host,
 		Operation: s.Operation,
 		Phase:     s.Phase,
 		State:     s.State,

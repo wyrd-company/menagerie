@@ -38,6 +38,7 @@ var statusOf = map[string]int{
 	"job-not-found":          http.StatusNotFound,
 	"workspace-exists":       http.StatusConflict,
 	"workspace-busy":         http.StatusConflict,
+	"host-lacks-credential":  http.StatusConflict,
 	// The host and the controller do not agree on the workspace, also once the command was
 	// made anew. It reaches a manager only then.
 	agentprotocol.KindAssignmentOutdated: http.StatusConflict,

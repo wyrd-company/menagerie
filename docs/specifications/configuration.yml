@@ -125,9 +125,9 @@ description: >-
   that receives one JSON POST for each job that ends `failed`, timed-out
   jobs included. With `long-running`, a duration, it also receives one
   alert when a job's running time passes it. The body is
-  `{"event": "job-failed" | "job-long-running", "jobId", "workspace",
+  `{"event": "job-failed" | "job-long-running", "jobId", "workspace", "host",
   "operation", "phase", "state", "error": {"kind", "message"} | null,
-  "console"}`, where `console` is the browser address of the job's
+  "console"}`. The `host` is the workspace host's name. The `console` is the browser address of the job's
   console: the origin of `oidc.redirect-url` followed by `/?job={id}` for
   start, stop, rebuild, commit, apply-branch, apply-policies and delete, `/create?job={id}` for create and
   `/workspaces/{name}/upgrade?job={id}` for upgrade. Alerts wait in one

@@ -50,6 +50,7 @@ describe("a commit job", () => {
                     template: null,
                     backupRepository: null,
                     appliedVersion: null,
+                    host: { name: "local", connected: true, reportedAt: null },
                     appliedCommit: null,
                     needsUpgrade: false,
                     name: "sample",

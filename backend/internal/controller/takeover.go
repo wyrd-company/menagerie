@@ -285,21 +285,17 @@ func (c *Controller) offersOf(ctx context.Context, s *agentsession.Session) offe
 	return offers{asked: true, answer: answer}
 }
 
-// has says whether the host offers a credential. What it cannot say is not that it does not.
-func (o offers) has(of store.Credential) (has bool, problem string) {
+// lacks says that the host does not offer a credential, or why it could not say so.
+func (o offers) lacks(of store.Credential) (lacks bool, unsaid string) {
 	switch {
 	case !o.asked:
 		return false, "the host has not said yet which credentials it offers"
 	case o.problem != "":
 		return false, o.problem
-	case of.App != "":
-		return slices.ContainsFunc(o.answer.GitHubApps, func(a agentprotocol.GitHubAppChoice) bool { return strings.EqualFold(a.Name, of.App) }), ""
-	case slices.ContainsFunc(o.answer.SSHKeys, func(k agentprotocol.SSHKeyChoice) bool { return k.PublicKey == of.Key }):
-		return true, ""
-	case o.answer.SSHAgent != nil:
+	case of.Key != "" && o.answer.SSHAgent != nil:
 		return false, "the host could not list its SSH keys: " + *o.answer.SSHAgent
 	}
-	return false, ""
+	return gitcreds.Lacks(o.answer, of), ""
 }
 
 // settleOffer takes an offer unless it has to wait, and records which. taken are the names that
@@ -363,10 +359,10 @@ func lacks(tx *store.Tx, p agentprotocol.TakeOver, offers offers) (out []store.L
 		if of.IsZero() {
 			return
 		}
-		switch has, unsaid := offers.has(of); {
+		switch lacks, unsaid := offers.lacks(of); {
 		case unsaid != "":
 			problem = unsaid
-		case !has:
+		case lacks:
 			out = append(out, store.LackedCredential{Kind: kind, Name: name, Credential: of})
 		}
 	}

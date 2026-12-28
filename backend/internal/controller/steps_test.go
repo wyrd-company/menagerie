@@ -224,8 +224,8 @@ func TestAnOutdatedReplyComesAsTheSessionEnds(t *testing.T) {
 // overdue counts the alerts of jobs that ran for long.
 type overdue struct{ n int }
 
-func (*overdue) JobFailed(jobs.Snapshot, func(context.Context))        {}
-func (o *overdue) JobLongRunning(jobs.Snapshot, func(context.Context)) { o.n++ }
+func (*overdue) JobFailed(string, jobs.Snapshot, func(context.Context))        {}
+func (o *overdue) JobLongRunning(string, jobs.Snapshot, func(context.Context)) { o.n++ }
 
 // TestATimerThatComesAsTheHostGoesDecidesNothing has the time of a job pass as its
 // session ends, before the cut has stopped the timer, and again when the host is there.

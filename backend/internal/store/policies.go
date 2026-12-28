@@ -139,7 +139,13 @@ func (t *Tx) Selection(name string) (Selection, error) {
 // new required or group memberships need to be inside the current grant.
 // Required policies propagate to every selection, including no-folder and
 // being-created workspaces; removing a requirement retains each selection.
-func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, allowed []string) (saved PolicySettings, err error) {
+func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, allowed []string) (PolicySettings, error) {
+	saved, _, err := s.SavePolicySettingsWithChanges(ctx, next, allowed)
+	return saved, err
+}
+
+// SavePolicySettingsWithChanges also returns the workspace names whose selection changed.
+func (s *Store) SavePolicySettingsWithChanges(ctx context.Context, next PolicySettings, allowed []string) (saved PolicySettings, workspaces []string, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		old, e := t.PolicySettings()
 		if e != nil {
@@ -232,7 +238,7 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 		if e := CheckAllowed(added, allowed); e != nil {
 			return e
 		}
-		if e := t.require(next.Required); e != nil {
+		if workspaces, e = t.require(next.Required); e != nil {
 			return e
 		}
 		next.Revision++
@@ -244,16 +250,18 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 		saved = next
 		return e
 	})
-	return saved, err
+	slices.Sort(workspaces)
+	return saved, workspaces, err
 }
 
-// require has policies join every selection that lacks them.
-func (t *Tx) require(policies []string) error {
+// require has policies join every selection that lacks them, and returns the workspaces whose
+// selection is another one since.
+func (t *Tx) require(policies []string) (workspaces []string, err error) {
 	changed := map[string]bool{}
 	for _, p := range policies {
 		names, err := t.names(`SELECT name FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, name := range names {
 			changed[name] = true
@@ -261,13 +269,14 @@ func (t *Tx) require(policies []string) error {
 		// A revision changes only when the selection changes, once per settings
 		// save even when several required policies are added.
 		if _, err := t.exec(`INSERT INTO workspace_policies (workspace, policy) SELECT name, ? FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p, p); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for name := range changed {
+		workspaces = append(workspaces, name)
 		if _, err := t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return workspaces, nil
 }

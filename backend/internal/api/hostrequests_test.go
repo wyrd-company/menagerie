@@ -872,7 +872,7 @@ func TestACreateIsForTheHostThatItNames(t *testing.T) {
 	refuses("third", `,"host":"z-host"`, 404, "unknown-host", `no approved host is called "z-host"`)
 
 	other := jobs.NewManager(context.Background(), jobs.Options{})
-	stop, _ := connectAgent(t, c, "z-host", agent.Options{HostRequests: agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}}, Jobs: other, Operations: creates("z-host")}, nil, nil)
+	stop, _ := connectAgent(t, c, "z-host", agent.Options{HostRequests: agent.HostRequests{Credentials: fixtureJobCredentials(), Policies: &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}}, Jobs: other, Operations: creates("z-host")}, nil, nil)
 	if err := f.data.AddHost(t.Context(), "away"); err != nil {
 		t.Fatal(err)
 	}
@@ -914,7 +914,7 @@ func TestAHostsOwnWyrwoodDecidesForIt(t *testing.T) {
 		t.Helper()
 		manager := jobs.NewManager(context.Background(), jobs.Options{})
 		managers = append(managers, manager)
-		connectAgent(t, c, name, agent.Options{HostRequests: agent.HostRequests{Policies: policies}, Jobs: manager, Operations: runs()}, nil, nil)
+		connectAgent(t, c, name, agent.Options{HostRequests: agent.HostRequests{Credentials: fixtureJobCredentials(), Policies: policies}, Jobs: manager, Operations: runs()}, nil, nil)
 	}
 	create := func(name, host, policies string, status int, kind, message string) {
 		t.Helper()

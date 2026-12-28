@@ -14,6 +14,8 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"slices"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
@@ -173,9 +175,14 @@ type activeJob struct {
 	State     jobs.State `json:"state"`
 }
 
+type workspaceHost struct {
+	Name       string     `json:"name"`
+	Connected  bool       `json:"connected"`
+	ReportedAt *time.Time `json:"reportedAt"`
+}
+
 type workspaceRow struct {
-	// host is the one that has the workspace.
-	host              string
+	Host              workspaceHost       `json:"host"`
 	Policies          []string            `json:"policies"`
 	SelectionRevision int64               `json:"selectionRevision"`
 	AppliedRevision   *int64              `json:"appliedRevision"`
@@ -219,19 +226,28 @@ func rootUsable(tx *store.Tx, host string) error {
 // listWorkspaces lists each workspace as its host last reported it: those with a
 // folder, joined to their container, and those whose folder is gone and for which the host
 // still holds a name or a key, as no-folder. A create that made no folder yet is not
-// one of them. While the only host cannot say, because its workspace root cannot be used or
-// Docker Engine does not answer, neither can the list. One of several does not keep the
-// others from being listed: its workspaces are as it last said.
+// one of them. A connected single host still reports root and Docker errors. An away
+// host and a troubled host among several are shown with what they last said.
 func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	rows := []workspaceRow{}
 	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
 		rows = rows[:0]
-		hosts, err := tx.Hosts()
+		hosts, err := tx.AllEnrolled()
 		if err != nil {
 			return err
 		}
-		if len(hosts) == 1 {
-			if err := rootUsable(tx, hosts[0]); err != nil {
+		connected := s.opts.Hosts.Hosts()
+		byName := make(map[string]workspaceHost, len(hosts))
+		for _, h := range hosts {
+			info := workspaceHost{Name: h.Name, Connected: slices.Contains(connected, h.Name)}
+			if !h.ReportedAt.IsZero() {
+				info.ReportedAt = &h.ReportedAt
+			}
+			byName[h.Name] = info
+		}
+		singleConnected := len(hosts) == 1 && byName[hosts[0].Name].Connected
+		if singleConnected {
+			if err := rootUsable(tx, hosts[0].Name); err != nil {
 				return err
 			}
 		}
@@ -244,7 +260,7 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, name := range names {
-			row, there, err := rowOf(tx, name, settings, len(hosts) == 1)
+			row, there, err := rowOf(tx, name, settings, byName, singleConnected)
 			if err != nil {
 				return err
 			}
@@ -263,9 +279,8 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]workspaceRow{"workspaces": rows})
 }
 
-// rowOf is a workspace of the list. It is false for one that its host has nothing of. alone
-// says that there is no other host.
-func rowOf(tx *store.Tx, name string, settings store.PolicySettings, alone bool) (row workspaceRow, there bool, err error) {
+// rowOf returns false for a workspace its host has never reported.
+func rowOf(tx *store.Tx, name string, settings store.PolicySettings, hosts map[string]workspaceHost, singleConnected bool) (row workspaceRow, there bool, err error) {
 	host, err := tx.Host(name)
 	if err != nil {
 		return row, false, err
@@ -274,13 +289,13 @@ func rowOf(tx *store.Tx, name string, settings store.PolicySettings, alone bool)
 	if err != nil || !there {
 		return row, false, err
 	}
-	if report.Silent && alone {
+	if report.Silent && singleConnected {
 		return row, false, errDockerUnavailable(host)
 	}
 	if report.State == "" {
 		return row, false, nil // Its host has never said.
 	}
-	row = workspaceRow{host: host, Name: name, State: report.State, ContainerID: optional(report.ContainerID)}
+	row = workspaceRow{Host: hosts[host], Name: name, State: report.State, ContainerID: optional(report.ContainerID)}
 	last, err := tx.AppliedVersion(name)
 	if err != nil {
 		return row, false, err
@@ -331,7 +346,7 @@ func optional(s string) *string {
 
 // withJob names the workspace's unfinished job on its row.
 func (s *Server) withJob(row workspaceRow) workspaceRow {
-	if snap, ok := s.opts.Hosts.Active(row.host, row.Name); ok {
+	if snap, ok := s.opts.Hosts.Active(row.Host.Name, row.Name); ok {
 		row.ActiveJob = &activeJob{JobID: snap.JobID, Operation: snap.Operation, State: snap.State}
 	}
 	return row
@@ -394,6 +409,15 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Host, asked.Host = host, host
+		// The prepare transaction checks the root again before reserving the name.
+		if !slices.Contains(s.opts.Hosts.Hosts(), host) {
+			s.writeRequestError(w, controller.ErrOffline)
+			return
+		}
+		if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return rootUsable(tx, host) }); err != nil {
+			s.writeRequestError(w, err)
+			return
+		}
 		allowed, err := s.createPolicies(r.Context(), req)
 		if err != nil {
 			s.writeRequestError(w, err)

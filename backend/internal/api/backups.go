@@ -41,6 +41,7 @@ type BackupRepository struct {
 	Credential *BackupCredential `json:"credential"`
 	// Workspaces are the workspaces that back up to it.
 	Workspaces []string `json:"workspaces"`
+	UnusableOn []string `json:"unusableOn"`
 }
 
 // BackupCredential is a backup repository's credential: a GitHub App by
@@ -87,8 +88,8 @@ type backupRepositoryRef struct {
 	URL  string `json:"url"`
 }
 
-func backupRepositoryOf(r store.BackupRepository) BackupRepository {
-	out := BackupRepository{ID: r.ID, Name: r.Name, URL: backuprepos.PublicURL(r.URL), Credential: credentialOf(r.Credential), Workspaces: r.Workspaces}
+func (s *Server) backupRepositoryOf(r store.BackupRepository) BackupRepository {
+	out := BackupRepository{ID: r.ID, Name: r.Name, URL: backuprepos.PublicURL(r.URL), Credential: credentialOf(r.Credential), Workspaces: r.Workspaces, UnusableOn: s.opts.Hosts.UnusableOn(r.Credential)}
 	if out.Workspaces == nil {
 		out.Workspaces = []string{}
 	}
@@ -103,7 +104,7 @@ func (s *Server) listBackupRepositories(w http.ResponseWriter, r *http.Request) 
 	}
 	out := make([]BackupRepository, 0, len(registered))
 	for _, b := range registered {
-		out = append(out, backupRepositoryOf(b))
+		out = append(out, s.backupRepositoryOf(b))
 	}
 	writeJSON(w, http.StatusOK, map[string][]BackupRepository{"backupRepositories": out})
 }
@@ -138,11 +139,11 @@ func (s *Server) registerBackupRepository(w http.ResponseWriter, r *http.Request
 	}
 	if req.Check {
 		// The checks passed; nothing was stored.
-		writeJSON(w, http.StatusOK, backupRepositoryOf(registered))
+		writeJSON(w, http.StatusOK, s.backupRepositoryOf(registered))
 		return
 	}
 	w.Header().Set("Location", "/api/backup-repositories/"+registered.ID)
-	writeJSON(w, http.StatusCreated, backupRepositoryOf(registered))
+	writeJSON(w, http.StatusCreated, s.backupRepositoryOf(registered))
 }
 
 // setBackupCredential changes a backup repository's credential once its
@@ -173,12 +174,12 @@ func (s *Server) setBackupCredential(w http.ResponseWriter, r *http.Request) {
 		writeBackupError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, backupRepositoryOf(changed))
+	writeJSON(w, http.StatusOK, s.backupRepositoryOf(changed))
 }
 
 // listCredentials answers the credentials a backup repository can name:
-// the configured GitHub Apps, and the keys the SSH agent offers, or why it
-// listed none.
+// the configured GitHub Apps and the keys the SSH agent offers, or why it
+// listed none. Hosts whose replies are missing are listed separately.
 func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 	type app struct {
 		agentprotocol.GitHubAppChoice
@@ -189,20 +190,26 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 		Hosts []string `json:"hosts"`
 	}
 	out := struct {
-		GitHubApps []app   `json:"githubApps"`
-		SSHKeys    []key   `json:"sshKeys"`
-		SSHAgent   *string `json:"sshAgent"`
-	}{GitHubApps: []app{}, SSHKeys: []key{}}
+		GitHubApps    []app    `json:"githubApps"`
+		SSHKeys       []key    `json:"sshKeys"`
+		SSHAgent      *string  `json:"sshAgent"`
+		UnavailableOn []string `json:"unavailableOn"`
+	}{GitHubApps: []app{}, SSHKeys: []key{}, UnavailableOn: []string{}}
 	apps, keys := map[[2]string]int{}, map[string]int{}
-	for _, host := range s.opts.Hosts.Hosts() {
-		choices, err := s.opts.Hosts.Credentials(r.Context(), host)
-		if errors.Is(err, controller.ErrOffline) {
+	var failure error
+	answered := false
+	for _, answer := range hostAnswers(s.opts.Hosts.Hosts(), func(host string) (controller.HostReply[agentprotocol.CredentialsResult], error) {
+		return s.opts.Hosts.Credentials(r.Context(), host)
+	}) {
+		if answer.err != nil || !answer.result.Current(s.opts.Hosts) {
+			out.UnavailableOn = append(out.UnavailableOn, answer.host)
+			if failure == nil && answer.err != nil && !errors.Is(answer.err, controller.ErrOffline) {
+				failure = answer.err
+			}
 			continue
 		}
-		if err != nil {
-			writeHostError(w, err)
-			return
-		}
+		answered = true
+		host, choices := answer.host, answer.result.Result
 		for _, a := range choices.GitHubApps {
 			id := [2]string{strings.ToLower(a.Name), a.Server}
 			idx, ok := apps[id]
@@ -211,7 +218,7 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 				apps[id] = idx
 				out.GitHubApps = append(out.GitHubApps, app{GitHubAppChoice: a})
 			}
-			out.GitHubApps[idx].Hosts = append(out.GitHubApps[idx].Hosts, host)
+			out.GitHubApps[idx].Hosts = addUnique(out.GitHubApps[idx].Hosts, host)
 		}
 		for _, k := range choices.SSHKeys {
 			idx, ok := keys[k.PublicKey]
@@ -220,11 +227,15 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 				keys[k.PublicKey] = idx
 				out.SSHKeys = append(out.SSHKeys, key{SSHKeyChoice: k})
 			}
-			out.SSHKeys[idx].Hosts = append(out.SSHKeys[idx].Hosts, host)
+			out.SSHKeys[idx].Hosts = addUnique(out.SSHKeys[idx].Hosts, host)
 		}
 		if out.SSHAgent == nil {
 			out.SSHAgent = choices.SSHAgent
 		}
+	}
+	if !answered && failure != nil {
+		writeHostError(w, failure)
+		return
 	}
 	if len(out.SSHKeys) > 0 {
 		out.SSHAgent = nil

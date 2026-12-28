@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -161,6 +162,51 @@ func TestATakeoverIsShownAndConfirmedThroughTheAPI(t *testing.T) {
 		`"nameTaken":[{"name":"alpha","host":"local"}],"confirmed":false,"lacksCredentials":[{"kind":"template","name":"Sample","credential":{"githubApp":"example-org"}}],"problem":null}`; waits != want {
 		t.Errorf("the takeover is\n%s\nnot\n%s", waits, want)
 	}
+	// The lists that a manager chooses from count the host as any that is connected: who offers which
+	// credential, which registrations it cannot use, and which policies it cannot grant. They say
+	// what has to change for the offer to go on.
+	if err := f.data.Update(t.Context(), func(tx *store.Tx) error { return tx.SetCreateSelection("alpha", []string{"base"}, []string{"base"}) }); err != nil {
+		t.Fatal(err)
+	}
+	listed := func(unusable ...string) {
+		t.Helper()
+		var offered struct {
+			GitHubApps []struct {
+				Name  string
+				Hosts []string
+			}
+			UnavailableOn []string
+		}
+		var templates struct {
+			Templates []struct{ UnusableOn []string }
+		}
+		var policies struct {
+			Policies []struct {
+				Name         string
+				NotGrantedOn []string
+			}
+			UnavailableOn []string
+		}
+		for path, into := range map[string]any{"/api/credentials": &offered, "/api/templates": &templates, "/api/policies": &policies} {
+			if resp, body := f.do(t, http.MethodGet, path, ""); resp.StatusCode != 200 || json.Unmarshal(body, into) != nil {
+				t.Fatalf("%s: %d %s", path, resp.StatusCode, body)
+			}
+		}
+		of := map[string][]string{}
+		for _, a := range offered.GitHubApps {
+			of[a.Name] = a.Hosts
+		}
+		if !slices.Equal(of["office"], []string{"office"}) || !slices.Equal(of["example-org"], []string{"local"}) || len(offered.UnavailableOn) != 0 {
+			t.Errorf("the hosts offer %+v", offered)
+		}
+		if len(templates.Templates) != 1 || !slices.Equal(templates.Templates[0].UnusableOn, unusable) {
+			t.Errorf("the templates are %+v, not unusable on %v", templates.Templates, unusable)
+		}
+		if len(policies.Policies) != 1 || !slices.Equal(policies.Policies[0].NotGrantedOn, []string{"local", "office"}) || len(policies.UnavailableOn) != 0 {
+			t.Errorf("the policies are %+v", policies)
+		}
+	}
+	listed("office")
 	refused := func(method, path, body string, status int, kind, message string) {
 		t.Helper()
 		resp, got := f.do(t, method, path, body)
@@ -192,11 +238,12 @@ func TestATakeoverIsShownAndConfirmedThroughTheAPI(t *testing.T) {
 	}
 	accepted()
 	o.takeover(schema, func(of map[string]any) bool { return of["state"] == "waiting" && of["confirmed"] == true })
-	// A manager gives the template a credential that both hosts offer.
+	// A manager gives the template a credential that this host offers.
 	if _, err := f.data.SetTemplateCredential(t.Context(), "sample", store.Credential{App: "office"}, nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	done := o.takeover(schema, func(of map[string]any) bool { return of["state"] == "done" })
+	listed("local")
 	at := decode[struct{ At time.Time }](t, []byte(done)).At
 	if want := `{"state":"done","offerId":"cccccccccccccccccccccccccccccccc","at":"` + at.Format(time.RFC3339Nano) + `","workspaces":["billing"],"replaced":[],"unfinishedCreates":[],"templates":[],"backupRepositories":["Office backups"],"policySettings":false,` +
 		`"nameTaken":[{"name":"alpha","host":"local"}],"kept":[{"kind":"policy-settings","name":"Policy settings","message":"The policy settings stay as they were here, because other hosts have workspaces here. This host had the required policies office."},` +

@@ -121,7 +121,7 @@ alerts:
   long-running: 45m
 ```
 
-Each alert posts JSON with `event` (`job-failed` or `job-long-running`), `jobId`, `workspace`, `operation`, `phase`, `state`, `error`, and `console` (linking to the job console at the origin of `oidc.redirect-url`). Menagerie attempts delivery once with a 10-second timeout, refuses redirects, buffers up to 64 alerts in order, and never logs the webhook URL.
+Each alert posts JSON with `event` (`job-failed` or `job-long-running`), `jobId`, `workspace`, `host` (the workspace host's name), `operation`, `phase`, `state`, `error`, and `console` (linking to the job console at the origin of `oidc.redirect-url`). Menagerie attempts delivery once with a 10-second timeout, refuses redirects, buffers up to 64 alerts in order, and never logs the webhook URL.
 
 ## Configure automatic commits, template checks, and workspace sockets
 

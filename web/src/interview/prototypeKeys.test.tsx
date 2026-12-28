@@ -98,6 +98,7 @@ describe.each(names)("a workspace or state named %s", (name) => {
                     template: null,
                     backupRepository: null,
                     appliedVersion: null,
+                    host: { name: "local", connected: true, reportedAt: null },
                     appliedCommit: null,
                     needsUpgrade: false,
                   },

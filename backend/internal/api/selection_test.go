@@ -220,6 +220,9 @@ func TestSettingsApplySkipsWorkspacesWithNoFolder(t *testing.T) {
 	if response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
 	}
+	if !await(func() bool { return len(f.manager.List()) >= 3 }) {
+		t.Fatal("settings did not start applying to all three workspaces")
+	}
 	f.settle(t)
 	jobs := f.manager.List()
 	if len(jobs) != 3 {
