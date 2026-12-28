@@ -44,7 +44,7 @@ The request blocks until the commit and backup job finishes (bounded by `job-lim
 
 Socket refusals return `{"error":{"kind",...}}` without free-form error text:
 
-- **`409 Conflict` (`workspace-busy`):** another job holds the workspace slot (`activeJobId` identifies it). Wait and retry later.
+- **`409 Conflict` (`workspace-busy`):** another job holds the workspace slot (`activeJobId` identifies it), or, without `activeJobId`, Menagerie restarted while it moved the workspace's backups and does not know yet where they go, or it cannot use its workspace root now. Wait and retry later.
 - **`429 Too Many Requests` (`rate-limited`):** the workspace committed within `workspace-socket.min-interval`. Read the `Retry-After` HTTP header (or `error.retryAfterSeconds`) and wait that many seconds before retrying.
 - **`503 Service Unavailable` (`shutting-down`):** Menagerie is stopping. If `error.jobId` is present, a commit job had already started before shutdown; retry once Menagerie is back.
 - **`400 Bad Request` (`invalid-message` / `invalid-request`):** message is blank, exceeds 4096 UTF-8 bytes, contains a NUL byte, or body exceeds 16 KiB.

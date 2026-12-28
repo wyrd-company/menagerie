@@ -36,7 +36,7 @@ paths:
         state, and every workspace whose folder is gone that still holds a container name or a Xolotl key.
       responses:
         "200":
-          description: Workspaces sorted by name.
+          description: Workspaces sorted by name, with their last reports while a host is away.
           content:
             application/json:
               schema:
@@ -415,7 +415,8 @@ paths:
         Lists the versions of the template's repository, which replace its
         found versions. A failed check, an unreachable template service
         included, keeps them and is recorded in lastCheck; the answer is
-        200 either way.
+        200 either way. If no connected host can run the check, the
+        service answers 503 host-unavailable and keeps the last check record.
       responses:
         "200":
           description: The template, with its check's record in lastCheck.
@@ -426,6 +427,8 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
         "500":
+          $ref: "#/components/responses/Error"
+        "503":
           $ref: "#/components/responses/Error"
   /api/backup-repositories:
     get:
@@ -481,6 +484,8 @@ paths:
         "422":
           $ref: "#/components/responses/Error"
         "500":
+          $ref: "#/components/responses/Error"
+        "503":
           $ref: "#/components/responses/Error"
   /api/backup-repositories/{id}:
     parameters:
@@ -546,28 +551,31 @@ paths:
           $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /api/credentials:
     get:
       operationId: listCredentials
-      summary: The credentials a backup repository can name.
+      summary: The credential choices the connected hosts offer.
       responses:
         "200":
           description: >-
-            The configured GitHub Apps, in configuration order, and the SSH
-            keys Wyrwood's agent offers, in the agent's order, without
-            provisioning's operator key.
+            The connected hosts' configured GitHub Apps and SSH key choices,
+            without provisioning's operator keys. Each choice names the hosts
+            that offer it. `unavailableOn` names connected hosts whose replies
+            could not be used.
           content:
             application/json:
               schema:
                 type: object
-                required: [githubApps, sshKeys, sshAgent]
+                required: [githubApps, sshKeys, sshAgent, unavailableOn]
                 additionalProperties: false
                 properties:
                   githubApps:
                     type: array
                     items:
                       type: object
-                      required: [name, server]
+                      required: [name, server, hosts]
                       additionalProperties: false
                       properties:
                         name:
@@ -575,11 +583,15 @@ paths:
                         server:
                           type: string
                           description: The App's GitHub server origin; it serves https URLs {server}/{owner}/{repository}.
+                        hosts:
+                          type: array
+                          items:
+                            type: string
                   sshKeys:
                     type: array
                     items:
                       type: object
-                      required: [name, fingerprint, publicKey]
+                      required: [name, fingerprint, publicKey, hosts]
                       additionalProperties: false
                       properties:
                         name:
@@ -591,17 +603,159 @@ paths:
                         publicKey:
                           type: string
                           description: The public key in authorized-keys form with no comment, the line a Git host takes as a deploy key.
+                        hosts:
+                          type: array
+                          items:
+                            type: string
                   sshAgent:
-                    description: Null when the agent listed its keys, else why it listed none.
+                    description: The first SSH agent error, in host name order, when no host offers keys, or null.
                     oneOf:
                       - type: "null"
                       - type: string
+                  unavailableOn:
+                    type: array
+                    description: In name order, hosts that were connected when asked but whose credential reply timed out or could no longer be used. See GET /api/hosts for hosts already away.
+                    items:
+                      type: string
+        "500":
+          $ref: "#/components/responses/Error"
+        "503":
+          description: No host answered successfully and a connected host did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /api/hosts:
+    get:
+      operationId: listHosts
+      summary: The hosts, connected or not, and the keys of agents that wait for an approval.
+      responses:
+        "200":
+          description: >-
+            Both lists are in the order of the hosts' names. No host is asked
+            for this: each is as it last reported, and what it has never said
+            is null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [controllerHostKey, hosts, pending]
+                additionalProperties: false
+                properties:
+                  controllerHostKey:
+                    type: string
+                    description: The SHA256 fingerprint of the controller's host key, which each agent's configuration names.
+                  hosts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Host"
+                  pending:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PendingHost"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/hosts/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: removeHost
+      summary: >-
+        Remove a host that has no workspace, connected or not. Its key is
+        unknown then, as before its approval.
+      responses:
+        "204":
+          description: Removed, or no host has the name.
+        "409":
+          description: >-
+            `host-in-use`: the host has a workspace, one that is being created
+            included, or it is that of the agent in the controller's process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/hosts/{name}/approvals:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: approveHost
+      summary: >-
+        Approve a pending key for the host's name. When a host has the name,
+        the key replaces the one that it had, and the host keeps its workspaces.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              additionalProperties: false
+              properties:
+                fingerprint:
+                  type: string
+                  description: The key's fingerprint as the list has it. Compare it with the one in the agent's log first.
+      responses:
+        "204":
+          description: Approved, or the host has the key already.
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          description: "`unknown-host`: no such key is pending for the name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "`host-in-use`: the name is that of the host of the agent in the controller's process, which has no key."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/hosts/{name}/approvals/{fingerprint}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: fingerprint
+        in: path
+        required: true
+        description: The key's fingerprint, percent-encoded, because it can have a slash.
+        schema:
+          type: string
+    delete:
+      operationId: rejectHost
+      summary: >-
+        Reject a pending key. An agent that goes on dialing with it is pending
+        again within a minute.
+      responses:
+        "204":
+          description: Rejected, or the key was not pending.
+        "404":
+          description: "`unknown-host`: the key is not pending, because it is approved for the host."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "500":
           $ref: "#/components/responses/Error"
   /api/jobs:
     get:
       operationId: listJobs
-      summary: Every job of this process, newest first.
+      summary: Every job of this process and of the connected hosts, newest first.
       responses:
         "200":
           description: Jobs.
@@ -642,8 +796,12 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
         "409":
+          description: Includes host-lacks-credential when the job's host says it does not offer a needed credential.
           $ref: "#/components/responses/Error"
         "422":
+          $ref: "#/components/responses/Error"
+        "500":
+          description: Includes workspace-root-unreadable when the job's host cannot use its workspace root.
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
@@ -670,7 +828,7 @@ paths:
       summary: Answer the current batch of an interview job.
       description: >-
         Accepted only while the job is waiting-for-answers, one answer at a
-        time. The body carries the whole session and has no size bound. The reply is also appended to the job as an interview event.
+        time. The body carries the whole session. Its only bound is the 64 MiB of a message to the workspace's host, past which it is refused as `answer-too-large` and the job keeps waiting. The reply is also appended to the job as an interview event.
         A template service refusal keeps its status and kind and the job
         keeps waiting.
       requestBody:
@@ -691,6 +849,8 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
         "409":
+          $ref: "#/components/responses/Error"
+        "413":
           $ref: "#/components/responses/Error"
         "422":
           $ref: "#/components/responses/Error"
@@ -717,6 +877,9 @@ paths:
           description: The job is not a create waiting for answers (job-not-waiting).
           $ref: "#/components/responses/Error"
         "500":
+          $ref: "#/components/responses/Error"
+        "503":
+          description: The workspace's host is not connected (host-offline).
           $ref: "#/components/responses/Error"
   /api/jobs/{id}/events:
     parameters:
@@ -827,10 +990,12 @@ components:
           minimum: 0
     Policies:
       type: object
-      required: [grant, policies, settings]
+      required: [grant, policies, settings, unavailableOn]
       additionalProperties: false
       properties:
         grant:
+          description: >-
+            The combined grant of hosts that answered. Null when no host that answered has Wyrwood. GET /api/hosts shows which hosts are connected if no host answered.
           oneOf:
             - type: "null"
             - type: object
@@ -853,7 +1018,7 @@ components:
           type: array
           items:
             type: object
-            required: [name, valueNames, inGrant]
+            required: [name, valueNames, inGrant, notGrantedOn]
             additionalProperties: false
             properties:
               name:
@@ -864,13 +1029,37 @@ components:
                   type: string
               inGrant:
                 type: boolean
+                description: At least one connected host's grant includes the policy.
+              notGrantedOn:
+                type: array
+                description: Hosts that answered whose grant does not include the policy.
+                items:
+                  type: string
         settings:
           $ref: "#/components/schemas/PolicySettings"
+        unavailableOn:
+          type: array
+          description: In name order, hosts that were connected when asked but whose grant could not be read.
+          items:
+            type: string
     Workspace:
       type: object
-      required: [name, state, containerId, activeJob, policies, needsChoice, selectionRevision, appliedRevision, applyFailure, selectionImported, xolotlKey, template, backupRepository, appliedVersion, appliedCommit, needsUpgrade]
+      required: [name, host, state, containerId, activeJob, policies, needsChoice, selectionRevision, appliedRevision, applyFailure, selectionImported, xolotlKey, template, backupRepository, appliedVersion, appliedCommit, needsUpgrade]
       additionalProperties: false
       properties:
+        host:
+          type: object
+          required: [name, connected, reportedAt]
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+            connected:
+              type: boolean
+            reportedAt:
+              type: [string, "null"]
+              format: date-time
+              description: When the controller last received this host's inventory or a workspace report.
         policies:
           $ref: "#/components/schemas/PolicyNames"
         selectionRevision:
@@ -975,7 +1164,7 @@ components:
           format: date-time
     Template:
       type: object
-      required: [id, name, address, currentVersion, runnerImage, credential, workspaces, newestVersion, versions, currentMoved, lastCheck]
+      required: [id, name, address, currentVersion, runnerImage, credential, workspaces, unusableOn, newestVersion, versions, currentMoved, lastCheck]
       additionalProperties: false
       properties:
         id:
@@ -1006,6 +1195,12 @@ components:
         workspaces:
           type: array
           description: The names of the workspaces that use it.
+          items:
+            type: string
+        unusableOn:
+          type: array
+          description: >-
+            Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration.
           items:
             type: string
         newestVersion:
@@ -1054,7 +1249,7 @@ components:
                       enum: [template-not-found, template-resolve-failed, invalid-address, template-service-unavailable]
     BackupRepository:
       type: object
-      required: [id, name, url, credential, workspaces]
+      required: [id, name, url, credential, workspaces, unusableOn]
       additionalProperties: false
       properties:
         id:
@@ -1073,6 +1268,12 @@ components:
             chooses: the first GitHub App whose server holds an https URL,
             and every key the SSH agent offers for an SSH URL.
           $ref: "#/components/schemas/RecordedCredential"
+        unusableOn:
+          type: array
+          description: >-
+            Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration.
+          items:
+            type: string
         workspaces:
           type: array
           description: The workspaces that back up to it, in name order.
@@ -1204,6 +1405,15 @@ components:
           enum: [start, stop, rebuild, create, upgrade, commit, apply-branch, delete, apply-policies, move-backup]
         workspace:
           type: string
+        host:
+          type: string
+          description: >-
+            Create only: the name of the approved host on which the workspace is
+            created. Absent, it is the only approved host, and the create is
+            refused as invalid-request when none or several are approved. An
+            empty text counts as absent. A name
+            that no approved host has is unknown-host, and a host that is not
+            connected host-offline, both before any job.
         policies:
           $ref: "#/components/schemas/PolicyNames"
           description: Create only. Group choices and ordinary policies; absent is empty. Required policies are added by Menagerie.
@@ -1301,6 +1511,7 @@ components:
           type: string
           examples:
             - timed-out
+            - agent-restarted
             - operation-failed
             - initialize-command-failed
             - registry-credentials-unavailable
@@ -1331,6 +1542,7 @@ components:
             - not-applicable
             - apply-failed
             - delete-unfinished
+            - workspace-root-unreadable
         message:
           type: string
     StateEvent:
@@ -1443,6 +1655,110 @@ components:
           type: array
           items:
             type: string
+    Host:
+      type: object
+      required:
+        - name
+        - fingerprint
+        - connected
+        - reportedAt
+        - updateNeeded
+        - menagerieVersion
+        - architecture
+        - freeBytes
+        - credentials
+        - workspaces
+        - nameTaken
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        fingerprint:
+          type: [string, "null"]
+          description: The SHA256 fingerprint of the key that is approved for the host, null for the host of the agent in the controller's process, which needs none, also once that process has no agent any more.
+        connected:
+          type: boolean
+        reportedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the host last reported what it has, by the controller's clock.
+        updateNeeded:
+          type: boolean
+          description: The host's agent speaks another version of the protocol than the controller, so it is not connected. Its workspaces run and are backed up.
+        menagerieVersion:
+          type: [string, "null"]
+        architecture:
+          type: [string, "null"]
+          examples: [amd64, arm64]
+        freeBytes:
+          type: [integer, "null"]
+          format: int64
+          description: The free space of the workspace root's file system.
+        credentials:
+          description: >-
+            What the host offers, as it last answered. It is null after the
+            controller started, or once another key was approved for the host,
+            until the host has connected.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [githubApps, sshKeys, sshAgent]
+              additionalProperties: false
+              properties:
+                githubApps:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, server]
+                    additionalProperties: false
+                    properties:
+                      name:
+                        type: string
+                      server:
+                        type: string
+                sshKeys:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, fingerprint, publicKey]
+                    additionalProperties: false
+                    properties:
+                      name:
+                        type: string
+                      fingerprint:
+                        type: string
+                      publicKey:
+                        type: string
+                sshAgent:
+                  type: [string, "null"]
+                  description: Why the host could not list its SSH keys, or null.
+        workspaces:
+          type: array
+          description: The names of its workspaces, those that are being created there included.
+          items:
+            type: string
+        nameTaken:
+          type: array
+          description: The names of its folders whose name a workspace of another host has. They are left as they are, and are neither committed nor backed up.
+          items:
+            type: string
+    PendingHost:
+      type: object
+      required: [name, fingerprint, address, replaces]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: The name that the agent gives its host.
+        fingerprint:
+          type: string
+          description: The SHA256 fingerprint of its key. The agent's log has the same one.
+        address:
+          type: string
+          description: Where the agent last dialed from.
+        replaces:
+          type: boolean
+          description: A host has the name. An approval replaces its key, and gives its workspaces to this agent.
     ErrorEnvelope:
       type: object
       required: [error]
@@ -1479,6 +1795,8 @@ components:
                 - backup-repository-check-failed
                 - backup-repository-exists
                 - backup-repository-in-use
+                - unknown-host
+                - host-in-use
                 - template-not-registered
                 - version-not-newer
                 - upgrade-not-needed
@@ -1489,18 +1807,22 @@ components:
                 - not-found
                 - docker-unavailable
                 - workspace-root-unreadable
+                - assignment-outdated
+                - host-offline
+                - host-unavailable
+                - host-lacks-credential
                 - internal-error
             message:
               type: string
             activeJobId:
               type: string
-              description: Present with workspace-busy.
+              description: Present with workspace-busy, when that job can be opened.
             check:
               type: string
               description: >-
                 Present with template-check-failed and
                 backup-repository-check-failed: the first registration
-                check that failed. A template's are address, fetch,
+                check that failed. A template's are address, credential, fetch,
                 version, read and definition; a backup repository's are
                 url, credential and write.
               enum: [address, fetch, version, read, definition, url, credential, write]

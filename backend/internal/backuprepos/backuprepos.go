@@ -5,35 +5,21 @@
 // ---
 
 // Package backuprepos registers the backup repositories a workspace can
-// back up to, and resolves each workspace's backups to the repository its
-// data names.
+// back up to.
 package backuprepos
 
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	neturl "net/url"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 
-	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
-)
-
-// DefaultCheckWait bounds a registration's write check.
-const DefaultCheckWait = time.Minute
-
-// The checks a registration runs, as a CheckError names them.
-const (
-	CheckURL        = "url"
-	CheckCredential = "credential"
-	CheckWrite      = "write"
 )
 
 // InvalidError refuses a request value, such as a name.
@@ -41,48 +27,12 @@ type InvalidError struct{ Message string }
 
 func (e *InvalidError) Error() string { return e.Message }
 
-// CheckError refuses a repository that failed a registration check. Check
-// is CheckURL, CheckCredential or CheckWrite; the message names what
-// failed and no secret.
-type CheckError struct {
-	Check   string
-	Message string
-}
-
-func (e *CheckError) Error() string { return e.Message }
-
-// NoRepositoryError says that a workspace has no backup repository, so it
-// cannot be backed up.
-type NoRepositoryError struct{ Workspace string }
-
-func (e *NoRepositoryError) Error() string {
-	return fmt.Sprintf("workspace %s has no backup repository; register one and move the workspace's backups to it", e.Workspace)
-}
-
-// Credentials gives a credential its transfers' authentication, and
-// checks that a credential fits a URL. *gitcreds.Source satisfies it.
-type Credentials interface {
-	Auth(c store.Credential) backup.Auth
-	// Fit refuses, with a *gitcreds.FitError, a credential a new
-	// registration of url cannot have.
-	Fit(ctx context.Context, url string, c store.Credential) error
-}
-
-// Registry is the registered backup repositories, each reached with its
-// own credential.
+// Registry is the registered backup repositories.
 type Registry struct {
-	Data *store.Store
-	// Credentials gives each repository's transfers the authentication of
-	// its credential.
-	Credentials Credentials
-	// CheckWait bounds a registration's write check; zero is
-	// DefaultCheckWait.
-	CheckWait time.Duration
-}
-
-// Remote is the registered repository repo, reached with its credential.
-func (r *Registry) Remote(repo store.BackupRepository) *backup.Remote {
-	return &backup.Remote{URL: repo.URL, Auth: r.Credentials.Auth(repo.Credential)}
+	// HostCheck has a host that offers the repository's credential run the checks
+	// that need one. A *backups.CheckError refuses the repository.
+	HostCheck func(context.Context, store.BackupRepository) error
+	Data      *store.Store
 }
 
 // ValidName checks a display name: one line of 1 to 100 characters.
@@ -99,20 +49,20 @@ func ValidName(name string) error {
 // can hold a password.
 func ValidURL(url string) error {
 	if strings.TrimSpace(url) != url || url == "" {
-		return &CheckError{Check: CheckURL, Message: "the URL must be an ssh or https Git URL with no surrounding space"}
+		return &backups.CheckError{Check: backups.CheckURL, Message: "the URL must be an ssh or https Git URL with no surrounding space"}
 	}
 	endpoint, err := transport.NewEndpoint(url)
 	if err != nil {
-		return &CheckError{Check: CheckURL, Message: "the URL is not a valid Git URL"}
+		return &backups.CheckError{Check: backups.CheckURL, Message: "the URL is not a valid Git URL"}
 	}
 	if endpoint.Password != "" {
-		return &CheckError{Check: CheckURL, Message: "the URL must not hold a password: Menagerie's credentials come from the SSH agent or the GitHub App"}
+		return &backups.CheckError{Check: backups.CheckURL, Message: "the URL must not hold a password: Menagerie's credentials come from the SSH agent or the GitHub App"}
 	}
 	switch endpoint.Protocol {
 	case "ssh", "https":
 		return nil
 	}
-	return &CheckError{Check: CheckURL, Message: "the URL must be an ssh, scp-like or https Git URL; a local path, a file URL and plain http are refused"}
+	return &backups.CheckError{Check: backups.CheckURL, Message: "the URL must be an ssh, scp-like or https Git URL; a local path, a file URL and plain http are refused"}
 }
 
 // Register checks a repository and records it under the id its name gives,
@@ -138,7 +88,7 @@ func (r *Registry) Register(ctx context.Context, name, url string, credential st
 	if err != nil {
 		return store.BackupRepository{}, err
 	}
-	if err := r.check(ctx, candidate); err != nil {
+	if err := r.HostCheck(ctx, candidate); err != nil {
 		return store.BackupRepository{}, err
 	}
 	if check {
@@ -160,7 +110,7 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 	if repo.Credential, err = normalCredential(credential); err != nil {
 		return store.BackupRepository{}, err
 	}
-	if err := r.check(ctx, repo); err != nil {
+	if err := r.HostCheck(ctx, repo); err != nil {
 		return store.BackupRepository{}, err
 	}
 	if check {
@@ -170,61 +120,15 @@ func (r *Registry) SetCredential(ctx context.Context, id string, credential stor
 }
 
 // normalCredential is c with its key in the form a credential records, or
-// a *CheckError for one that names an App and a key, or a key that is not
+// a *backups.CheckError for one that names an App and a key, or a key that is not
 // a public key.
 func normalCredential(c store.Credential) (store.Credential, error) {
 	c, err := gitcreds.NormalCredential(c)
 	var fit *gitcreds.FitError
 	if errors.As(err, &fit) {
-		return c, &CheckError{Check: CheckCredential, Message: fit.Message}
+		return c, &backups.CheckError{Check: backups.CheckCredential, Message: fit.Message}
 	}
 	return c, err
-}
-
-// check runs a registration's credential and write checks on repo.
-func (r *Registry) check(ctx context.Context, repo store.BackupRepository) error {
-	if err := r.Credentials.Fit(ctx, repo.URL, repo.Credential); err != nil {
-		var fit *gitcreds.FitError
-		if errors.As(err, &fit) {
-			return &CheckError{Check: CheckCredential, Message: fit.Message}
-		}
-		return err
-	}
-	wait := r.CheckWait
-	if wait == 0 {
-		wait = DefaultCheckWait
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	if err := r.Remote(repo).CheckWrite(checkCtx, io.Discard); err != nil {
-		if checkCtx.Err() != nil && ctx.Err() == nil {
-			return &CheckError{Check: CheckWrite, Message: fmt.Sprintf("the repository did not answer within %s%s", wait, gitcreds.Phrase(repo.Credential))}
-		}
-		return &CheckError{Check: CheckWrite, Message: "Menagerie could not write to the repository" + gitcreds.Phrase(repo.Credential) + ": " + strings.TrimPrefix(err.Error(), "write check: ")}
-	}
-	return nil
-}
-
-// For is the repository a workspace backs up to, or a *NoRepositoryError.
-func (r *Registry) For(ctx context.Context, workspace string) (*backup.Remote, error) {
-	repo, ok, err := r.Data.WorkspaceBackupRepository(ctx, workspace)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, &NoRepositoryError{Workspace: workspace}
-	}
-	return r.Remote(repo), nil
-}
-
-// Push backs the workspace branch up to the workspace's repository; see
-// backup.Remote.Push.
-func (r *Registry) Push(ctx context.Context, folder, workspace string, progress io.Writer) (bool, error) {
-	remote, err := r.For(ctx, workspace)
-	if err != nil {
-		return false, err
-	}
-	return remote.Push(ctx, folder, workspace, progress)
 }
 
 // ImportID is the mark of the backup repository import in Menagerie's
@@ -235,17 +139,17 @@ const ImportID = 6
 // the first start whose data has no backup repository import: url, when
 // it is not "", is registered under a name its path gives, unless a
 // registration has that URL already, and every workspace with no backup
-// repository then backs up to it. The caller lists the workspace folders
-// first, so a folder with no data has its workspace by then. No check
+// repository then backs up to it. No check
 // runs: the key was the repository every backup went to. With url "" it
-// records the mark and registers nothing.
-func Import(ctx context.Context, data *store.Store, url string, logf func(string, ...any)) error {
+// records the mark and registers nothing. once runs a change with the mark of its
+// number in one transaction, unless the data have the mark.
+func Import(once func(id int, fn func(*store.Tx) error) (bool, error), url string, logf func(string, ...any)) error {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
 	var registered store.BackupRepository
 	var adopted int64
-	ran, err := data.Import(ctx, ImportID, func(tx *store.Tx) error {
+	ran, err := once(ImportID, func(tx *store.Tx) error {
 		if url == "" {
 			return nil
 		}

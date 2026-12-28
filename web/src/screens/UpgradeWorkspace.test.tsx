@@ -40,6 +40,7 @@ function stubApi(
           workspaces: [
             {
               name: "sample",
+              host: { name: "local", connected: true, reportedAt: null },
               state: "running",
               containerId: "c1",
               backupRepository: null,
@@ -67,6 +68,7 @@ function stubApi(
               currentVersion: "1.1.0",
               runnerImage: null,
               credential: null,
+              unusableOn: [],
               workspaces: ["sample"],
               newestVersion: "1.1.0",
               versions: [

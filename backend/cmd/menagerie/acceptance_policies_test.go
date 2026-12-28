@@ -20,10 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/wyrwood"
 	"github.com/wyrd-company/wyrwood/operator"
 	"golang.org/x/crypto/ssh"
@@ -45,7 +47,8 @@ func (r *policyDefinition) Definition(string) (devcontainer.Definition, error) {
 
 type policyProgress struct{ strings.Builder }
 
-func (*policyProgress) Phase(string)           {}
+func (*policyProgress) Phase(string) error     { return nil }
+func (*policyProgress) Here() error            { return nil }
 func (p *policyProgress) Log(string) io.Writer { return &p.Builder }
 
 func TestImageWorkspacePolicies(t *testing.T) {
@@ -112,26 +115,30 @@ func TestImageWorkspacePolicies(t *testing.T) {
 			}
 			t.Run(label, func(t *testing.T) {
 				name := "devcontainer-" + label
-				data, err := store.Open(filepath.Join(t.TempDir(), "menagerie.db"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer data.Close()
+				data := controllertest.AgentData(t)
 				must := func(e error) {
 					t.Helper()
 					if e != nil {
 						t.Fatal(e)
 					}
 				}
-				must(data.BeginCreate(ctx, label))
-				must(data.SetCreateSelection(ctx, label, []string{"workspace"}, []string{"workspace", "ssh-choice"}))
 				must(data.HoldName(ctx, label, name, w.agentName, true))
 				runtime := &policyDefinition{name: name}
 				steps := provisioning.New(provisioning.Options{Clients: provisioning.Clients{Bindings: client, Agent: w.agentName, Wait: 10 * time.Second}, Runtime: runtime, Data: data, Poll: time.Millisecond})
 				progress := &policyProgress{}
-				must(steps.ApplyPolicies(ctx, "/workspaces/"+label, progress))
-				before, err := data.Selection(ctx, label)
-				must(err)
+				selected := agentprotocol.Assignment{Workspace: label, Role: agentprotocol.RoleActive, SelectionImported: true, Values: map[string]string{}}
+				// apply applies another selection, as a command that has it does.
+				apply := func(policies ...string) error {
+					selected.Policies, selected.SelectionRevision = policies, selected.SelectionRevision+1
+					return steps.For(selected).ApplyPolicies(ctx, "/workspaces/"+label, progress)
+				}
+				holds := func() agentstore.Holding {
+					t.Helper()
+					holding, err := data.Holding(ctx, label)
+					must(err)
+					return holding
+				}
+				must(apply("workspace"))
 				binding, found, err := client.Read(ctx, name)
 				must(err)
 				if !found || !binding.Applied {
@@ -140,9 +147,7 @@ func TestImageWorkspacePolicies(t *testing.T) {
 				// A malformed definition does not stop an existing binding's edit or
 				// change its access group. No container operation is available to call.
 				runtime.invalid = true
-				changed, err := data.SaveSelection(ctx, label, []string{"workspace", "ssh-choice"}, before.Revision, []string{"workspace", "ssh-choice"})
-				must(err)
-				must(steps.ApplyPolicies(ctx, "/workspaces/"+label, progress))
+				must(apply("workspace", "ssh-choice"))
 				binding, found, err = client.Read(ctx, name)
 				must(err)
 				if !found || !slices.Equal(binding.Policies, []string{"ssh-choice", "workspace"}) || binding.Settings.AccessGroup == nil || *binding.Settings.AccessGroup != 1000 {
@@ -150,15 +155,13 @@ func TestImageWorkspacePolicies(t *testing.T) {
 				}
 				// Removing a policy also preserves the binding group while the
 				// definition cannot be parsed.
-				changed, err = data.SaveSelection(ctx, label, []string{"workspace"}, changed.Revision, []string{"workspace", "ssh-choice"})
-				must(err)
-				must(steps.ApplyPolicies(ctx, "/workspaces/"+label, progress))
+				must(apply("workspace"))
 				binding, found, err = client.Read(ctx, name)
 				must(err)
-				removed, err := data.Selection(ctx, label)
-				must(err)
-				if !found || !slices.Equal(binding.Policies, []string{"workspace"}) || binding.Settings.AccessGroup == nil || *binding.Settings.AccessGroup != 1000 || removed.AppliedRevision == nil || *removed.AppliedRevision != changed.Revision {
-					t.Fatalf("removal lost settings: %+v selection %+v", binding, removed)
+				applied := selected.SelectionRevision
+				removed := holds()
+				if !found || !slices.Equal(binding.Policies, []string{"workspace"}) || binding.Settings.AccessGroup == nil || *binding.Settings.AccessGroup != 1000 || removed.AppliedRevision == nil || *removed.AppliedRevision != applied {
+					t.Fatalf("removal lost settings: %+v of %+v", binding, removed)
 				}
 				runtime.invalid = false
 				// Remove through the web operator, never an Unbind probe.
@@ -174,11 +177,8 @@ func TestImageWorkspacePolicies(t *testing.T) {
 				if empty {
 					desired = []string{}
 				}
-				saved, err := data.SaveSelection(ctx, label, desired, changed.Revision, []string{"workspace", "ssh-choice"})
-				must(err)
-				err = steps.ApplyPolicies(ctx, "/workspaces/"+label, progress)
-				after, e := data.Selection(ctx, label)
-				must(e)
+				err = apply(desired...)
+				after := holds()
 				if hidden || empty {
 					kind := provisioning.KindBindingRefused
 					if hidden {
@@ -188,27 +188,22 @@ func TestImageWorkspacePolicies(t *testing.T) {
 					if !errors.As(err, &failure) || failure.Kind != kind {
 						t.Fatalf("apply: %v, want %s", err, kind)
 					}
-					if !slices.Equal(after.Policies, desired) {
-						t.Fatalf("refusal changed stored selection: %+v, want %v", after, desired)
-					}
 					if visible, found, e := client.Read(ctx, name); e != nil || found {
 						t.Fatalf("refusal made a visible binding: %+v, found %t, error %v", visible, found, e)
 					}
-					if after.AppliedRevision == nil || *after.AppliedRevision != changed.Revision || after.ApplyFailure == nil || after.ApplyFailure.Kind != kind {
+					if after.AppliedRevision == nil || *after.AppliedRevision != applied || after.Failure == nil || after.Failure.Kind != kind || *after.FailedRevision != selected.SelectionRevision {
 						t.Fatalf("refusal recorded applied: %+v", after)
 					}
 				} else {
 					must(err)
-					binding, found, e = client.Read(ctx, name)
-					must(e)
-					if !found || binding.ID == removedID || !binding.Applied || !slices.Equal(binding.Policies, desired) || after.AppliedRevision == nil || *after.AppliedRevision != saved.Revision {
-						t.Fatalf("recreated binding: %+v selection: %+v", binding, after)
+					binding, found, err = client.Read(ctx, name)
+					must(err)
+					if !found || binding.ID == removedID || !binding.Applied || !slices.Equal(binding.Policies, desired) || after.AppliedRevision == nil || *after.AppliedRevision != selected.SelectionRevision {
+						t.Fatalf("recreated binding: %+v of %+v", binding, after)
 					}
 				}
-				held, e := data.Held(ctx, label)
-				must(e)
-				if held.Current() != name {
-					t.Fatalf("read recorded removal: %+v", held)
+				if after.Held.Current() != name {
+					t.Fatalf("read recorded removal: %+v", after.Held)
 				}
 			})
 		}

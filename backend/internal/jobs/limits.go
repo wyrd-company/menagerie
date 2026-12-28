@@ -7,6 +7,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,31 +84,17 @@ const KindTimedOut = "timed-out"
 // ErrTimedOut is the cause of a runner's context cancelled at a time limit.
 var ErrTimedOut = errors.New("job time limit passed")
 
-// Alerts receives the jobs worth telling someone about. Its methods are
-// called with the job's lock held, so that a job's alerts arrive in the
-// order of the changes that raised them: they must not block and must not
-// call the Manager or the Job.
-type Alerts interface {
-	// JobFailed is called once for a job that ends failed.
-	JobFailed(Snapshot)
-	// JobLongRunning is called once for a job whose running time passes
-	// Options.LongRunning.
-	JobLongRunning(Snapshot)
-}
-
 // Timer is a pending call scheduled by Options.AfterFunc.
 type Timer interface {
 	Stop() bool
 }
 
-// Options configure a Manager. The zero value applies no limit and sends
-// no alert.
+// Options configure a Manager. The zero value applies no limit.
 type Options struct {
 	Limits Limits
-	// LongRunning, when positive, is the running time after which Alerts
-	// hears of a job once.
-	LongRunning time.Duration
-	Alerts      Alerts
+	// Place opens the place where a job of this operation on this workspace works, once the
+	// job has the workspace's slot. Nil gives jobs none, for tests of what needs none.
+	Place func(ctx context.Context, workspace, operation string) (Place, error)
 	// Now and AfterFunc replace time.Now and time.AfterFunc in tests.
 	Now       func() time.Time
 	AfterFunc func(time.Duration, func()) Timer
@@ -121,8 +108,7 @@ type clock struct {
 	phase time.Duration
 	since time.Time
 
-	timer       Timer
-	longRunning bool
+	timer Timer
 }
 
 func (c *clock) pause(now time.Time) {
@@ -167,10 +153,9 @@ func (j *Job) stopTimerLocked() {
 	}
 }
 
-// scheduleLocked sets the limit and deadline and arms one timer for the
-// earliest of the first limit and the long-running threshold. The clock
-// must have been brought up to now. A waiting job keeps its limit but has
-// neither deadline nor timer.
+// scheduleLocked sets the limit and deadline and arms one timer for the first
+// limit. The clock must have been brought up to now. A waiting job keeps its
+// limit but has neither deadline nor timer.
 func (j *Job) scheduleLocked(now time.Time) {
 	if j.timedOut != nil {
 		return
@@ -178,30 +163,19 @@ func (j *Job) scheduleLocked(now time.Time) {
 	j.stopTimerLocked()
 	j.deadline, j.limit = nil, nil
 	first, limited := j.firstDueLocked()
-	if limited {
-		j.limit = &Limit{Seconds: first.limit.Seconds(), Scope: first.scope}
+	if !limited {
+		return
 	}
+	j.limit = &Limit{Seconds: first.limit.Seconds(), Scope: first.scope}
 	if j.clock.since.IsZero() {
 		return
 	}
-	next, armed := time.Duration(0), false
-	if limited {
-		at := now.Add(first.remaining)
-		j.deadline = &at
-		next, armed = first.remaining, true
-	}
-	if lr := j.manager.opts.LongRunning; lr > 0 && !j.clock.longRunning {
-		if r := lr - j.clock.total; !armed || r < next {
-			next, armed = r, true
-		}
-	}
-	if !armed {
-		return
-	}
-	j.clock.timer = j.manager.afterFunc(max(next, 0), j.tick)
+	at := now.Add(first.remaining)
+	j.deadline = &at
+	j.clock.timer = j.manager.afterFunc(max(first.remaining, 0), j.tick)
 }
 
-// tick runs when a scheduled limit or threshold may have passed. It reads
+// tick runs when a scheduled limit may have passed. It reads
 // the clock again, so a tick that a later schedule superseded only
 // reschedules.
 func (j *Job) tick() {
@@ -223,31 +197,24 @@ func (j *Job) countingLocked() bool {
 	return !j.state.Terminal() && j.timedOut == nil && !j.final && !j.clock.since.IsZero() && j.manager.ctx.Err() == nil
 }
 
-// settleLocked brings the clock up to now and settles what has passed by
-// then, whether or not its timer has run: a passed long-running threshold
-// is alerted, and a passed limit times the job out. It runs before every
-// change that ends the running stretch, its phase or the job, so that a
-// late timer loses nothing.
+// settleLocked brings the clock up to now and times the job out when a limit
+// has passed by then, whether or not its timer has run. It runs before every
+// change that ends the running stretch, its phase or the job, so that a late
+// timer loses nothing.
 func (j *Job) settleLocked(now time.Time) {
 	if !j.countingLocked() {
 		return
 	}
 	j.clock.pause(now)
 	j.clock.resume(now)
-	if lr := j.manager.opts.LongRunning; lr > 0 && !j.clock.longRunning && j.clock.total >= lr {
-		j.clock.longRunning = true
-		if a := j.manager.opts.Alerts; a != nil {
-			a.JobLongRunning(j.snapshotLocked())
-		}
-	}
 	if first, ok := j.firstDueLocked(); ok && first.remaining <= 0 {
-		j.timeOutLocked(first)
+		j.timeOutLocked(now, first)
 	}
 }
 
 // timeOutLocked records the timed-out outcome, logs it, and cancels the
 // runner's context. The job ends when the runner returns.
-func (j *Job) timeOutLocked(first due) {
+func (j *Job) timeOutLocked(now time.Time, first due) {
 	j.stopTimerLocked()
 	var msg string
 	if first.scope == ScopePhase {
@@ -260,16 +227,16 @@ func (j *Job) timeOutLocked(first due) {
 	}
 	j.timedOut = &Error{Kind: KindTimedOut, Message: msg}
 	raw, _ := json.Marshal(logData{Text: msg + "; cancelling the job"})
-	j.appendLocked(EventLog, raw)
+	j.appendLocked(now, EventLog, raw)
 	j.cancel(fmt.Errorf("%w: %s", ErrTimedOut, msg))
 }
 
 // outcomeLocked chooses how the job ends from its runner's error. A job
 // timed out before it ends fails as timed-out whatever its runner
-// returned, unless its final step succeeded (Run.Final).
+// returned. One whose final step has begun does not time out (Run.Final).
 func (j *Job) outcomeLocked(err error) (State, *Error) {
 	switch {
-	case j.timedOut != nil && !j.final:
+	case j.timedOut != nil:
 		return Failed, j.timedOut
 	case errors.Is(err, ErrEnded):
 		return Ended, nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -77,7 +80,7 @@ func (f *fakeService) called(route string) int {
 // time with no failure; a newer version found is the newest, and only a
 // found version newer than the current one is taken.
 func TestACheckFindsANewVersionThatTheTemplateCanTake(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
@@ -106,7 +109,7 @@ func TestACheckFindsANewVersionThatTheTemplateCanTake(t *testing.T) {
 // check, even when the repository has it: the upgrade takes found versions
 // only.
 func TestAnUpgradeTakesOnlyAFoundVersion(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "v1.1.0")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
@@ -128,7 +131,7 @@ func TestAnUpgradeTakesOnlyAFoundVersion(t *testing.T) {
 // template-service-unavailable, and keeps the versions found before; a
 // later check that succeeds clears the failure.
 func TestAFailedCheckKeepsTheFoundVersionsAndRecordsWhy(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	route := "versions " + kit
@@ -168,9 +171,9 @@ func TestAFailedCheckKeepsTheFoundVersionsAndRecordsWhy(t *testing.T) {
 // A template service that takes the listing and never answers fails the
 // check within its wait, recorded as template-service-unavailable.
 func TestACheckThatGetsNoAnswerFailsWithinItsWait(t *testing.T) {
-	r, _, _ := world(t)
+	r, _ := world(t)
 	registered(t, r, "")
-	r.Templates = stalled{r.Templates}
+	r.Hosts.(*testHosts).agent.Templates = stalled{r.Hosts.(*testHosts).agent.Templates}
 	r.CheckWait = 50 * time.Millisecond
 	// The test's own deadline: a check its wait does not end fails here,
 	// by name, not at the test binary's limit.
@@ -185,7 +188,7 @@ func TestACheckThatGetsNoAnswerFailsWithinItsWait(t *testing.T) {
 	}
 }
 
-type stalled struct{ TemplateService }
+type stalled struct{ templatecheck.TemplateService }
 
 func (stalled) ListVersions(ctx context.Context, _ string, _ *templates.Credential) (*templates.Versions, error) {
 	<-ctx.Done()
@@ -196,7 +199,7 @@ func (stalled) ListVersions(ctx context.Context, _ string, _ *templates.Credenti
 // current version as moved; the template's upgrade to that version again
 // runs its checks and records the new commit, and only while it has moved.
 func TestAMovedTagIsTakenAgainOnlyByUpgradingToIt(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	checks := f.called("check " + kit + "@1.2.0")
@@ -233,7 +236,7 @@ func TestAMovedTagIsTakenAgainOnlyByUpgradingToIt(t *testing.T) {
 // An older version found at the current version's moved tag is no way back:
 // only a newer found version, or the current one, is taken.
 func TestAMovedTagTakesNoOlderVersion(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx := context.Background()
 	registered(t, r, "")
 	f.moved("1.2.0", "c12b000000000000000000000000000000000000")
@@ -255,10 +258,10 @@ func TestAMovedTagTakesNoOlderVersion(t *testing.T) {
 // which takes it, and the tag, from the found version that is its current
 // version.
 func TestTheFirstCheckOfAnImportedTemplateRecordsItsCommit(t *testing.T) {
-	r, _, _ := world(t)
+	r, _ := world(t)
 	ctx := context.Background()
 	if _, err := r.Data.RegisterTemplate(ctx, store.Template{ID: "kit", Name: "Kit", Address: kit, Source: kit,
-		CurrentVersion: "1.1.0", CurrentTag: "1.1.0"}, nil); err != nil {
+		CurrentVersion: "1.1.0", CurrentTag: "1.1.0"}); err != nil {
 		t.Fatal(err)
 	}
 	tpl, err := r.CheckVersions(ctx, "kit")
@@ -267,35 +270,43 @@ func TestTheFirstCheckOfAnImportedTemplateRecordsItsCommit(t *testing.T) {
 	}
 }
 
+// Full object ids of the kit's tags and of a commit no tag is at.
+const (
+	at100    = "c100000000000000000000000000000000000000"
+	at110    = "c110000000000000000000000000000000000000"
+	at120    = "c120000000000000000000000000000000000000"
+	untagged = "c999000000000000000000000000000000000000"
+)
+
 // A registration joins each workspace by the one rule: the version whose
 // tag is at the record's commit, the ref's when that is a version; any
 // other record leaves the version unknown with its commit, as a ref naming
 // a version no tag gives at that commit does, until a check finds a tag at
 // that commit.
 func TestARegistrationAndACheckGiveTheVersionAtTheRecordsCommit(t *testing.T) {
-	r, f, rootDir := world(t)
+	r, f := world(t)
 	ctx := context.Background()
-	folders(t, r, rootDir, map[string]string{
-		"alpha": toha(kit, "main", at110),
-		"beta":  toha(kit, "main", "c130000000000000000000000000000000000000"),
-		"gamma": toha(kit, "v1.0.0", untaged),
+	reportedRecords(t, r, map[string]applied.Record{
+		"alpha": {Source: kit, Ref: "main", Commit: at110},
+		"beta":  {Source: kit, Ref: "main", Commit: "c130000000000000000000000000000000000000"},
+		"gamma": {Source: kit, Ref: "v1.0.0", Commit: untagged},
 		// kit@8.0.0 at 1.0.0's commit.
-		"eight": toha(kit, "8.0.0", at100),
+		"eight": {Source: kit, Ref: "8.0.0", Commit: at100},
 		// A found tag at another commit.
-		"moved": toha(kit, "1.2.0", at110),
-		"other": toha("gh:example-org/other", "1.0.0", at100),
+		"moved": {Source: kit, Ref: "1.2.0", Commit: at110},
+		"other": {Source: "gh:example-org/other", Ref: "1.0.0", Commit: at100},
 	})
 	registered(t, r, "")
 	want := map[string]store.AppliedVersion{
 		"alpha": {Version: "1.1.0", Commit: at110},
 		"beta":  {Commit: "c130000000000000000000000000000000000000"},
-		"gamma": {Commit: untaged},
+		"gamma": {Commit: untagged},
 		"eight": {Commit: at100},
 		"moved": {Commit: at110},
 		"other": {},
 	}
-	if got, err := r.Data.AppliedVersions(ctx); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("%+v %v", got, err)
+	if got := versionsOf(t, r, slices.Collect(maps.Keys(want))...); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
 	}
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	if _, err := r.CheckVersions(ctx, "sample-kit"); err != nil {
@@ -304,120 +315,15 @@ func TestARegistrationAndACheckGiveTheVersionAtTheRecordsCommit(t *testing.T) {
 	want["beta"] = store.AppliedVersion{Version: "1.3.0", Commit: "c130000000000000000000000000000000000000"}
 	want["eight"] = store.AppliedVersion{Version: "1.0.0", Commit: at100}
 	want["moved"] = store.AppliedVersion{Version: "1.1.0", Commit: at110}
-	if got, err := r.Data.AppliedVersions(ctx); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("%+v %v", got, err)
-	}
-}
-
-// One rule gives the version of a record: of the template's source, at a
-// full commit id, the found version whose tag is at that commit, the ref's
-// when the ref is a version, else the newest of the tags there.
-func TestOneRuleGivesTheVersionOfARecord(t *testing.T) {
-	a, b, c := "a000000000000000000000000000000000000000", "b000000000000000000000000000000000000000", "c000000000000000000000000000000000000000"
-	sha256 := strings.Repeat("ab", 32)
-	tpl := store.Template{ID: "kit", Source: kit, Versions: []store.Version{
-		{Version: "1.0.0", Tag: "1.0.0", Commit: a}, {Version: "1.0.1", Tag: "1.0.1", Commit: a},
-		{Version: "1.1.0", Tag: "v1.1.0", Commit: b}, {Version: "2.0.0", Tag: "2.0.0", Commit: sha256},
-	}}
-	for _, tc := range []struct {
-		name, source, ref, commit string
-		version                   string
-		// join is what a join takes when the rule gives no version.
-		join  store.AppliedVersion
-		names []string
-	}{
-		{name: "the ref's version", ref: "1.0.0", commit: a, version: "1.0.0"},
-		{name: "the other tag at that commit", ref: "1.0.1", commit: a, version: "1.0.1"},
-		{name: "a branch takes the newest tag there", ref: "main", commit: a, version: "1.0.1"},
-		{name: "a v-prefixed tag", ref: "v1.1.0", commit: b, version: "1.1.0"},
-		{name: "a plain ref of a v-prefixed tag", ref: "1.1.0", commit: b, version: "1.1.0"},
-		{name: "a SHA-256 commit", ref: "2.0.0", commit: sha256, version: "2.0.0"},
-		{name: "a version no tag gives at that commit", ref: "8.0.0", commit: a,
-			join: store.AppliedVersion{Commit: a}, names: []string{`"8.0.0"`, "version 8.0.0", "gives 1.0.1"}},
-		{name: "a found tag at another commit", ref: "1.1.0", commit: a,
-			join: store.AppliedVersion{Commit: a}, names: []string{`"1.1.0"`, a}},
-		{name: "a branch at an untagged commit", ref: "main", commit: c,
-			join: store.AppliedVersion{Commit: c}, names: []string{"no version tag", c, `"main"`}},
-		{name: "a version at an untagged commit", ref: "v9.9.9", commit: c,
-			join: store.AppliedVersion{Commit: c}, names: []string{"no version tag", c}},
-		{name: "another source", source: "gh:example-org/other", ref: "1.0.0", commit: a,
-			names: []string{"another template"}},
-		{name: "no commit", ref: "1.0.0", commit: "", names: []string{`""`, "full Git object id"}},
-		{name: "a short commit", ref: "1.0.0", commit: a[:12], names: []string{"full Git object id"}},
-		{name: "an upper-case commit", ref: "1.0.0", commit: strings.ToUpper(a), names: []string{"full Git object id"}},
-		{name: "a commit holding a line", ref: "1.0.0", commit: "not-a-commit\nfake console line", names: []string{`"not-a-commit\nfake console line"`}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := kit
-			if tc.source != "" {
-				source = tc.source
-			}
-			rec := Applied{Source: source, Ref: tc.ref, Commit: tc.commit}
-			found, err := RecordVersion(rec, tpl)
-			joined := JoinVersion(rec, tpl)
-			if tc.version != "" {
-				if err != nil || found.Version != tc.version || found.Commit != tc.commit {
-					t.Fatalf("the rule gave %+v %v, want version %s at the record's commit", found, err, tc.version)
-				}
-				if joined != (store.AppliedVersion{Version: tc.version, Commit: tc.commit}) {
-					t.Fatalf("a join took %+v, want version %s at the record's commit", joined, tc.version)
-				}
-				return
-			}
-			var refused *VersionError
-			if !errors.As(err, &refused) {
-				t.Fatalf("the rule gave %+v %v, want no version", found, err)
-			}
-			for _, named := range tc.names {
-				if !strings.Contains(err.Error(), named) {
-					t.Errorf("the refusal does not name %s: %v", named, err)
-				}
-			}
-			// The ref and commit are quoted: no value writes a line.
-			if strings.ContainsRune(err.Error(), '\n') {
-				t.Errorf("the refusal holds a line break: %q", err.Error())
-			}
-			if joined != tc.join {
-				t.Fatalf("join %+v, want %+v", joined, tc.join)
-			}
-		})
-	}
-}
-
-// A refusal quotes a record's ref and commit as Go string literals of at
-// most QuoteLimit bytes each, cut at a rune's start: a record of any size
-// gives a short message that writes no line.
-func TestARecordsValuesAreQuotedShort(t *testing.T) {
-	if got := Quoted(strings.Repeat("a", QuoteLimit)); got != `"`+strings.Repeat("a", QuoteLimit)+`"` {
-		t.Errorf("a value of the bound is cut: %s", got)
-	}
-	if got := Quoted(strings.Repeat("a", QuoteLimit+1)); got != `"`+strings.Repeat("a", QuoteLimit)+`"…` {
-		t.Errorf("a value over the bound is not cut at it: %s", got)
-	}
-	// A two-byte rune across the bound is left out whole.
-	if got := Quoted(strings.Repeat("a", QuoteLimit-1) + "é"); got != `"`+strings.Repeat("a", QuoteLimit-1)+`"…` {
-		t.Errorf("a rune across the bound is cut in two: %s", got)
-	}
-	untagged := "c000000000000000000000000000000000000000"
-	tpl := store.Template{ID: "kit", Source: kit, Versions: []store.Version{{Version: "1.0.0", Tag: "1.0.0", Commit: "a000000000000000000000000000000000000000"}}}
-	for name, rec := range map[string]Applied{
-		"a long commit": {Source: kit, Ref: "1.0.0", Commit: strings.Repeat("\x1b\n", 1<<19)},
-		"a long ref":    {Source: kit, Ref: strings.Repeat("\x1b\n", 1<<19), Commit: untagged},
-	} {
-		_, err := RecordVersion(rec, tpl)
-		if err == nil {
-			t.Fatalf("%s: the rule gave a version", name)
-		}
-		if n := len(err.Error()); n > 4*QuoteLimit+300 || !strings.Contains(err.Error(), "…") || strings.ContainsRune(err.Error(), '\n') {
-			t.Errorf("%s: the refusal is %d bytes, not cut short: %.200q", name, n, err.Error())
-		}
+	if got := versionsOf(t, r, slices.Collect(maps.Keys(want))...); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
 	}
 }
 
 // heldService holds each listing until released, counting them and
 // telling started of each.
 type heldService struct {
-	TemplateService
+	templatecheck.TemplateService
 	listings atomic.Int32
 	started  chan struct{}
 	release  chan struct{}
@@ -438,11 +344,11 @@ func (h *heldService) ListVersions(ctx context.Context, address string, credenti
 // leaves does not end it for the other: the first caller's listing is
 // held until the second has joined its run and the first has left.
 func TestChecksOfOneTemplateAtOnceShareOneRun(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	registered(t, r, "")
 	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
-	held := &heldService{TemplateService: r.Templates, started: make(chan struct{}, 2), release: make(chan struct{})}
-	r.Templates = held
+	held := &heldService{TemplateService: r.Hosts.(*testHosts).agent.Templates, started: make(chan struct{}, 2), release: make(chan struct{})}
+	r.Hosts.(*testHosts).agent.Templates = held
 	var release sync.Once
 	free := func() { release.Do(func() { close(held.release) }) }
 	t.Cleanup(free)
@@ -485,13 +391,18 @@ func TestChecksOfOneTemplateAtOnceShareOneRun(t *testing.T) {
 // tick, so a version released while Menagerie runs is found with no
 // restart; a failed check is logged by the template's id and kind.
 func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
-	r, f, _ := world(t)
+	r, f := world(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	registered(t, r, "")
+	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	var logged atomic.Value
 	logged.Store("")
 	ticks := make(chan time.Time)
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	go func() {
 		defer close(done)
 		r.Schedule(ctx, ticks, func(format string, args ...any) {
@@ -505,7 +416,6 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 		}
 		return tpl.Newest()
 	}
-	f.released("1.3.0", "1.3.0", "c130000000000000000000000000000000000000")
 	// The check at start finds it.
 	waitFor(t, "the check at start to find 1.3.0", func() bool { return newest() == "1.3.0" })
 	f.released("1.4.0", "1.4.0", "c140000000000000000000000000000000000000")
@@ -514,8 +424,6 @@ func TestTheScheduleChecksEveryTemplateAtStartAndEachTick(t *testing.T) {
 	f.refusing("versions "+kit, &templates.Error{Status: 422, Kind: "template-not-found", Message: "https://git.example.invalid/secret"})
 	ticks <- testNow
 	waitFor(t, "the failed check to be logged", func() bool { return logged.Load().(string) != "" })
-	cancel()
-	<-done
 	text := logged.Load().(string)
 	if !strings.Contains(text, "sample-kit") || !strings.Contains(text, "template-not-found") || strings.Contains(text, "example.invalid") {
 		t.Fatalf("%s", text)
@@ -552,12 +460,12 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 	refusedVersion := func(t *testing.T, err error, from, to string) {
 		t.Helper()
 		check := checkOf(t, err)
-		if check.Check != CheckVersion || !strings.Contains(check.Message, "moved") || !strings.Contains(check.Message, from) || !strings.Contains(check.Message, to) {
+		if check.Check != templatecheck.CheckVersion || !strings.Contains(check.Message, "moved") || !strings.Contains(check.Message, from) || !strings.Contains(check.Message, to) {
 			t.Fatalf("%+v", check)
 		}
 	}
 	t.Run("registration", func(t *testing.T) {
-		r, f, _ := world(t)
+		r, f := world(t)
 		f.staleCheck("1.2.0", moved)
 		for _, checkOnly := range []bool{true, false} {
 			_, err := r.Register(ctx, "Sample kit", kit, "", store.Credential{}, checkOnly)
@@ -568,7 +476,7 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 		}
 	})
 	t.Run("upgrade", func(t *testing.T) {
-		r, f, _ := world(t)
+		r, f := world(t)
 		registered(t, r, "v1.1.0")
 		f.staleCheck("1.2.0", moved)
 		for _, checkOnly := range []bool{true, false} {
@@ -587,7 +495,7 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 		}
 	})
 	t.Run("update version", func(t *testing.T) {
-		r, f, _ := world(t)
+		r, f := world(t)
 		registered(t, r, "")
 		f.moved("1.2.0", moved)
 		if tpl, err := r.CheckVersions(ctx, "sample-kit"); err != nil || !tpl.CurrentMoved() {
@@ -615,7 +523,7 @@ func TestATemplateTakesAVersionOnlyAtTheCommitItsListingFound(t *testing.T) {
 // answer: the check records template-service-unavailable, with its time,
 // and keeps the versions found before.
 func TestAMalformedListingIsRecordedAsUnavailable(t *testing.T) {
-	r, _, _ := world(t)
+	r, _ := world(t)
 	registered(t, r, "")
 	socket := filepath.Join(t.TempDir(), "template.sock")
 	l, err := net.Listen("unix", socket)
@@ -628,7 +536,7 @@ func TestAMalformedListingIsRecordedAsUnavailable(t *testing.T) {
 	})}
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	r.Templates = templates.New(socket)
+	r.Hosts.(*testHosts).agent.Templates = templates.New(socket)
 	later := testNow.Add(time.Hour)
 	r.Now = func() time.Time { return later }
 	tpl, err := r.CheckVersions(context.Background(), "sample-kit")
@@ -637,5 +545,24 @@ func TestAMalformedListingIsRecordedAsUnavailable(t *testing.T) {
 	}
 	if tpl.CheckFailure != store.CheckServiceUnavailable || !tpl.CheckedAt.Equal(later) || !reflect.DeepEqual(tpl.Versions, kitVersions) {
 		t.Fatalf("%+v", tpl)
+	}
+}
+
+// TestACheckOfARetiredAgentIsNotRecorded has the key of the agent retired before its answer is
+// recorded, in a check that nobody asked for.
+func TestACheckOfARetiredAgentIsNotRecorded(t *testing.T) {
+	r, _ := world(t)
+	tpl := registered(t, r, "")
+	r.Now = func() time.Time { return testNow.Add(time.Hour) }
+	r.Hosts.(*testHosts).answering = func() {
+		if err := r.Data.Update(t.Context(), func(tx *store.Tx) error { return tx.SetKey("local", "SHA256:another") }); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := r.CheckVersions(t.Context(), tpl.ID); !errors.Is(err, store.ErrRetired) {
+		t.Errorf("the check: %v", err)
+	}
+	if now, err := r.Data.Template(t.Context(), tpl.ID); err != nil || !reflect.DeepEqual(now, tpl) {
+		t.Errorf("the template is %+v, %v, not %+v", now, err, tpl)
 	}
 }

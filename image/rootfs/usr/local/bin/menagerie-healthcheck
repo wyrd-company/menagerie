@@ -1,15 +1,31 @@
 #!/bin/sh
-# Healthy when both services run and answer: the template service on its
-# socket and the workspace service on its HTTP listener. Set
-# MENAGERIE_TEMPLATE_SOCKET or MENAGERIE_HEALTH_URL when the configuration
-# moves them from their defaults.
+# Healthy when the services of this process's roles run and answer: beside an
+# agent the template service on its socket, and the workspace service on the
+# controller's HTTP listener, or, for an agent alone, which has none, on the
+# socket where it runs the template service's hooks. Set
+# MENAGERIE_TEMPLATE_SOCKET, MENAGERIE_HEALTH_URL or
+# MENAGERIE_HOOK_RUNNER_SOCKET when the configuration moves them from their
+# defaults.
 set -eu
-for service in template-service workspace-service; do
-  if [ "$(/command/s6-svstat -o up "/run/service/$service")" != true ]; then
-    echo "$service is not running" >&2
+# shellcheck source=/dev/null disable=SC2154 # menagerie-prepare writes these values
+. /run/menagerie-identity
+# shellcheck disable=SC2154 # menagerie-prepare writes it
+has() { case " $roles " in *" $1 "*) ;; *) return 1 ;; esac }
+runs() {
+  [ "$(/command/s6-svstat -o up "/run/service/$1")" = true ] || {
+    echo "$1 is not running" >&2
     exit 1
-  fi
-done
-# Any HTTP answer shows the template service serves; it has no GET routes.
-curl -sS -o /dev/null --unix-socket "${MENAGERIE_TEMPLATE_SOCKET:-/run/menagerie/template.sock}" http://template-service/
-curl -fsS -o /dev/null "${MENAGERIE_HEALTH_URL:-http://127.0.0.1:8080/healthz}"
+  }
+}
+runs workspace-service
+# Any HTTP answer on a socket shows that its service serves; neither has a GET
+# route.
+if has agent; then
+  runs template-service
+  curl -sS -o /dev/null --unix-socket "${MENAGERIE_TEMPLATE_SOCKET:-/run/menagerie/template.sock}" http://template-service/
+fi
+if has controller; then
+  curl -fsS -o /dev/null "${MENAGERIE_HEALTH_URL:-http://127.0.0.1:8080/healthz}"
+else
+  curl -sS -o /dev/null --unix-socket "${MENAGERIE_HOOK_RUNNER_SOCKET:-/run/menagerie/hook-runner.sock}" http://workspace-service/
+fi

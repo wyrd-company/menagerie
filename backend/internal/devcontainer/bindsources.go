@@ -53,7 +53,9 @@ func (e *HostPrerequisitesError) Error() string {
 // show. It changes nothing on the host. A definition that cannot be read
 // has nothing to check, and the start that follows reports it.
 func (r *Runtime) CheckHostPrerequisites(ctx context.Context, folder string, p Progress) error {
-	p.Phase("host-prerequisites")
+	if err := p.Phase("host-prerequisites"); err != nil {
+		return err
+	}
 	dc, err := spec.LoadFromWorkspace(folder)
 	if err != nil {
 		return nil
@@ -121,6 +123,10 @@ func createBindSources(ctx context.Context, dc *spec.DevContainer, folder string
 		return fmt.Errorf("open workspace folder: %w", err)
 	}
 	defer root.Close()
+	// What was opened at the folder's path is where the folders are made.
+	if err := p.Here(); err != nil {
+		return err
+	}
 	for _, rel := range rels {
 		resolved, stays := resolveInside(folder, rel)
 		if !stays {

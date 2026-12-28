@@ -223,8 +223,14 @@ export function createFixture(options: { distDir: string }) {
     if (pathname === "/api/policies" && method === "GET") {
       return json(res, 200, {
         grant: { agents: ["sample-host"], policies: ["*"], actions: ["read", "bind"] },
-        policies: policyNames.map((name) => ({ name, valueNames: [], inGrant: true })),
+        policies: policyNames.map((name) => ({
+          name,
+          valueNames: [],
+          inGrant: true,
+          notGrantedOn: [],
+        })),
         settings: policySettings,
+        unavailableOn: [],
       });
     }
     if (pathname === "/api/policies/settings" && method === "PUT") {
@@ -294,6 +300,7 @@ export function createFixture(options: { distDir: string }) {
           const backups = backupsOf(w);
           return {
             name: w.name,
+            host: { name: "local", connected: true, reportedAt: null },
             state: w.state,
             containerId: w.containerId,
             template: template ? { id: template.id, name: template.name } : null,
@@ -377,6 +384,7 @@ export function createFixture(options: { distDir: string }) {
       currentVersion: t.currentVersion,
       runnerImage: t.runnerImage,
       credential: credentialBody(t.credential ?? null),
+      unusableOn: [],
       workspaces: world.workspaces.filter((w) => w.template === t.id).map((w) => w.name),
       newestVersion: found(t).at(-1) ?? null,
       versions: found(t).map((v) => ({
@@ -444,6 +452,7 @@ export function createFixture(options: { distDir: string }) {
       name: r.name,
       url: r.url,
       credential: credentialBody(r.credential),
+      unusableOn: [],
       workspaces: world.workspaces
         .filter((w) => backupsOf(w)?.id === r.id)
         .map((w) => w.name)

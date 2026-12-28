@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
 
@@ -21,9 +22,9 @@ import (
 // after the job's result event. It adds no keepalive or deadline: a client
 // that loses the connection reconnects with Last-Event-ID.
 func (s *Server) jobEvents(w http.ResponseWriter, r *http.Request) {
-	job, ok := s.opts.Jobs.Get(r.PathValue("id"))
+	job, ok := s.opts.Hosts.Get(r.PathValue("id"))
 	if !ok {
-		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: "no job with this id in this process"})
+		s.writeRequestError(w, controller.ErrNoJob)
 		return
 	}
 	cursor, err := lastEventID(r)

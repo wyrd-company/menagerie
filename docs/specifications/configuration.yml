@@ -10,7 +10,13 @@ description: >-
   document and an empty document are errors.
 
 
-  It names the workspace root, the Wyrwood
+  The keys decide the roles of the process, as the `roles` section of the `controller-and-agents` design says: `oidc` makes it the controller, and `workspace-root` an agent. A role follows from the key alone, also when the key has no value, which is then an error of that key: a value that was lost never takes a role away. A document with neither is refused, and so is each key of a role that the process does not have, by its name. `oidc`, `listen`, `agents`, `template-versions` and `alerts` are the controller's, every other key is the agent's. The template service reads the document only beside an agent.
+
+
+  `controller` names the controller that an agent alone belongs to. It is required without `oidc` and refused beside it. `address` is `ssh://host[:port]`, with port 22 when absent and nothing else in the value: where the controller's `agents.listen` is reached. `host-key` is the SHA256 fingerprint of the controller's host key, which the controller's log and `GET /api/hosts` give. The agent sends nothing to a controller that has another key. Optional `name` is the host's name at the controller: 1 to 128 letters, digits, `.`, `_` and `-`, starting with a letter or digit. Absent, it is the name Docker Engine gives its host, and the last one it gave while it does not answer. A start with neither stops, because there is no name to ask an approval for. A host whose name changes is another host to the controller and waits for an approval, so a fixed `name` is recommended. The agent's key is made at its first start, in `/var/lib/menagerie/state/agent-key`, for its owner alone, and the log gives its fingerprint at each start. A start that finds a file there that it cannot read, or that holds no key, stops and names the file.
+
+
+  The document names the workspace root, the Wyrwood
   consumer directory, the OIDC issuer and client, the HTTP listen address,
   the template service socket, the hook runner socket and the candidate
   folder. Templates and backup repositories are Menagerie's data,
@@ -28,6 +34,9 @@ description: >-
   `workspace-root` nor contains it: the template service's temporary
   folder, where Toha builds an upgrade's candidate, and the only folder in
   which the workspace service runs an upgrade's hooks.
+
+
+  Optional `agents` lets the agents of other hosts connect. `listen`, required in the section, is the address and port of the SSH listener for them, such as `:8022`. Absent, nothing listens, and the only host is that of the agent in the same process: a controller without `workspace-root` then has no host. An agent that connects is pending until a manager approves its key, so the address is all there is to configure. The controller's host key, whose fingerprint an agent's configuration names, is made at the first start, with or without the section, in `/var/lib/menagerie/state/controller-key`, for its owner alone. A start that finds a file there that it cannot read, or that holds no key, stops and names the file: a new key in its place would keep every agent out. The port is not for the public internet.
 
 
   Optional `runner-image`, at the top level, is a Docker image reference
@@ -51,7 +60,7 @@ description: >-
   without a leading slash, its query and fragment and a `.git` suffix,
   unless a registration has that URL, and every workspace with no backup
   repository, each workspace folder included, then backs up to it. The import records that it ran, with or without the key, so a later
-  edit imports nothing. Every start that finds the key logs one warning
+  edit imports nothing. In data that a controller without an agent made it counts as run. Every start that finds the key logs one warning
   that says backup repositories are registered in the interface.
 
 
@@ -116,9 +125,9 @@ description: >-
   that receives one JSON POST for each job that ends `failed`, timed-out
   jobs included. With `long-running`, a duration, it also receives one
   alert when a job's running time passes it. The body is
-  `{"event": "job-failed" | "job-long-running", "jobId", "workspace",
+  `{"event": "job-failed" | "job-long-running", "jobId", "workspace", "host",
   "operation", "phase", "state", "error": {"kind", "message"} | null,
-  "console"}`, where `console` is the browser address of the job's
+  "console"}`. The `host` is the workspace host's name. The `console` is the browser address of the job's
   console: the origin of `oidc.redirect-url` followed by `/?job={id}` for
   start, stop, rebuild, commit, apply-branch, apply-policies and delete, `/create?job={id}` for create and
   `/workspaces/{name}/upgrade?job={id}` for upgrade. Alerts wait in one
@@ -126,9 +135,14 @@ description: >-
   raised, so a job's `job-long-running` alert is posted before its
   `job-failed` alert. Delivery never delays or fails a job: an alert
   raised while the queue is full is dropped with a log line. Each alert
-  gets one attempt with a 10 second time limit; a redirect ends the
-  attempt and is not followed. At shutdown the service waits at most
-  10 seconds for the queue, and logs each alert it drops. A failed attempt
+  gets one attempt with a 10 second time limit, and a second one only when the
+  service stopped before it recorded the first; a redirect ends the
+  attempt and is not followed. An alert that was sent before the service started again
+  takes no place in the queue. At shutdown the service waits at most
+  10 seconds for the queue and for the record of each attempt, and logs each alert it
+  drops. An alert dropped
+  without an attempt is raised again when the service starts again and the job's
+  agent still knows the job. A failed attempt
   writes one line to the service log that names only the failure:
   `timeout`, `transport error`, `redirect refused`, `status {code}` or
   `shutting down`. The URL can carry a credential, so it never appears in
@@ -269,14 +283,14 @@ validation-criteria: >-
   `commit` limit, and check that no error of those fields quotes the
   value given. They parse `template-versions`, apply its default when it
   is absent, and refuse an empty, missing, malformed or zero `every` and
-  an unknown member without quoting the value given. They parse `github-app` with its default server and name, and
+  an unknown member without quoting the value given. They parse `agents` and refuse one without an address, a port or a known member. They compare the keys of each role with the table of the `controller-and-agents` design and with the schema, and refuse each key of a role that the process does not have, with and without a value, by its name. They parse `controller`, with its default port, and refuse one that is missing, misplaced or malformed. They parse `github-app` with its default server and name, and
   `github-apps` in order, refuse both together, an App of `github-apps`
   with no name and a name given twice, and check that no error of either
   key quotes the value given.
   `scripts/prove-template-registry-guards.py` breaks the guards of template registration and upgrade checks in turn and requires their tests to fail.
   The `templateservice` tagged `TestAHiddenPasswordReachesNoChannel` checks that registration refuses an address containing a password and that the password appears in no reply, data, log or Git request.
   `go test ./backend/cmd/menagerie/` checks that startup refuses the removed `templates` key and tells the operator to remove it because templates are registered in the web interface. It checks that `local-env` reaches the
-  devcontainer runtime, that `job-limits` and `alerts` reach the jobs
-  manager, that `github-app` gives backups on its server a write token
+  devcontainer runtime, that `job-limits` reach the agent's jobs and
+  `alerts` the controller, that an agent of another host is listed as pending where `agents.listen` says and that nothing listens without it, that `github-app` gives backups on its server a write token
   and the hook runner socket's credential route read tokens, and that
   every App of `github-apps` is composed in order.

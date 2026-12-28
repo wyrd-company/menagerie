@@ -9,59 +9,34 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"net/http"
 	"slices"
-	"strings"
+	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
-	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
-// StateNoFolder is the state of a workspace whose folder is gone and that
-// still holds a container name or a Xolotl key in Menagerie's data.
-const StateNoFolder = "no-folder"
-
-// StatusSource reports a workspace folder's container state.
-type StatusSource interface {
-	Status(ctx context.Context, folder string) (devcontainer.Status, error)
-}
-
 // Options compose a Server.
 type Options struct {
-	Root *workspace.Root
-	// Data is Menagerie's data, which the workspace list joins to the folders.
-	Data       *store.Store
-	Status     StatusSource
-	Jobs       *jobs.Manager
-	Operations Operations
-	// Interviews takes answers for interview jobs. Nil takes none.
-	Interviews Interviews
-	// PairingTokens mints T3 Code pairing tokens. Nil mints none.
-	PairingTokens     PairingTokens
-	Policies          PolicySource
-	PolicyApplication PolicyApplication
-	Provisioned       bool
+	// Data is the controller's data, with what the hosts last reported.
+	Data *store.Store
+	// Hosts runs every job, on the host of its workspace, has the jobs of every
+	// host, and answers what else needs a host.
+	Hosts *controller.Controller
 	// Registry registers and changes templates.
 	Registry Registry
 	// Backups registers backup repositories. Nil registers none.
 	Backups BackupRegistry
-	// Credentials lists the credentials a backup repository can name. Nil
-	// lists none.
-	Credentials CredentialSource
-	// AppliedRecord is the source a workspace folder's applied record
-	// names, or "", and the applied version it gives a template of that
-	// source; a folder listed for the first time joins the registered
-	// template of that source with that applied version. Nil joins none.
-	AppliedRecord func(folder string) (string, func(store.Template) store.AppliedVersion)
 	// UI holds the built web UI (index.html and assets/). Nil serves no UI.
 	UI fs.FS
 }
@@ -105,6 +80,10 @@ func (s *Server) routes() []struct {
 		{Route{http.MethodDelete, "/api/backup-repositories/{id}"}, s.removeBackupRepository},
 		{Route{http.MethodPut, "/api/backup-repositories/{id}/credential"}, s.setBackupCredential},
 		{Route{http.MethodGet, "/api/credentials"}, s.listCredentials},
+		{Route{http.MethodGet, "/api/hosts"}, s.listHosts},
+		{Route{http.MethodDelete, "/api/hosts/{name}"}, s.removeHost},
+		{Route{http.MethodPost, "/api/hosts/{name}/approvals"}, s.approveHost},
+		{Route{http.MethodDelete, "/api/hosts/{name}/approvals/{fingerprint}"}, s.rejectHost},
 		{Route{http.MethodGet, "/api/jobs"}, s.listJobs},
 		{Route{http.MethodPost, "/api/jobs"}, s.startJob},
 		{Route{http.MethodGet, "/api/jobs/{id}"}, s.getJob},
@@ -143,8 +122,14 @@ func health(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-// ServeHTTP implements http.Handler.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+// ServeHTTP implements http.Handler. What a request stores relies on what the agents said that
+// it asked, so none of it is stored once the key of one of them was taken back.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		r = r.WithContext(store.Relying(r.Context()))
+	}
+	s.mux.ServeHTTP(w, r)
+}
 
 // Handle registers an additional route, such as a later operation's
 // routes. Patterns use net/http ServeMux syntax.
@@ -189,7 +174,14 @@ type activeJob struct {
 	State     jobs.State `json:"state"`
 }
 
+type workspaceHost struct {
+	Name       string     `json:"name"`
+	Connected  bool       `json:"connected"`
+	ReportedAt *time.Time `json:"reportedAt"`
+}
+
 type workspaceRow struct {
+	Host              workspaceHost       `json:"host"`
 	Policies          []string            `json:"policies"`
 	SelectionRevision int64               `json:"selectionRevision"`
 	AppliedRevision   *int64              `json:"appliedRevision"`
@@ -214,137 +206,159 @@ type workspaceRow struct {
 	ActiveJob    *activeJob `json:"activeJob"`
 }
 
-// listWorkspaces lists the workspace folders, each joined to its container and
-// to its workspace in Menagerie's data, and the workspaces whose folder is gone
-// that still hold a name or a key, as no-folder.
+// errDockerUnavailable says that a host's Docker Engine does not answer its agent, so that
+// the state of its workspaces is not known.
+func errDockerUnavailable(host string) error {
+	return refuse(http.StatusServiceUnavailable, "docker-unavailable", "Docker Engine of host %s does not answer", host)
+}
+
+// rootUsable refuses what needs a host's workspace root while the host says that it cannot
+// be used.
+func rootUsable(tx *store.Tx, host string) error {
+	problem, err := tx.RootProblem(host)
+	if err == nil && problem != "" {
+		return refuse(http.StatusInternalServerError, workspace.KindUnusable, "%s", problem)
+	}
+	return err
+}
+
+// listWorkspaces lists each workspace as its host last reported it: those with a
+// folder, joined to their container, and those whose folder is gone and for which the host
+// still holds a name or a key, as no-folder. A create that made no folder yet is not
+// one of them. A connected single host still reports root and Docker errors. An away
+// host and a troubled host among several are shown with what they last said.
 func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
-	names, err := s.opts.Root.Names()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "workspace-root-unreadable", Message: err.Error()})
-		return
-	}
-	unknown, err := s.opts.Data.Unknown(r.Context(), names)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	noFolder, err := s.opts.Data.Discover(r.Context(), names)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	// A folder listed for the first time joins the registered template
-	// its applied record's source names.
-	if s.opts.AppliedRecord != nil && len(unknown) > 0 {
-		_, err := s.opts.Data.JoinTemplates(r.Context(), unknown, func(name string) (string, func(store.Template) store.AppliedVersion) {
-			folder, err := s.opts.Root.Folder(name)
-			if err != nil {
-				return "", nil
+	rows := []workspaceRow{}
+	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
+		rows = rows[:0]
+		hosts, err := tx.AllEnrolled()
+		if err != nil {
+			return err
+		}
+		connected := s.opts.Hosts.Hosts()
+		byName := make(map[string]workspaceHost, len(hosts))
+		for _, h := range hosts {
+			info := workspaceHost{Name: h.Name, Connected: slices.Contains(connected, h.Name)}
+			if !h.ReportedAt.IsZero() {
+				info.ReportedAt = &h.ReportedAt
 			}
-			return s.opts.AppliedRecord(folder)
-		})
+			byName[h.Name] = info
+		}
+		singleConnected := len(hosts) == 1 && byName[hosts[0].Name].Connected
+		if singleConnected {
+			if err := rootUsable(tx, hosts[0].Name); err != nil {
+				return err
+			}
+		}
+		names, err := tx.Workspaces()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-			return
+			return err
 		}
-	}
-	rows := make([]workspaceRow, 0, len(names)+len(noFolder))
-	for _, name := range names {
-		folder, err := s.opts.Root.FolderPath(name)
+		settings, err := tx.PolicySettings()
 		if err != nil {
-			continue
+			return err
 		}
-		status, err := s.opts.Status.Status(r.Context(), folder)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, apiError{Kind: "docker-unavailable", Message: err.Error()})
-			return
+		for _, name := range names {
+			row, there, err := rowOf(tx, name, settings, byName, singleConnected)
+			if err != nil {
+				return err
+			}
+			if there {
+				rows = append(rows, row)
+			}
 		}
-		row := workspaceRow{Name: name, State: status.State}
-		if status.ContainerID != "" {
-			id := status.ContainerID
-			row.ContainerID = &id
-		}
-		rows = append(rows, s.withJob(row))
-	}
-	for _, name := range noFolder {
-		rows = append(rows, s.withJob(workspaceRow{Name: name, State: StateNoFolder}))
-	}
-	settings, selections, err := s.opts.Data.Policies(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	used, err := s.opts.Data.WorkspaceTemplates(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	backups, err := s.opts.Data.WorkspaceBackupRepositories(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	applied, err := s.opts.Data.AppliedVersions(r.Context())
-	if err != nil {
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
+		return nil
+	}); err != nil {
+		s.writeRequestError(w, err)
 		return
 	}
 	for i := range rows {
-		a := applied[rows[i].Name]
-		if a.Version != "" {
-			version := a.Version
-			rows[i].AppliedVersion = &version
-		}
-		if a.Commit != "" {
-			commit := a.Commit
-			rows[i].AppliedCommit = &commit
-		}
-		if b, ok := backups[rows[i].Name]; ok {
-			rows[i].BackupRepository = &backupRepositoryRef{ID: b.ID, Name: b.Name, URL: backuprepos.PublicURL(b.URL)}
-		}
-		if t, ok := used[rows[i].Name]; ok {
-			rows[i].Template = &templateRef{ID: t.ID, Name: t.Name}
-			rows[i].NeedsUpgrade = a.Version != "" && registry.Newer(t.CurrentVersion, a.Version)
-		}
-		selection := selections[rows[i].Name]
-		rows[i].Policies = selection.Policies
-		if rows[i].Policies == nil {
-			rows[i].Policies = []string{}
-		}
-		rows[i].NeedsChoice = []string{}
-		if selection.Imported {
-			rows[i].NeedsChoice = settings.NeedsChoice(selection.Policies)
-		}
-		rows[i].SelectionRevision = selection.Revision
-		rows[i].AppliedRevision = selection.AppliedRevision
-		rows[i].ApplyFailure = selection.ApplyFailure
-		rows[i].SelectionImported = selection.Imported
-		if selection.Key != nil {
-			key := selection.Key.String()
-			rows[i].XolotlKey = &key
-		}
+		rows[i] = s.withJob(rows[i])
 	}
-	slices.SortFunc(rows, func(a, b workspaceRow) int { return strings.Compare(a.Name, b.Name) })
 	writeJSON(w, http.StatusOK, map[string][]workspaceRow{"workspaces": rows})
+}
+
+// rowOf returns false for a workspace its host has never reported.
+func rowOf(tx *store.Tx, name string, settings store.PolicySettings, hosts map[string]workspaceHost, singleConnected bool) (row workspaceRow, there bool, err error) {
+	host, err := tx.Host(name)
+	if err != nil {
+		return row, false, err
+	}
+	report, there, err := tx.Report(host, name)
+	if err != nil || !there {
+		return row, false, err
+	}
+	if report.Silent && singleConnected {
+		return row, false, errDockerUnavailable(host)
+	}
+	if report.State == "" {
+		return row, false, nil // Its host has never said.
+	}
+	row = workspaceRow{Host: hosts[host], Name: name, State: report.State, ContainerID: optional(report.ContainerID)}
+	last, err := tx.AppliedVersion(name)
+	if err != nil {
+		return row, false, err
+	}
+	row.AppliedVersion, row.AppliedCommit = optional(last.Version), optional(last.Commit)
+	id, err := tx.WorkspaceTemplate(name)
+	if err != nil {
+		return row, false, err
+	}
+	if id != "" {
+		template, err := tx.Template(id)
+		if err != nil {
+			return row, false, err
+		}
+		row.Template = &templateRef{ID: template.ID, Name: template.Name}
+		row.NeedsUpgrade = last.Version != "" && applied.Newer(template.CurrentVersion, last.Version)
+	}
+	repository, ok, err := tx.WorkspaceBackupRepository(name)
+	if err != nil {
+		return row, false, err
+	}
+	if ok {
+		row.BackupRepository = &backupRepositoryRef{ID: repository.ID, Name: repository.Name, URL: backuprepos.PublicURL(repository.URL)}
+	}
+	selection, err := tx.Selection(name)
+	if err != nil {
+		return row, false, err
+	}
+	row.Policies, row.SelectionRevision, row.SelectionImported, row.XolotlKey = selection.Policies, selection.Revision, selection.Imported, optional(selection.Key)
+	row.NeedsChoice = []string{}
+	if selection.Imported {
+		row.NeedsChoice = settings.NeedsChoice(selection.Policies)
+	}
+	row.AppliedRevision = report.AppliedRevision
+	// The failure of an earlier selection says nothing of this one.
+	if report.FailedRevision != nil && *report.FailedRevision == selection.Revision {
+		row.ApplyFailure = report.Failure
+	}
+	return row, true, nil
+}
+
+func optional(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // withJob names the workspace's unfinished job on its row.
 func (s *Server) withJob(row workspaceRow) workspaceRow {
-	if job, ok := s.opts.Jobs.Active(row.Name); ok {
-		snap := job.Snapshot()
+	if snap, ok := s.opts.Hosts.Active(row.Name); ok {
 		row.ActiveJob = &activeJob{JobID: snap.JobID, Operation: snap.Operation, State: snap.State}
 	}
 	return row
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string][]jobs.Snapshot{"jobs": s.opts.Jobs.List()})
+	writeJSON(w, http.StatusOK, map[string][]jobs.Snapshot{"jobs": s.opts.Hosts.List()})
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
-	job, ok := s.opts.Jobs.Get(r.PathValue("id"))
+	job, ok := s.opts.Hosts.Get(r.PathValue("id"))
 	if !ok {
-		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: "no job with this id in this process"})
+		s.writeRequestError(w, controller.ErrNoJob)
 		return
 	}
 	writeJSON(w, http.StatusOK, job.Snapshot())
@@ -368,43 +382,49 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, apiError{Kind: "invalid-request", Message: "request body must hold exactly one JSON document"})
 		return
 	}
-	if req.Operation != OperationCreate && req.Policies != nil {
+	if req.Operation != agentprotocol.OperationCreate && req.Policies != nil {
 		s.writeRequestError(w, &RequestError{400, "invalid-request", "policies is only accepted for create."})
 		return
 	}
-	if req.BackupRepositoryID != "" && req.Operation != OperationCreate && req.Operation != OperationMoveBackup {
+	if req.BackupRepositoryID != "" && req.Operation != agentprotocol.OperationCreate && req.Operation != agentprotocol.OperationMoveBackup {
 		s.writeRequestError(w, &RequestError{400, "invalid-request", "backupRepositoryId is only accepted for create and move-backup."})
 		return
 	}
-	if req.Operation == OperationCreate {
-		if err := s.createPolicies(r.Context(), req); err != nil {
+	if req.Host != "" && req.Operation != agentprotocol.OperationCreate {
+		s.writeRequestError(w, &RequestError{400, "invalid-request", "host is only accepted for create."})
+		return
+	}
+	asked := jobRequest{JobRequest: req}
+	if req.Operation == agentprotocol.OperationCreate {
+		host, err := s.createHost(r.Context(), req.Host)
+		if err != nil {
 			s.writeRequestError(w, err)
 			return
 		}
+		req.Host, asked.Host = host, host
+		// The prepare transaction checks the root again before reserving the name.
+		if !slices.Contains(s.opts.Hosts.Hosts(), host) {
+			s.writeRequestError(w, controller.ErrOffline)
+			return
+		}
+		if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return rootUsable(tx, host) }); err != nil {
+			s.writeRequestError(w, err)
+			return
+		}
+		allowed, err := s.createPolicies(r.Context(), req)
+		if err != nil {
+			s.writeRequestError(w, err)
+			return
+		}
+		asked.allowed = allowed
 	}
-	op, ok := s.opts.Operations[req.Operation]
-	if !ok {
+	if _, ok := operations[req.Operation]; !ok {
 		writeError(w, http.StatusBadRequest, apiError{Kind: "unknown-operation", Message: "operation " + quote(req.Operation) + " is not available"})
 		return
 	}
-	runner, err := op(req)
+	job, err := s.start(r.Context(), asked)
 	if err != nil {
-		var re *RequestError
-		if errors.As(err, &re) {
-			writeError(w, re.Status, apiError{Kind: re.Kind, Message: re.Message})
-			return
-		}
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
-		return
-	}
-	job, err := s.opts.Jobs.Start(req.Workspace, req.Operation, runner)
-	var busy *jobs.BusyError
-	if errors.As(err, &busy) {
-		writeError(w, http.StatusConflict, apiError{Kind: "workspace-busy", Message: busy.Error(), ActiveJobID: busy.ActiveJobID})
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
+		s.writeRequestError(w, err)
 		return
 	}
 	w.Header().Set("Location", "/api/jobs/"+job.ID())

@@ -10,11 +10,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
-	"strings"
+
+	"github.com/wyrd-company/menagerie/backend/internal/grant"
 )
 
-// Selection reads a workspace's desired and applied selection atomically.
+// Selection reads a workspace's selection.
 func (s *Store) Selection(ctx context.Context, name string) (out Selection, err error) {
 	err = s.Update(ctx, func(t *Tx) error { out, err = t.Selection(name); return err })
 	return
@@ -50,15 +52,8 @@ func (settings PolicySettings) ValidateChoices(next, previous []string, create b
 
 // CheckAllowed refuses selected names missing from Wyrwood's current list.
 func CheckAllowed(selected, allowed []string) error {
-	outside := []string{}
-	for _, p := range selected {
-		if !slices.Contains(allowed, p) {
-			outside = append(outside, p)
-		}
-	}
-	slices.Sort(outside)
-	if len(outside) > 0 {
-		return &PolicyError{"policy-outside-grant", "Policies outside the operator key's grant or missing in Wyrwood: " + strings.Join(slices.Compact(outside), ", ")}
+	if outside := grant.Outside(selected, allowed); len(outside) > 0 {
+		return &PolicyError{"policy-outside-grant", grant.Refusal(outside)}
 	}
 	return nil
 }
@@ -79,78 +74,50 @@ func (t *Tx) replacePolicies(name string, policies []string) error {
 // transaction as the edit. Empty selections are valid.
 func (s *Store) SaveSelection(ctx context.Context, name string, policies []string, revision int64, allowed []string) (saved Selection, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
-		old, e := t.Selection(name)
-		if e != nil {
-			return e
-		}
-		if old.Revision != revision || !old.Imported {
-			return &PolicyError{"selection-changed", "The workspace's policies changed. Reload them and try again."}
-		}
-		settings, e := t.PolicySettings()
-		if e != nil {
-			return e
-		}
-		if e = settings.ValidateChoices(policies, old.Policies, false); e != nil {
-			return e
-		}
-		added := []string{}
-		for _, p := range policies {
-			if !slices.Contains(old.Policies, p) {
-				added = append(added, p)
-			}
-		}
-		if e = CheckAllowed(added, allowed); e != nil {
-			return e
-		}
-		if e = t.replacePolicies(name, policies); e != nil {
-			return e
-		}
-		if _, e = t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1, apply_failure = NULL WHERE name = ?`, name); e != nil {
-			return e
-		}
-		saved, e = t.Selection(name)
-		return e
-	})
-	return
-}
-
-// SetCreateSelection runs after BeginCreate and before any template work. The
-// checks run again against the current settings, including their requirements.
-func (s *Store) SetCreateSelection(ctx context.Context, name string, policies, allowed []string) error {
-	return s.Update(ctx, func(t *Tx) error {
-		settings, err := t.PolicySettings()
-		if err != nil {
-			return err
-		}
-		next := slices.Concat(policies, settings.Required)
-		slices.Sort(next)
-		next = slices.Compact(next)
-		if err = settings.ValidateChoices(next, nil, true); err != nil {
-			return err
-		}
-		if err = CheckAllowed(next, allowed); err != nil {
-			return err
-		}
-		if err = t.replacePolicies(name, next); err != nil {
-			return err
-		}
-		_, err = t.exec(`UPDATE workspaces SET selection_revision = max(selection_revision, 1), selection_imported = 1 WHERE name = ?`, name)
+		saved, err = t.SaveSelection(name, policies, revision, allowed)
 		return err
 	})
+	return saved, err
 }
 
-// ImportSelection takes over the binding (or legacy declaration) once. The
-// revision changes even for an empty import, invalidating a pre-import edit.
-func (s *Store) ImportSelection(ctx context.Context, name string, policies []string, values map[string]string, key *Key) error {
-	return s.Update(ctx, func(t *Tx) error { return t.ImportSelection(name, policies, values, key) })
-}
-
-// ImportSelection takes over a selection within the first-start transaction.
-func (t *Tx) ImportSelection(name string, policies []string, values map[string]string, key *Key) error {
-	old, err := t.Selection(name)
-	if err != nil || old.Imported {
-		return err
+// SaveSelection checks and stores an edit within the caller's transaction.
+func (t *Tx) SaveSelection(name string, policies []string, revision int64, allowed []string) (Selection, error) {
+	old, e := t.Selection(name)
+	if e != nil {
+		return Selection{}, e
 	}
+	if old.Revision != revision || !old.Imported {
+		return Selection{}, &PolicyError{"selection-changed", "The workspace's policies changed. Reload them and try again."}
+	}
+	settings, e := t.PolicySettings()
+	if e != nil {
+		return Selection{}, e
+	}
+	if e = settings.ValidateChoices(policies, old.Policies, false); e != nil {
+		return Selection{}, e
+	}
+	added := []string{}
+	for _, p := range policies {
+		if !slices.Contains(old.Policies, p) {
+			added = append(added, p)
+		}
+	}
+	if e = CheckAllowed(added, allowed); e != nil {
+		return Selection{}, e
+	}
+	if e = t.replacePolicies(name, policies); e != nil {
+		return Selection{}, e
+	}
+	if _, e = t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); e != nil {
+		return Selection{}, e
+	}
+	return t.Selection(name)
+}
+
+// SetCreateSelection sets the selection of a workspace whose create began in this
+// transaction. The checks run against the current settings, including their
+// requirements.
+func (t *Tx) SetCreateSelection(name string, policies, allowed []string) error {
 	settings, err := t.PolicySettings()
 	if err != nil {
 		return err
@@ -158,159 +125,81 @@ func (t *Tx) ImportSelection(name string, policies []string, values map[string]s
 	next := slices.Concat(policies, settings.Required)
 	slices.Sort(next)
 	next = slices.Compact(next)
+	if err = settings.ValidateChoices(next, nil, true); err != nil {
+		return err
+	}
+	if err = CheckAllowed(next, allowed); err != nil {
+		return err
+	}
 	if err = t.replacePolicies(name, next); err != nil {
 		return err
 	}
-	if values == nil {
-		values = map[string]string{}
-	}
-	raw, err := json.Marshal(values)
-	if err != nil {
-		return err
-	}
-	var identity any
-	if key != nil {
-		b, e := json.Marshal(key)
-		if e != nil {
-			return e
-		}
-		identity = string(b)
-	}
-	_, err = t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1, selection_imported = 1, policy_values = ?, xolotl_identity = ? WHERE name = ?`, string(raw), identity, name)
+	_, err = t.exec(`UPDATE workspaces SET selection_revision = max(selection_revision, 1), selection_imported = 1 WHERE name = ?`, name)
 	return err
 }
 
-// Identity remembers new value names and a key exactly once. Existing values
-// and an imported key survive selection and configuration changes.
-func (s *Store) Identity(ctx context.Context, name string, valueNames []string, key *Key) (out Selection, err error) {
-	err = s.Update(ctx, func(t *Tx) error {
-		old, e := t.Selection(name)
-		if e != nil {
-			return e
-		}
-		for _, n := range valueNames {
-			if _, ok := old.Values[n]; !ok {
-				old.Values[n] = name
-			}
-		}
-		if old.Key == nil {
-			old.Key = key
-		}
-		raw, e := json.Marshal(old.Values)
-		if e != nil {
-			return e
-		}
-		var identity any
-		if old.Key != nil {
-			b, e := json.Marshal(old.Key)
-			if e != nil {
-				return e
-			}
-			identity = string(b)
-		}
-		if _, e = t.exec(`UPDATE workspaces SET policy_values = ?, xolotl_identity = ? WHERE name = ?`, string(raw), identity, name); e != nil {
-			return e
-		}
-		out, e = t.Selection(name)
-		return e
-	})
-	return
+// TakeSelection takes a selection that the controller does not have from what the
+// workspace's binding holds, with the required policies added, and says whether it
+// did. It does so once: a selection that it has, however it came by it, stays. The
+// revision changes also when the binding holds nothing, so an edit that was made from
+// a selection read before is refused as stale.
+func (t *Tx) TakeSelection(name string, policies []string, values map[string]string) (taken bool, err error) {
+	old, err := t.Selection(name)
+	if err != nil || old.Imported {
+		return false, err
+	}
+	settings, err := t.PolicySettings()
+	if err != nil {
+		return false, err
+	}
+	next := slices.Concat(policies, settings.Required)
+	slices.Sort(next)
+	if err = t.replacePolicies(name, slices.Compact(next)); err != nil {
+		return false, err
+	}
+	if err := t.takeValues(name, old.Values, values); err != nil {
+		return false, err
+	}
+	_, err = t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1, selection_imported = 1 WHERE name = ?`, name)
+	return err == nil, err
 }
 
-// Applied records only the revision actually observed. A concurrent edit
-// remains unapplied and keeps any failure from a newer attempt.
-func (s *Store) Applied(ctx context.Context, name string, revision int64) error {
-	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE workspaces SET applied_revision = ?, apply_failure = CASE WHEN selection_revision = ? THEN NULL ELSE apply_failure END WHERE name = ?`, revision, revision, name)
-		return err
-	})
-}
-
-// AppliedWithoutName records the current imported selection when there is no
-// current container name. The check and observation share a transaction with
-// name changes, so discovery cannot cover a binding that still needs applying.
-func (s *Store) AppliedWithoutName(ctx context.Context, name string, revision int64) error {
-	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE workspaces SET applied_revision = ?, apply_failure = NULL
-  WHERE name = ? AND selection_imported = 1 AND selection_revision = ?
-  AND NOT EXISTS (SELECT 1 FROM container_names WHERE workspace = ? AND current = 1)`, revision, name, revision, name)
-		return err
-	})
-}
-
-func (t *Tx) appliedWithoutName(name string) error {
-	_, err := t.exec(`UPDATE workspaces SET applied_revision = selection_revision, apply_failure = NULL
-  WHERE name = ? AND selection_imported = 1
-  AND NOT EXISTS (SELECT 1 FROM container_names WHERE workspace = ? AND current = 1)`, name, name)
+// LackSelection records that the controller does not have the selection of a workspace,
+// which its agent then reads from the workspace's binding.
+func (t *Tx) LackSelection(name string) error {
+	_, err := t.exec(`UPDATE workspaces SET selection_imported = 0 WHERE name = ?`, name)
 	return err
 }
 
-// Applying clears an observation at this revision before a binding mutation.
-// A crash before the confirming read must leave the selection retryable. An
-// older attempt cannot clear a newer successful revision.
-func (s *Store) Applying(ctx context.Context, name string, revision int64) error {
-	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE workspaces SET applied_revision = CASE WHEN applied_revision = ? THEN NULL ELSE applied_revision END WHERE name = ?`, revision, name)
-		return err
-	})
-}
-
-// ApplyFailed invalidates application of the failed revision and retains its
-// failure only while that selection is current. Newer successful attempts stay.
-func (s *Store) ApplyFailed(ctx context.Context, name string, revision int64, failure ApplyFailure) error {
-	raw, err := json.Marshal(failure)
+// SetNamed records what a workspace's agent named for it: its key and its values. The
+// controller owns both and they never change, so what it has stays.
+func (t *Tx) SetNamed(name, key string, values map[string]string) error {
+	old, err := t.Selection(name)
 	if err != nil {
 		return err
 	}
-	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE workspaces SET applied_revision = CASE WHEN applied_revision = ? THEN NULL ELSE applied_revision END, apply_failure = CASE WHEN selection_revision = ? THEN ? ELSE apply_failure END WHERE name = ?`, revision, revision, string(raw), name)
-		return err
-	})
-}
-
-// BindingID records the ID resolved for this workspace's container name.
-func (s *Store) BindingID(ctx context.Context, workspace, name, id string) error {
-	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`UPDATE container_names SET binding_id = ? WHERE workspace = ? AND name = ?`, nullable(id), workspace, name)
-		return err
-	})
-}
-
-type selectionImportFallback struct {
-	Policies []string          `json:"policies"`
-	Values   map[string]string `json:"values"`
-}
-
-// SelectionImportFallback reads the legacy members frozen with import 5's mark.
-// A pending import must not take them from files an upgrade has since replaced.
-func (s *Store) SelectionImportFallback(ctx context.Context, name string) (policies []string, values map[string]string, err error) {
-	var fallback selectionImportFallback
-	err = s.Update(ctx, func(t *Tx) error {
-		var raw string
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT selection_import_fallback FROM workspaces WHERE name = ?`, name).Scan(&raw); err != nil {
+	if old.Key == "" && key != "" {
+		if _, err := t.exec(`UPDATE workspaces SET xolotl_key = ? WHERE name = ?`, key, name); err != nil {
 			return err
 		}
-		return json.Unmarshal([]byte(raw), &fallback)
-	})
-	return fallback.Policies, fallback.Values, err
+	}
+	return t.takeValues(name, old.Values, values)
 }
 
-// PrepareSelectionImport runs with import 5's global mark. A declared current
-// name waits for a binding read; its fallback and identity are frozen even
-// during outages, before a template change can replace their source files.
-func (t *Tx) PrepareSelectionImport(name string, policies []string, values map[string]string, key *Key) error {
-	fallback, err := json.Marshal(selectionImportFallback{Policies: policies, Values: values})
+// takeValues adds the values that a workspace lacks to those it has.
+func (t *Tx) takeValues(name string, has, values map[string]string) error {
+	all := maps.Clone(values)
+	if all == nil {
+		all = map[string]string{}
+	}
+	maps.Copy(all, has)
+	if maps.Equal(all, has) {
+		return nil
+	}
+	raw, err := json.Marshal(all)
 	if err != nil {
 		return err
 	}
-	var identity any
-	if key != nil {
-		raw, err := json.Marshal(key)
-		if err != nil {
-			return err
-		}
-		identity = string(raw)
-	}
-	_, err = t.exec(`UPDATE workspaces SET selection_imported = 0, xolotl_identity = ?, selection_import_fallback = ?, selection_revision = selection_revision + 1 WHERE name = ?`, identity, string(fallback), name)
+	_, err = t.exec(`UPDATE workspaces SET policy_values = ? WHERE name = ?`, string(raw), name)
 	return err
 }

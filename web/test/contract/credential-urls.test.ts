@@ -29,7 +29,7 @@ it.each(table.cases.filter((c) => !c.refused))(
   "URL table: reads $url as the service does",
   ({ url, server, kind, served }) => {
     expect(urlKind(url)).toBe(kind);
-    const apps = [{ name: "sample-org", server: server ?? table.server }];
+    const apps = [{ name: "sample-org", server: server ?? table.server, hosts: ["local"] }];
     expect(servingApps(url, apps).length > 0).toBe(served);
   },
 );
