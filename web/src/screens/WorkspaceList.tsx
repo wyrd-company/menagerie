@@ -643,10 +643,12 @@ export function WorkspaceList({
 
 function WaitingForWorkspaces() {
   return (
-    <p className="empty">
-      This host's workspaces will show here once it joins.{" "}
-      <Link href={paths.hosts()}>See the takeover on Hosts</Link>.
-    </p>
+    <div className="empty">
+      <p>
+        This host's workspaces will show here once it joins.{" "}
+        <Link href={paths.hosts()}>See the takeover on Hosts</Link>.
+      </p>
+    </div>
   );
 }
 

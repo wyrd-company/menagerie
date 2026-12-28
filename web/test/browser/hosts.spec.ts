@@ -266,6 +266,10 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.goto("/");
       const joining = page.getByRole("region", { name: "studio", exact: true });
       await expect(joining.getByText(/workspaces will show here once it joins/)).toBeVisible();
+      await expectNoHorizontalScroll(page);
+      await joining.screenshot({
+        path: `evidence/screenshots/workspaces-host-joining-${suffix}.png`,
+      });
       await joining.getByRole("link", { name: "See the takeover on Hosts" }).click();
       const waiting = page.getByRole("listitem", { name: "studio" });
       await expect(waiting.getByText("This host brings its policy settings.")).toBeVisible();
