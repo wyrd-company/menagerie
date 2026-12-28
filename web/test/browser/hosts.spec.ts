@@ -125,10 +125,13 @@ async function expectHostCardsToFit(page: Page, width: number) {
         const range = document.createRange();
         range.selectNodeContents(node);
         const text = range.getBoundingClientRect();
+        const column = main.contains(node) ? first : outer;
         if (
           box.width < 1 ||
           box.left < bounds.left ||
           box.right > bounds.right ||
+          box.left < column.left - 1 ||
+          box.right > column.right + 1 ||
           text.width < 1 ||
           text.left < box.left - 1 ||
           text.right > box.right + 1
