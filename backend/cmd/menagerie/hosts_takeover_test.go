@@ -334,10 +334,10 @@ func (i *install) decided() map[string]string {
 	return out
 }
 
-// kept is the same at the controller and at the agent.
-func (i *install) kept() map[string]string {
+// kept is the same at a controller and at the agent.
+func (i *install) kept(controller *imageContainer) map[string]string {
 	i.Helper()
-	db, out := databaseOf(i.controller(), "menagerie.db"), map[string]string{}
+	db, out := databaseOf(controller, "menagerie.db"), map[string]string{}
 	for of, query := range map[string]string{"policies": policiesOf, "applied version": appliedOf, "values": valuesOf, "backups": backupOf, "template": templateOf, "key name": `SELECT name, coalesce(xolotl_key, '-') FROM workspaces`} {
 		reads(i.T, db, out, of, query)
 	}
@@ -483,7 +483,8 @@ func (i *install) killed() {
 // TestHostsTakeOver has two installs of the last release become the agents of the rig's
 // controller. The first is taken over at once. The second has a workspace of the same name, waits
 // for a manager, and each side is killed on the way. Then the folder of that name is removed, and the first
-// install goes back to the last release and joins again.
+// install goes back to the last release, is upgraded on its own with its configuration as it is, and
+// joins again.
 func TestHostsTakeOver(t *testing.T) {
 	s := openRig(t)
 	s.ready()
@@ -524,7 +525,7 @@ func TestHostsTakeOver(t *testing.T) {
 	s.shows("harbour", "running")
 	s.shows("shared", "running")
 	same(t, "after the takeover", first.runningOf("harbour", "shared"), before)
-	same(t, "after the takeover", first.kept(), was)
+	same(t, "after the takeover", first.kept(s.controller()), was)
 	first.backsUp("harbour", "after the takeover")
 	if got := s.keyOf("shared"); got != key || got == "" {
 		t.Error("the Xolotl key of shared is another one")
@@ -578,7 +579,7 @@ func TestHostsTakeOver(t *testing.T) {
 		return slices.Equal(enrolled[second.h.Name].NameTaken, []string{"shared"})
 	})
 	same(t, "after the takeover", second.runningOf("orchard", "shared"), before)
-	now := second.kept()
+	now := second.kept(s.controller())
 	for key := range was {
 		if strings.HasSuffix(key, " of shared") && !strings.HasPrefix(key, "key ") {
 			delete(was, key) // The controller has the other workspace of the name.
@@ -654,6 +655,27 @@ func TestHostsTakeOver(t *testing.T) {
 	if got := s.ask(http.MethodDelete, "/api/hosts/"+first.h.Name, "", http.StatusConflict); !strings.Contains(got, "host-in-use") {
 		t.Errorf("the host is removed: %s", got)
 	}
+
+	// The upgrade of an install that stays its own: the configuration of the last release, which has
+	// both roles, and the volume that it wrote.
+	before, was = first.runningOf("harbour", "shared"), first.decided()
+	first.runs(s.testedImage(), first.both)
+	first.own.waitReady(0)
+	first.signsIn()
+	within(t, seenLimit, "the upgraded install lists its workspaces", func() bool {
+		list.Workspaces = nil
+		if err := json.Unmarshal([]byte(first.asks(http.MethodGet, "/api/workspaces", "", http.StatusOK)), &list); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(list.Workspaces) == "[{harbour running} {shared running}]"
+	})
+	same(t, "upgraded with both roles", first.runningOf("harbour", "shared"), before)
+	same(t, "upgraded with both roles", first.kept(first.own), was)
+	first.backsUp("harbour", "upgraded with both roles")
+	if snap := runJob(t, first.manager, first.origin, "commit", "shared"); snap.State != jobs.Succeeded {
+		t.Errorf("a commit by the upgraded install ended %s: %+v", snap.State, snap.Error)
+	}
+
 	before = first.runningOf("harbour", "shared")
 	offer := first.takeover().OfferID
 	first.runs(s.testedImage(), first.alone)
