@@ -105,6 +105,7 @@ func TestAHostIsNamedAsDockerNamesIt(t *testing.T) {
 		"named later":   {{hostname{err: away}, "", "local"}, {hostname{name: "crane"}, "", "crane"}},
 		"away later":    {{hostname{name: "crane"}, "", "crane"}, {hostname{err: away}, "", "crane"}, {hostname{name: ""}, "", "crane"}},
 		"renamed":       {{hostname{name: "crane"}, "", "crane"}, {hostname{name: "heron"}, "", "heron"}, {hostname{err: away}, "", "heron"}},
+		"never its own": {{hostname{name: "heron"}, "heron", "local"}, {hostname{name: "crane"}, "", "crane"}},
 		"name is taken": {{hostname{name: "crane"}, "", "crane"}, {hostname{name: "heron"}, "heron", "crane"}, {hostname{err: away}, "", "crane"}},
 	} {
 		t.Run(name, func(t *testing.T) {
