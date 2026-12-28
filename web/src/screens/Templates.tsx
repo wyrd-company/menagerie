@@ -15,6 +15,7 @@ import { CredentialChange } from "../ui/CredentialChange.tsx";
 import { CredentialPicker, describeCredential, effectiveChoice } from "../ui/CredentialPicker.tsx";
 import { StatusBadge } from "../ui/StatusBadge.tsx";
 import { hostsLackingCredential, useCredentialCatalog, useTemplateURL } from "../ui/credentials.ts";
+import { CheckNotice } from "../ui/CheckNotice.tsx";
 import { useValidated } from "../ui/useValidated.ts";
 
 const asError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, null, String(e)));
@@ -42,6 +43,7 @@ export function TemplatesScreen() {
     error,
     credentials,
     credentialsError,
+    checking,
     load,
   } = useCredentialCatalog(listTemplates);
   const [registering, setRegistering] = useState(false);
@@ -75,17 +77,19 @@ export function TemplatesScreen() {
           </button>
         </div>
       ) : null}
-      {credentials?.unavailableOn.length || credentialsError ? (
-        <div className="notice notice-warn">
-          <p>
-            {credentialsError ||
-              `Did not answer the credential check: ${credentials?.unavailableOn.join(", ")}.`}
-          </p>
-          <button type="button" onClick={() => void load()}>
-            Check again
-          </button>
-        </div>
-      ) : null}
+      <CheckNotice
+        message={
+          credentialsError ??
+          (credentials?.unavailableOn.length
+            ? `Did not answer the credential check: ${credentials.unavailableOn.join(", ")}.`
+            : null)
+        }
+        checking={checking}
+        retry="Check again"
+        checkingText="Checking credentials…"
+        checkedText="Credential check complete."
+        onRetry={() => void load({ keepCatalog: true })}
+      />
       {templates === null && !error ? <p className="muted">Reading templates…</p> : null}
       {templates?.length === 0 ? (
         <div className="empty">

@@ -125,6 +125,10 @@ test("one host keeps the workspace list and create form free of host choices", a
   await page.getByRole("navigation").getByRole("link", { name: "New workspace" }).click();
   await expect(page.getByRole("group", { name: "Host", exact: true })).toHaveCount(0);
   await expect(page.getByRole("group", { name: /^Template/ })).toBeVisible();
+  await expect(page.getByRole("radio", { name: /Example backups/ })).toBeChecked();
+  await expect(
+    page.getByText(/cannot use these choices|These choices are unavailable/),
+  ).toHaveCount(0);
   await page.getByRole("link", { name: "Hosts" }).click();
   await expect(page.getByRole("button", { name: "Add a host" })).toBeEnabled();
 });
@@ -323,13 +327,24 @@ test("changing the host keeps usable choices and explains each unavailable choic
   await page.goto("/create");
   const officeOption = page.getByRole("radio", { name: /office.*amd64/ });
   const buildOption = page.getByRole("radio", { name: /build.*arm64/ });
+  const example = page.getByRole("radio", { name: /Example backups/i });
+  const shared = page.getByRole("radio", { name: /Shared backups/ });
+  await buildOption.check();
+  await expect(page.getByText(/1 backup repository is hidden/)).toBeVisible();
+  await expect(shared).toBeChecked();
   await officeOption.check();
+  await expect(shared).not.toBeChecked();
+  await expect(example).not.toBeChecked();
+  await expect(page.getByText(/cannot use these choices/)).toHaveCount(0);
+
   await page.getByRole("radio", { name: /Sample kit/i }).check();
-  await page.getByRole("radio", { name: /Example backups/i }).check();
+  await example.check();
   await page.getByRole("checkbox", { name: /^workspace/ }).check();
   await page.getByRole("checkbox", { name: /^bob-ssh/ }).check();
   await page.getByLabel("Workspace name").fill("carry-me");
-  await buildOption.check();
+  await officeOption.focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(buildOption).toBeChecked();
   await expect(page.getByText(/Sample kit \(template credential missing\)/)).toContainText(
     "Example backups (backup repository credential missing)",
   );
@@ -337,12 +352,30 @@ test("changing the host keeps usable choices and explains each unavailable choic
   await expect(page.getByText(/1 template is hidden/)).toBeVisible();
   await expect(page.getByText(/1 backup repository is hidden/)).toBeVisible();
   await expect(page.getByRole("checkbox", { name: /^workspace/ })).toBeChecked();
+  await expect(shared).not.toBeChecked();
   await page.getByRole("radio", { name: /Shared kit/ }).check();
-  await officeOption.check();
+  await page.getByRole("button", { name: "Begin interview" }).click();
+  await expect(page.getByText("Choose a backup repository.")).toBeVisible();
+
+  await buildOption.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(officeOption).toBeChecked();
   await expect(page.getByRole("radio", { name: /Shared kit/ })).toBeChecked();
-  await expect(page.getByRole("radio", { name: /Shared backups/ })).toBeChecked();
-  await expect(page.getByRole("radio", { name: /Sample kit/i })).not.toBeChecked();
+  await expect(example).toBeChecked();
+  await expect(shared).not.toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /^bob-ssh/ })).toBeChecked();
+  await expect(page.getByText(/cannot use these choices/)).toHaveCount(0);
   await expect(page.getByLabel("Workspace name")).toHaveValue("carry-me");
+  const request = page.waitForRequest(
+    (request) => request.url().endsWith("/api/jobs") && request.method() === "POST",
+  );
+  await page.getByRole("button", { name: "Begin interview" }).click();
+  expect((await request).postDataJSON()).toMatchObject({
+    host: "office",
+    templateId: "both",
+    backupRepositoryId: await example.getAttribute("value"),
+    policies: expect.arrayContaining(["bob-ssh"]),
+  });
 });
 
 test("the workspace register refreshes when an approved host reports new workspaces or reconnects", async ({
@@ -850,6 +883,14 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(page.getByText("office did not answer the credential check.")).toBeVisible();
       await expect(page.getByRole("radio", { name: /Sample kit/ })).toBeVisible();
       await capture("create-host-unanswered");
+      await page.getByRole("radio", { name: /Sample kit/ }).check();
+      await page.getByRole("radio", { name: /Example backups/ }).check();
+      await page.getByRole("radio", { name: /build.*arm64/ }).check();
+      await expect(page.getByText(/build cannot use these choices/)).toContainText(
+        "Example backups (backup repository credential missing)",
+      );
+      await expect(page.getByRole("radio", { name: /Studio backups/ })).not.toBeChecked();
+      await capture("create-host-choices-unavailable");
       await page.goto("/create?host=away");
       await expect(page.getByText("away is away. You can continue when it returns.")).toBeVisible();
       await expect(page.getByRole("button", { name: "Begin interview" })).toBeDisabled();
@@ -896,4 +937,174 @@ test("policies says when all hosts are away", async ({ page }) => {
   await page.goto("/policies");
   await expect(page.getByText("All hosts are away.", { exact: false })).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+});
+
+test("the create form offers a new choice after the chosen host is removed", async ({ page }) => {
+  let hosts = [office, build];
+  await page.clock.install();
+  await page.route("**/api/hosts", (route) => route.fulfill({ json: { ...data, hosts } }));
+  await page.goto("/create");
+  await page.getByRole("radio", { name: /build.*arm64/ }).check();
+  await page.getByLabel("Workspace name").fill("keep-my-name");
+  hosts = [office];
+  await page.clock.runFor(5_100);
+  await expect(page.getByText(/build is no longer approved/)).toBeVisible();
+  await page.getByRole("link", { name: "Choose a host" }).click();
+  await expect(page.getByText(/build is no longer approved/)).toHaveCount(0);
+  await expect(page.getByLabel("Workspace name")).toHaveValue("keep-my-name");
+  await expect(page.getByRole("button", { name: "Begin interview" })).toBeEnabled();
+});
+
+test("discovering several hosts keeps focus and work already started", async ({ page }) => {
+  const hosts = holdReply();
+  await page.route("**/api/hosts", async (route) => {
+    await hosts.promise;
+    await route.fulfill({ json: data });
+  });
+  await page.goto("/create");
+  const name = page.getByLabel("Workspace name");
+  await name.fill("already-typed");
+  hosts.release();
+  await expect(page.getByRole("radio", { name: /office.*amd64/ })).toBeVisible();
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("already-typed");
+  await expect(page.getByRole("button", { name: "Begin interview" })).toBeDisabled();
+});
+
+test("checks the selected host's current policies and credentials after it reconnects", async ({
+  page,
+}) => {
+  let online = false;
+  let missing = true;
+  await page.clock.install();
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({ json: { ...data, hosts: [office, { ...build, connected: online }] } }),
+  );
+  await page.route("**/api/policies", async (route) => {
+    const catalog = (await (await route.fetch()).json()) as Policies;
+    await route.fulfill({
+      json: {
+        ...catalog,
+        unavailableOn: online ? [] : ["build"],
+        policies: catalog.policies.map((item) => ({
+          ...item,
+          notGrantedOn: online && item.name === "bob-ssh" ? ["build"] : [],
+        })),
+      },
+    });
+  });
+  await page.route("**/api/credentials", async (route) => {
+    const catalog = await (await route.fetch()).json();
+    if (online) missing = false;
+    await route.fulfill({ json: { ...catalog, unavailableOn: online ? [] : ["build"] } });
+  });
+  await page.route("**/api/templates", async (route) => {
+    const unavailable = !missing;
+    const { templates } = (await (await route.fetch()).json()) as { templates: Template[] };
+    await route.fulfill({
+      json: {
+        templates: templates.map((item) => ({
+          ...item,
+          unusableOn: item.id === "sample-kit" && unavailable ? ["build"] : [],
+        })),
+      },
+    });
+  });
+  await page.goto("/create?host=build");
+  await expect(page.getByText("build did not answer the credential check.")).toBeVisible();
+  await expect(page.getByText("build did not answer the policy check.")).toBeVisible();
+  const template = page.getByRole("radio", { name: /Sample kit/ });
+  await expect(template).toBeVisible();
+  online = true;
+  await page.clock.runFor(5_100);
+  await expect(page.getByText("build did not answer the credential check.")).toHaveCount(0);
+  await expect(page.getByText("build did not answer the policy check.")).toHaveCount(0);
+  await expect(template).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: "bob-ssh" })).toHaveCount(0);
+});
+
+test("choosing a host with missing answers checks its catalogs again", async ({ page }) => {
+  await severalHosts(page);
+  let credentialsReads = 0;
+  let policiesReads = 0;
+  await page.route("**/api/credentials", async (route) => {
+    const catalog = await (await route.fetch()).json();
+    await route.fulfill({
+      json: { ...catalog, unavailableOn: ++credentialsReads === 1 ? ["build"] : [] },
+    });
+  });
+  await page.route("**/api/policies", async (route) => {
+    const catalog = await (await route.fetch()).json();
+    await route.fulfill({
+      json: { ...catalog, unavailableOn: ++policiesReads === 1 ? ["build"] : [] },
+    });
+  });
+  await page.goto("/create?host=office");
+  await expect(page.getByRole("radio", { name: /Sample kit/ })).toBeVisible();
+  await expect.poll(() => [credentialsReads, policiesReads]).toEqual([1, 1]);
+  await page.getByRole("radio", { name: /build.*arm64/ }).check();
+  await expect.poll(() => [credentialsReads, policiesReads]).toEqual([2, 2]);
+  await expect(page.getByText(/build did not answer/)).toHaveCount(0);
+});
+
+for (const [screen, optional] of [
+  ["/templates", "Sample kit"],
+  ["/backup-repositories", "Example backups"],
+  ["/create?host=build", "Sample kit"],
+] as const) {
+  test(`credential retry keeps the catalog and focus on ${screen}`, async ({ page }) => {
+    await severalHosts(page);
+    let pending = false;
+    const replies = holdReply();
+    await page.route("**/api/credentials", async (route) => {
+      const catalog = await (await route.fetch()).json();
+      if (pending) await replies.promise;
+      await route.fulfill({ json: { ...catalog, unavailableOn: pending ? [] : ["build"] } });
+    });
+    await page.goto(screen);
+    const check = page.getByRole("button", { name: "Check again" });
+    const item = screen.startsWith("/create")
+      ? page.getByRole("radio", { name: new RegExp(optional) })
+      : page.getByRole("heading", { name: optional, exact: true });
+    await expect(item).toBeVisible();
+    await check.focus();
+    pending = true;
+    await page.keyboard.press("Enter");
+    const checking = page.getByRole("button", { name: "Checking credentials…" });
+    await expect(checking).toBeFocused();
+    await expect(checking).toBeDisabled();
+    await expect(item).toBeVisible();
+    await expect(page.getByText(/did not answer the credential check/i)).toBeVisible();
+    replies.release();
+    await expect(check).toBeFocused();
+    await expect(page.getByText(/did not answer the credential check/i)).toHaveCount(0);
+    await expect(item).toBeVisible();
+  });
+}
+
+test("a policy retry keeps the last choices and focus until new policies arrive", async ({
+  page,
+}) => {
+  await severalHosts(page);
+  let retrying = false;
+  const reply = holdReply();
+  await page.route("**/api/policies", async (route) => {
+    const previous = await (await route.fetch()).json();
+    if (retrying) await reply.promise;
+    await route.fulfill({ json: { ...previous, unavailableOn: retrying ? [] : ["build"] } });
+  });
+  await page.goto("/create?host=build");
+  const policy = page.getByRole("checkbox", { name: "bob-ssh" });
+  await policy.check();
+  const retry = page.getByRole("button", { name: "Retry policies" });
+  await retry.focus();
+  retrying = true;
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Checking policies…" })).toBeFocused();
+  await expect(page.getByText("build did not answer the policy check.")).toBeVisible();
+  await expect(policy).toBeChecked();
+  reply.release();
+  await expect(retry).toBeFocused();
+  await expect(page.getByText("build did not answer the policy check.")).toHaveCount(0);
+  await expect(policy).toBeChecked();
 });

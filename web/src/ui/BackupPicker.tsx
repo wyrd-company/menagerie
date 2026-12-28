@@ -42,6 +42,9 @@ export function BackupPicker({ repositories, value, onChange, disabled, hiddenCh
               value={r.id}
               checked={value === r.id}
               onChange={() => onChange(r.id)}
+              onClick={() => {
+                if (value === r.id) onChange(r.id);
+              }}
             />
             <span className="template-name">{r.name}</span>
             <span className="template-id mono backup-url" title={r.url}>
