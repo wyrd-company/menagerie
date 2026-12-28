@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { BackupRepository } from "../api/types.ts";
 import { paths } from "../router.ts";
 import { Link } from "./Link.tsx";
@@ -5,7 +6,7 @@ import { Link } from "./Link.tsx";
 interface Props {
   repositories: BackupRepository[];
   disabled?: boolean;
-  filtered: boolean;
+  hiddenChoices?: ReactNode;
   value: string | null;
   onChange: (id: string) => void;
 }
@@ -13,7 +14,7 @@ interface Props {
 /**
  * The backup repositories this host can use, as choice cards.
  */
-export function BackupPicker({ repositories, value, onChange, disabled, filtered }: Props) {
+export function BackupPicker({ repositories, value, onChange, disabled, hiddenChoices }: Props) {
   return (
     <fieldset className="field template-picker" disabled={disabled}>
       <legend className="field-label">
@@ -25,18 +26,13 @@ export function BackupPicker({ repositories, value, onChange, disabled, filtered
       <p className="field-description">
         Every backup of the workspace goes to a branch named after it in this repository.
       </p>
-      {repositories.length === 0 ? (
-        filtered ? (
-          <p className="muted">
-            This host lacks the credentials for the registered backup repositories.
-          </p>
-        ) : (
+      {hiddenChoices ??
+        (repositories.length === 0 ? (
           <p className="muted">
             No registered backup repositories.{" "}
             <Link href={paths.backups()}>Register a backup repository</Link>.
           </p>
-        )
-      ) : null}
+        ) : null)}
       <div className="template-cards" role="radiogroup">
         {repositories.map((r) => (
           <label key={r.id} className={`template-card${value === r.id ? " is-selected" : ""}`}>

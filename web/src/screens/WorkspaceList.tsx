@@ -57,6 +57,7 @@ function useFleet() {
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
   const read = useRef(0);
+  const applied = useRef(0);
 
   // Reads the folders, containers and jobs again. State changes only after the reads.
   const refresh = useCallback(() => {
@@ -67,15 +68,17 @@ function useFleet() {
       listTemplates().catch(() => null),
     ])
       .then(([ws, js, ts]) => {
-        if (current !== read.current) return;
+        if (current < applied.current) return;
+        applied.current = current;
         setWorkspaces(ws);
         if (js) setJobs(js);
         if (ts) setTemplates(ts);
         setError(null);
       })
       .catch((e: unknown) => {
-        if (current === read.current)
-          setError(e instanceof ApiError ? e : new ApiError(0, null, String(e)));
+        if (current < applied.current) return;
+        applied.current = current;
+        setError(e instanceof ApiError ? e : new ApiError(0, null, String(e)));
       })
       .finally(() => {
         if (current === read.current) setLoading(false);
@@ -152,11 +155,13 @@ export function WorkspaceList({
       ]),
     );
   const previousInventory = useRef(inventory);
+  const mayHaveNewInventory = approved.length > 1 || approved.some((host) => host.takeover);
   useEffect(() => {
     const previous = previousInventory.current;
     previousInventory.current = inventory;
-    if (previous !== null && previous !== inventory) void refresh();
-  }, [inventory, refresh]);
+    if (inventory !== null && previous !== inventory && (previous !== null || mayHaveNewInventory))
+      void refresh();
+  }, [inventory, mayHaveNewInventory, refresh]);
   const showHosts = approved.length > 1 || new Set(workspaces?.map((ws) => ws.host.name)).size > 1;
   const grouped = showHosts && view === "host" && !hostFilter;
   const sorted = showHosts

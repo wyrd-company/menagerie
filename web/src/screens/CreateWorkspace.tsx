@@ -334,30 +334,22 @@ function StartCreate({
             onChange={setTemplateId}
             legend="Template"
             templates={templates}
-            filtered={templates.length !== registrations.templates.length}
             disabled={starting}
+            hiddenChoices={
+              hiddenTemplates ? (
+                <p>
+                  {hiddenTemplates === 1 ? "1 template is" : `${hiddenTemplates} templates are`}{" "}
+                  hidden because {hostName} lacks the credential.{" "}
+                  <Link href={paths.templates()}>See Templates</Link>.
+                </p>
+              ) : null
+            }
           />
-          {hiddenTemplates > 0 && templates.length > 0 ? (
-            <p>
-              {hiddenTemplates === 1 ? "1 template is" : `${hiddenTemplates} templates are`} hidden
-              because {hostName} lacks the credential.{" "}
-              <Link href={paths.templates()}>See Templates</Link>.
-            </p>
-          ) : null}
         </>
       )}
       {checked && !templates.some((template) => template.id === templateId) ? (
         <p className="field-errors" role="alert">
           Choose a template.
-        </p>
-      ) : null}
-      {hiddenRepositories > 0 && repositories.length > 0 ? (
-        <p>
-          {hiddenRepositories === 1
-            ? "1 backup repository is"
-            : `${hiddenRepositories} backup repositories are`}{" "}
-          hidden because {hostName} lacks the credential.{" "}
-          <Link href={paths.backups()}>See Backup repositories</Link>.
         </p>
       ) : null}
       <div className={`field${nameErrors.length ? " is-invalid" : ""}`}>
@@ -395,8 +387,18 @@ function StartCreate({
           value={backupRepositoryId}
           onChange={setBackupRepositoryId}
           repositories={repositories}
-          filtered={repositories.length !== registrations.repositories.length}
           disabled={starting}
+          hiddenChoices={
+            hiddenRepositories ? (
+              <p>
+                {hiddenRepositories === 1
+                  ? "1 backup repository is"
+                  : `${hiddenRepositories} backup repositories are`}{" "}
+                hidden because {hostName} lacks the credential.{" "}
+                <Link href={paths.backups()}>See Backup repositories</Link>.
+              </p>
+            ) : null
+          }
         />
       ) : null}
       {checked && backupRepositoryId === null ? (

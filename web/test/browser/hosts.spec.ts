@@ -163,10 +163,12 @@ test("a host link selects its architecture and checks choices again after creden
     const { templates } = await response.json();
     await route.fulfill({
       json: {
-        templates: templates.map((template: { id: string }) => ({
-          ...template,
-          unusableOn: read && template.id === "sample-kit" ? ["build"] : [],
-        })),
+        templates: templates
+          .filter((template: { id: string }) => template.id === "sample-kit")
+          .map((template: { id: string }) => ({
+            ...template,
+            unusableOn: read ? ["build"] : [],
+          })),
       },
     });
   });
@@ -186,6 +188,8 @@ test("a host link selects its architecture and checks choices again after creden
   await expect(sample).toBeVisible();
   checking.release();
   await expect(sample).toHaveCount(0);
+  await expect(page.getByText(/1 template is hidden/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "See Templates" })).toBeVisible();
 });
 
 for (const [route, text] of [
@@ -374,6 +378,43 @@ test("the register explains no approved host and an empty alphabetical view", as
   await expect(page.getByText("No workspaces on any host yet.")).toBeVisible();
   await page.reload();
   await expect(page.getByRole("link", { name: "Create the first workspace" })).toBeVisible();
+});
+
+test("the first host inventory can be newer than the first workspace list", async ({ page }) => {
+  const reply = holdReply();
+  let joining = true;
+  await page.route("**/api/hosts", async (route) => {
+    await reply.promise;
+    await route.fulfill({ json: { ...data, hosts: [office, build] } });
+  });
+  await page.route("**/api/workspaces", async (route) => {
+    const response = await route.fetch();
+    const { workspaces } = (await response.json()) as { workspaces: Workspace[] };
+    await route.fulfill({
+      json: {
+        workspaces: workspaces.flatMap((workspace) =>
+          workspace.name === "sample-gamma"
+            ? joining
+              ? []
+              : [{ ...workspace, host: build }]
+            : [{ ...workspace, host: office }],
+        ),
+      },
+    });
+  });
+  try {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "sample-alpha" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "sample-gamma" })).toHaveCount(0);
+    joining = false;
+  } finally {
+    reply.release();
+  }
+  await expect(
+    page
+      .getByRole("region", { name: "build", exact: true })
+      .getByRole("heading", { name: "sample-gamma" }),
+  ).toBeVisible();
 });
 
 test("the register reports a failed host read, retries, and keeps the filter when opening a job", async ({
