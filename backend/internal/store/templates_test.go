@@ -10,40 +10,16 @@ import (
 	"time"
 )
 
+// at is when a version check ended.
+var at = time.Unix(1, 0)
+
 func registered(t *testing.T, s *Store, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		if _, err := s.RegisterTemplate(context.Background(), Template{Name: name, Address: "gh:example-org/" + name,
-			Source: "gh:example-org/" + name, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil); err != nil {
+			Source: "gh:example-org/" + name, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func TestSetAppliedVersionIfUnchangedChecksBothFields(t *testing.T) {
-	s := open(t)
-	ctx := t.Context()
-	stored := AppliedVersion{Version: "1.0.0", Commit: "c100"}
-	next := AppliedVersion{Version: "1.1.0", Commit: "c110"}
-	if err := s.SetAppliedVersion(ctx, "alpha", stored); err != nil {
-		t.Fatal(err)
-	}
-	for _, previous := range []AppliedVersion{
-		{Version: "0.9.0", Commit: stored.Commit},
-		{Version: stored.Version, Commit: "c091"},
-	} {
-		if err := s.SetAppliedVersionIfUnchanged(ctx, "alpha", previous, next); !errors.Is(err, ErrAppliedVersionChanged) {
-			t.Errorf("updating from %+v: got %v, want %v", previous, err, ErrAppliedVersionChanged)
-		}
-		if got, err := s.AppliedVersion(ctx, "alpha"); err != nil || got != stored {
-			t.Fatalf("after refusing a stale write: got %+v (%v), want %+v", got, err, stored)
-		}
-	}
-	if err := s.SetAppliedVersionIfUnchanged(ctx, "alpha", stored, next); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.AppliedVersion(ctx, "alpha"); err != nil || got != next {
-		t.Fatalf("after a matching write: got %+v (%v), want %+v", got, err, next)
 	}
 }
 
@@ -72,9 +48,7 @@ func TestTheForeignKeyKeepsATemplateAWorkspaceUses(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	registered(t, s, "Kit")
-	if err := s.BeginCreateFrom(ctx, "alpha", "kit", ""); err != nil {
-		t.Fatal(err)
-	}
+	begin(t, s, "alpha", "kit", "")
 	if _, err := s.db.Exec(`DELETE FROM templates WHERE id = 'kit'`); err == nil {
 		t.Fatal("the database removed a template a workspace uses")
 	}
@@ -125,11 +99,7 @@ func TestSchemaFourUpgradesKeepingTemplatesAndWorkspaces(t *testing.T) {
 		}
 	}
 	_ = db.Close()
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
+	s := openOlder(t, path)
 	ctx := context.Background()
 	tpl, err := s.Template(ctx, "kit")
 	if err != nil || tpl.CurrentCommit != "c100" || len(tpl.Versions) != 0 || !tpl.CheckedAt.IsZero() || tpl.CheckFailure != "" ||
@@ -148,7 +118,7 @@ func TestFoundVersionsKeepTheirOrderAndGoWithTheirTemplate(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	registered(t, s, "Kit")
-	found := []Version{{"1.0.0", "1.0.0", "c100"}, {"1.10.0", "v1.10.0", "c110"}, {"2.0.0", "2.0.0", "c200"}}
+	found := []Version{{Version: "1.0.0", Tag: "1.0.0", Commit: "c100"}, {Version: "1.10.0", Tag: "v1.10.0", Commit: "c110"}, {Version: "2.0.0", Tag: "2.0.0", Commit: "c200"}}
 	at := time.Date(2026, 11, 18, 9, 30, 0, 123, time.UTC)
 	tpl, err := s.RecordCheck(ctx, "kit", 0, found, at)
 	if err != nil || !reflect.DeepEqual(tpl.Versions, found) || tpl.Newest() != "2.0.0" || !tpl.CheckedAt.Equal(at) {
@@ -175,7 +145,7 @@ func TestAFailedCheckKeepsTheFoundVersions(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	registered(t, s, "Kit")
-	found := []Version{{"1.0.0", "1.0.0", "c100"}}
+	found := []Version{{Version: "1.0.0", Tag: "1.0.0", Commit: "c100"}}
 	if _, err := s.RecordCheck(ctx, "kit", 0, found, time.Unix(100, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -195,14 +165,14 @@ func TestAMovedCurrentVersionIsTakenAgainOnlyWhileMoved(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	if _, err := s.RegisterTemplate(ctx, Template{Name: "Kit", Address: "gh:example-org/kit", Source: "gh:example-org/kit",
-		CurrentVersion: "1.1.0", CurrentTag: "1.1.0", CurrentCommit: "c110"}, nil); err != nil {
+		CurrentVersion: "1.1.0", CurrentTag: "1.1.0", CurrentCommit: "c110"}); err != nil {
 		t.Fatal(err)
 	}
 	newer := func(a, b string) bool { return a > b }
 	if _, err := s.AdvanceTemplate(ctx, "kit", "1.1.0", "1.1.0", "c11b", newer); !errors.Is(err, ErrNotNewer) {
 		t.Fatalf("taken again while not moved: %v", err)
 	}
-	tpl, err := s.RecordCheck(ctx, "kit", 0, []Version{{"1.0.0", "1.0.0", "c100"}, {"1.1.0", "1.1.0", "c11b"}}, time.Unix(1, 0))
+	tpl, err := s.RecordCheck(ctx, "kit", 0, []Version{{Version: "1.0.0", Tag: "1.0.0", Commit: "c100"}, {Version: "1.1.0", Tag: "1.1.0", Commit: "c11b"}}, time.Unix(1, 0))
 	if err != nil || !tpl.CurrentMoved() {
 		t.Fatalf("%+v %v", tpl, err)
 	}
@@ -221,12 +191,12 @@ func TestAnImportedTemplateTakesItsCommitFromItsFirstCheck(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	registered(t, s, "Kit")
-	tpl, err := s.RecordCheck(ctx, "kit", 0, []Version{{"1.0.0", "v1.0.0", "c100"}}, time.Unix(1, 0))
+	tpl, err := s.RecordCheck(ctx, "kit", 0, []Version{{Version: "1.0.0", Tag: "v1.0.0", Commit: "c100"}}, time.Unix(1, 0))
 	if err != nil || tpl.CurrentCommit != "c100" || tpl.CurrentTag != "v1.0.0" || tpl.CurrentMoved() {
 		t.Fatalf("%+v %v", tpl, err)
 	}
 	// Later checks never replace a recorded commit: a moved tag shows.
-	tpl, err = s.RecordCheck(ctx, "kit", 0, []Version{{"1.0.0", "1.0.0", "c10b"}}, time.Unix(2, 0))
+	tpl, err = s.RecordCheck(ctx, "kit", 0, []Version{{Version: "1.0.0", Tag: "1.0.0", Commit: "c10b"}}, time.Unix(2, 0))
 	if err != nil || tpl.CurrentCommit != "c100" || !tpl.CurrentMoved() {
 		t.Fatalf("%+v %v", tpl, err)
 	}
@@ -239,36 +209,34 @@ func TestAnUnknownAppliedVersionIsCompletedFromItsCommit(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	registered(t, s, "Kit")
-	if err := s.BeginCreateFrom(ctx, "alpha", "kit", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetAppliedVersion(ctx, "alpha", AppliedVersion{Commit: "c100"}); err != nil {
+	begin(t, s, "alpha", "kit", "")
+	if err := s.Update(ctx, func(tx *Tx) error { return tx.SetAppliedVersion("alpha", AppliedVersion{Commit: "c100"}) }); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.AppliedVersion(ctx, "alpha"); got != (AppliedVersion{Commit: "c100"}) {
 		t.Fatalf("%+v", got)
 	}
-	if _, err := s.RecordCheck(ctx, "kit", 0, []Version{{"1.0.0", "1.0.0", "c100"}, {"1.0.1", "1.0.1", "c100"}}, time.Unix(1, 0)); err != nil {
+	if _, err := s.RecordCheck(ctx, "kit", 0, []Version{{Version: "1.0.0", Tag: "1.0.0", Commit: "c100"}, {Version: "1.0.1", Tag: "1.0.1", Commit: "c100"}}, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.AppliedVersion(ctx, "alpha"); got != (AppliedVersion{Version: "1.0.1", Commit: "c100"}) {
 		t.Fatalf("%+v", got)
 	}
 	// A known version is never replaced by a check.
-	if _, err := s.RecordCheck(ctx, "kit", 0, []Version{{"2.0.0", "2.0.0", "c100"}}, time.Unix(2, 0)); err != nil {
+	if _, err := s.RecordCheck(ctx, "kit", 0, []Version{{Version: "2.0.0", Tag: "2.0.0", Commit: "c100"}}, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.AppliedVersion(ctx, "alpha"); got.Version != "1.0.1" {
 		t.Fatalf("%+v", got)
 	}
 	// Recorded unknown again, it stays unknown until the next check.
-	if err := s.SetAppliedVersion(ctx, "alpha", AppliedVersion{Commit: "c100"}); err != nil {
+	if err := s.Update(ctx, func(tx *Tx) error { return tx.SetAppliedVersion("alpha", AppliedVersion{Commit: "c100"}) }); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.AppliedVersion(ctx, "alpha"); got != (AppliedVersion{Commit: "c100"}) {
 		t.Fatalf("%+v", got)
 	}
-	if _, err := s.RecordCheck(ctx, "kit", 0, []Version{{"2.0.0", "2.0.0", "c100"}}, time.Unix(3, 0)); err != nil {
+	if _, err := s.RecordCheck(ctx, "kit", 0, []Version{{Version: "2.0.0", Tag: "2.0.0", Commit: "c100"}}, time.Unix(3, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.AppliedVersion(ctx, "alpha"); got != (AppliedVersion{Version: "2.0.0", Commit: "c100"}) {
@@ -282,12 +250,12 @@ func TestATemplateKeepsItsCredential(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	tpl, err := s.RegisterTemplate(ctx, Template{Name: "kit", Address: "gh:example-org/kit", Source: "gh:example-org/kit",
-		CurrentVersion: "1.0.0", CurrentTag: "1.0.0", Credential: Credential{App: "sample-org"}}, nil)
+		CurrentVersion: "1.0.0", CurrentTag: "1.0.0", Credential: Credential{App: "sample-org"}})
 	if err != nil || tpl.Credential != (Credential{App: "sample-org"}) {
 		t.Fatalf("%+v %v", tpl, err)
 	}
 	key := Credential{Key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSampleKeyFakeSampleKeyFakeSampleKeyFake"}
-	found := []Version{{"1.0.0", "1.0.0", "c100"}}
+	found := []Version{{Version: "1.0.0", Tag: "1.0.0", Commit: "c100"}}
 	if _, err := s.SetTemplateCredential(ctx, "absent", key, found, time.Unix(1, 0)); !errors.Is(err, ErrNoTemplate) {
 		t.Fatalf("absent: %v", err)
 	}
@@ -357,11 +325,7 @@ func TestSchemaSevenUpgradesKeepingTemplatesWithNoCredential(t *testing.T) {
 		}
 	}
 	_ = db.Close()
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
+	s := openOlder(t, path)
 	tpl, err := s.Template(context.Background(), "kit")
 	if err != nil || tpl.Address != "gh:example-org/kit" || !tpl.Credential.IsZero() {
 		t.Fatalf("%+v %v", tpl, err)

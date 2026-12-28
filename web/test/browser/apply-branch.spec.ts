@@ -47,7 +47,7 @@ test("applies a named branch and streams the job through the rebuild", async ({ 
   expect(posted).toEqual([
     { operation: "apply-branch", workspace: "sample-alpha", branch: "review/devcontainer" },
   ]);
-  await expect(page.getByRole("region", { name: "Jobs since Menagerie started" })).toContainText(
+  await expect(page.getByRole("region", { name: "Recent jobs" })).toContainText(
     "sample-alpha apply-branch",
   );
   await shot(page, "apply-branch-succeeded");

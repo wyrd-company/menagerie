@@ -3,21 +3,25 @@ import { useSyncExternalStore } from "react";
 // The page routes: the workspace list, create, a workspace's upgrade, the
 // registered templates and backup repositories, and the policy settings.
 export type Route =
-  | { screen: "list"; jobId: string | null }
+  | { screen: "list"; jobId: string | null; host: string | null }
   | { screen: "policies" }
+  | { screen: "hosts" }
   | { screen: "templates" }
   | { screen: "backups" }
-  | { screen: "create"; jobId: string | null }
+  | { screen: "create"; jobId: string | null; host: string | null }
   | { screen: "upgrade"; workspace: string; jobId: string | null }
   | { screen: "missing"; path: string };
 
 export function parseRoute(pathname: string, search: string): Route {
+  if (pathname === "/hosts") return { screen: "hosts" };
   if (pathname === "/policies") return { screen: "policies" };
   if (pathname === "/templates") return { screen: "templates" };
   if (pathname === "/backup-repositories") return { screen: "backups" };
-  const jobId = new URLSearchParams(search).get("job");
-  if (pathname === "/" || pathname === "") return { screen: "list", jobId };
-  if (pathname === "/create") return { screen: "create", jobId };
+  const query = new URLSearchParams(search);
+  const jobId = query.get("job");
+  const host = query.get("host");
+  if (pathname === "/" || pathname === "") return { screen: "list", jobId, host };
+  if (pathname === "/create") return { screen: "create", jobId, host };
   const upgrade = /^\/workspaces\/([^/]+)\/upgrade\/?$/.exec(pathname);
   if (upgrade?.[1]) {
     try {
@@ -29,12 +33,20 @@ export function parseRoute(pathname: string, search: string): Route {
   return { screen: "missing", path: pathname };
 }
 
+function jobAndHost(path: string, jobId?: string, host?: string) {
+  const query = new URLSearchParams();
+  if (jobId) query.set("job", jobId);
+  if (host) query.set("host", host);
+  return query.size ? `${path}?${query}` : path;
+}
+
 export const paths = {
+  hosts: () => "/hosts",
   policies: () => "/policies",
   templates: () => "/templates",
   backups: () => "/backup-repositories",
-  list: (jobId?: string) => (jobId ? `/?job=${encodeURIComponent(jobId)}` : "/"),
-  create: (jobId?: string) => (jobId ? `/create?job=${encodeURIComponent(jobId)}` : "/create"),
+  list: (jobId?: string, host?: string) => jobAndHost("/", jobId, host),
+  create: (jobId?: string, host?: string) => jobAndHost("/create", jobId, host),
   upgrade: (workspace: string, jobId?: string) =>
     `/workspaces/${encodeURIComponent(workspace)}/upgrade${jobId ? `?job=${encodeURIComponent(jobId)}` : ""}`,
 };

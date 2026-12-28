@@ -48,6 +48,7 @@ const needs = {
   "test:image": [go],
   "test:acceptance": [go, pnpm, node, task("tools:install:browser")],
   "test:image:cross": [],
+  "test:hosts": [go],
 };
 
 const files = process.argv.length > 2

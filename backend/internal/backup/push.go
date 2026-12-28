@@ -55,14 +55,18 @@ type Remote struct {
 // first push of a create, from any job, first copies a deleted workspace's
 // branch of that name, and ends the create's mark only when it has landed.
 func (r *Remote) Push(ctx context.Context, folder, workspace string, progress io.Writer) (pushed bool, err error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	if _, err := repo.Reference(branch, false); err != nil {
 		return false, fmt.Errorf("workspace branch %s has no commit: %w", branch.Short(), err)
 	}
-	unfinished := createUnfinished(folder)
+	unfinished, err := createUnfinished(folder)
+	if err != nil {
+		return false, err
+	}
 	if unfinished {
 		archived, err := r.Archive(ctx, folder, workspace, time.Now(), progress)
 		if err != nil {
@@ -87,10 +91,11 @@ func (r *Remote) Push(ctx context.Context, folder, workspace string, progress io
 // writer moved since it was read is never overwritten. Pushed is false
 // when the branch already held the local commit. It archives nothing.
 func (r *Remote) Extend(ctx context.Context, folder, workspace string, progress io.Writer) (pushed bool, err error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return false, err
 	}
+	defer done()
 	if _, err := repo.Reference(branch, false); err != nil {
 		return false, fmt.Errorf("workspace branch %s has no commit: %w", branch.Short(), err)
 	}
@@ -111,11 +116,12 @@ func (r *Remote) push(ctx context.Context, repo *git.Repository, branch plumbing
 	}
 	remote := git.NewRemote(repo.Storer, &config.RemoteConfig{Name: remoteName, URLs: []string{r.URL}})
 	err = remote.PushContext(ctx, &git.PushOptions{
-		RemoteName: remoteName,
-		RefSpecs:   []config.RefSpec{config.RefSpec(spec)},
-		Auth:       auth,
-		Progress:   progress,
-		Force:      force,
+		RemoteName:   remoteName,
+		RefSpecs:     []config.RefSpec{config.RefSpec(spec)},
+		Auth:         auth,
+		Progress:     progress,
+		Force:        force,
+		ProxyOptions: s.proxy,
 	})
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return false, nil
@@ -335,19 +341,21 @@ func (e *CredentialsError) Unwrap() error { return e.cause }
 // name no token and no URL: a failure that keeps its text for any URL.
 func NewCredentialsError(cause error) error { return &CredentialsError{cause: cause} }
 
-// transfer is what one push or fetch uses: its context, credentials and
-// progress writer.
+// transfer is what one push or fetch uses: its context, credentials,
+// progress writer, and the way to its host.
 type transfer struct {
 	ctx      context.Context
 	auth     transport.AuthMethod
 	progress io.WriteCloser
+	proxy    transport.ProxyOptions
 	release  func()
 }
 
 // open gets the transfer's credentials and wraps progress so that the
 // remote's text names neither the repository URL nor a token. A transfer
 // with HTTP credentials follows no redirect, so they never reach a
-// redirect's target.
+// redirect's target. One over SSH ends with ctx wherever it is, as one
+// over HTTP does by itself.
 func (r *Remote) open(ctx context.Context, progress io.Writer) (*transfer, error) {
 	t := &transfer{ctx: ctx, release: func() {}}
 	if r.Auth != nil {
@@ -356,6 +364,11 @@ func (r *Remote) open(ctx context.Context, progress io.Writer) (*transfer, error
 			return nil, credentialFailure(ctx, r.URL, err)
 		}
 		t.auth, t.release = auth, release
+	}
+	if endpoint, err := transport.NewEndpoint(r.URL); err == nil && endpoint.Protocol == "ssh" {
+		options, forget := gitclient.Bound(ctx)
+		release := t.release
+		t.proxy, t.release = options, func() { forget(); release() }
 	}
 	values := []string{r.URL}
 	if _, ok := t.auth.(githttp.AuthMethod); ok {
@@ -402,10 +415,11 @@ const ArchivePrefix = "archive/"
 // the repository has no such branch or the branch already holds the local
 // commit. Only the next push replaces the branch, so a failure loses nothing.
 func (r *Remote) Archive(ctx context.Context, folder, workspace string, now time.Time, progress io.Writer) (string, error) {
-	repo, branch, err := open(folder, workspace)
+	repo, branch, done, err := open(folder, workspace)
 	if err != nil {
 		return "", err
 	}
+	defer done()
 	fetched, err := r.fetchInto(ctx, folder, workspace, branch.Short(), archiveRef, progress)
 	if errors.Is(err, ErrBranchNotFound) {
 		return "", nil
@@ -425,10 +439,11 @@ func (r *Remote) Archive(ctx context.Context, folder, workspace string, now time
 	defer s.close()
 	remote := git.NewRemote(repo.Storer, &config.RemoteConfig{Name: remoteName, URLs: []string{r.URL}})
 	err = remote.PushContext(s.ctx, &git.PushOptions{
-		RemoteName: remoteName,
-		RefSpecs:   []config.RefSpec{config.RefSpec(archiveRef.String() + ":refs/heads/" + name)},
-		Auth:       s.auth,
-		Progress:   s.progress,
+		RemoteName:   remoteName,
+		RefSpecs:     []config.RefSpec{config.RefSpec(archiveRef.String() + ":refs/heads/" + name)},
+		Auth:         s.auth,
+		Progress:     s.progress,
+		ProxyOptions: s.proxy,
 	})
 	if err != nil {
 		return "", fmt.Errorf("archive %s: %w", branch.Short(), transportFailure(s.ctx, r.URL, err))

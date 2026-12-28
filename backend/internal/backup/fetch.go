@@ -59,10 +59,11 @@ func (r *Remote) fetchInto(ctx context.Context, folder, workspace, branch string
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
-	repo, _, err := open(folder, workspace)
+	repo, _, done, err := open(folder, workspace)
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
+	defer done()
 	shallow, err := repo.Storer.Shallow()
 	if err != nil {
 		return plumbing.ZeroHash, err
@@ -78,11 +79,12 @@ func (r *Remote) fetchInto(ctx context.Context, folder, workspace, branch string
 	ctx, auth, progress := s.ctx, s.auth, s.progress
 	remote := git.NewRemote(repo.Storer, &config.RemoteConfig{Name: remoteName, URLs: []string{r.URL}})
 	err = remote.FetchContext(ctx, &git.FetchOptions{
-		RemoteName: remoteName,
-		RefSpecs:   []config.RefSpec{config.RefSpec("+" + name.String() + ":" + target.String())},
-		Auth:       auth,
-		Progress:   progress,
-		Force:      true,
+		RemoteName:   remoteName,
+		RefSpecs:     []config.RefSpec{config.RefSpec("+" + name.String() + ":" + target.String())},
+		Auth:         auth,
+		Progress:     progress,
+		Force:        true,
+		ProxyOptions: s.proxy,
 	})
 	switch {
 	case errors.Is(err, git.NoMatchingRefSpecError{}), errors.Is(err, transport.ErrEmptyRemoteRepository):
@@ -99,9 +101,10 @@ func (r *Remote) fetchInto(ctx context.Context, folder, workspace, branch string
 
 // RemoveFetched deletes FetchedRef. A missing ref is no error.
 func RemoveFetched(folder, workspace string) error {
-	repo, _, err := open(folder, workspace)
+	repo, _, done, err := open(folder, workspace)
 	if err != nil {
 		return err
 	}
+	defer done()
 	return repo.Storer.RemoveReference(FetchedRef)
 }

@@ -22,6 +22,7 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
@@ -34,7 +35,7 @@ type interviewReply struct {
 
 // startWaiting starts an operation and returns its job, waiting for
 // answers, with its first reply.
-func (a *accept) startWaiting(t *testing.T, operation, name, template string) (*jobs.Job, interviewReply) {
+func (a *accept) startWaiting(t *testing.T, operation, name, template string) (*controller.Job, interviewReply) {
 	t.Helper()
 	status, body := a.post(t, "/api/jobs", a.request(t, operation, name, template))
 	if status != 202 {
@@ -42,7 +43,7 @@ func (a *accept) startWaiting(t *testing.T, operation, name, template string) (*
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, _ := a.manager.Get(snap.JobID)
+	job, _ := a.hosts.Get(snap.JobID)
 	e, ok := nextInterview(job, 0)
 	if !ok {
 		t.Fatalf("ended: %+v", job.Snapshot())

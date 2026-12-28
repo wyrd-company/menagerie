@@ -121,7 +121,7 @@ alerts:
   long-running: 45m
 ```
 
-Each alert posts JSON with `event` (`job-failed` or `job-long-running`), `jobId`, `workspace`, `operation`, `phase`, `state`, `error`, and `console` (linking to the job console at the origin of `oidc.redirect-url`). Menagerie attempts delivery once with a 10-second timeout, refuses redirects, buffers up to 64 alerts in order, and never logs the webhook URL.
+Each alert posts JSON with `event` (`job-failed` or `job-long-running`), `jobId`, `workspace`, `host` (the workspace host's name), `operation`, `phase`, `state`, `error`, and `console` (linking to the job console at the origin of `oidc.redirect-url`). Menagerie attempts delivery once with a 10-second timeout, refuses redirects, buffers up to 64 alerts in order, and never logs the webhook URL.
 
 ## Configure automatic commits, template checks, and workspace sockets
 
@@ -143,4 +143,4 @@ workspace-socket:
 
 ## Change listen address or template service paths
 
-If you override `listen` (default `:8080`) or `template-service.socket` (default `/run/menagerie/template.sock`), set `MENAGERIE_HEALTH_URL` or `MENAGERIE_TEMPLATE_SOCKET` in the container environment to match so the container health check probes the configured endpoint. To move Toha's temporary upgrade candidate directory, set `template-service.candidate-folder` (default `/var/lib/menagerie/candidates`) to an absolute path outside `workspace-root` owned by the services' user.
+If you override `listen` (default `:8080`) or `template-service.socket` (default `/run/menagerie/template.sock`), set `MENAGERIE_HEALTH_URL` or `MENAGERIE_TEMPLATE_SOCKET` in the container environment to match so the container health check probes the configured endpoint. An agent without `oidc` has no HTTP listener, and its health check uses `template-service.hook-runner-socket` (default `/run/menagerie/hook-runner.sock`) instead; when you override that, set `MENAGERIE_HOOK_RUNNER_SOCKET`. To move Toha's temporary upgrade candidate directory, set `template-service.candidate-folder` (default `/var/lib/menagerie/candidates`) to an absolute path outside `workspace-root` owned by the services' user.

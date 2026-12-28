@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,9 +20,16 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
+	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
@@ -214,9 +222,9 @@ func defaultTemplates(t *testing.T) *fakeTemplates {
 }
 
 // appliedRecord is the applied record Toha writes for the version s names:
-// the template's source, here its address, at s's ref.
+// the template's source, here its address, at s's ref and commit.
 func appliedRecord(s templates.Selector) string {
-	return fmt.Sprintf(`{"applications":[{"target":".","template":%q,"source":%q,"commit":null}]}`, s.Address+"@"+s.Ref, s.Address)
+	return *toha(s.Address, s.Ref, s.Commit)
 }
 
 // sampleTemplate is the registered template the tests create from, at its
@@ -264,8 +272,8 @@ type fakeRuntime struct {
 	// context to end, or for released to close.
 	startWaits, rebuildWaits bool
 	released                 chan struct{}
-	// data is Menagerie's data, whose workspace a delete removes last.
-	data *store.Store
+	// own is the agent's data, whose workspace a delete removes last.
+	own *agentstore.Store
 }
 
 func (r *fakeRuntime) Status(context.Context, string) (devcontainer.Status, error) {
@@ -287,7 +295,9 @@ func (r *fakeRuntime) Mounting(context.Context, string) ([]string, error) {
 }
 
 func (r *fakeRuntime) do(op, folder string, p devcontainer.Progress) error {
-	p.Phase(op)
+	if err := p.Phase(op); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, op+" "+filepath.Base(folder))
@@ -334,7 +344,9 @@ func (r *fakeRuntime) Rebuild(ctx context.Context, folder string, p devcontainer
 // Create runs as provisioning does without a declaration: the check, the
 // save, the start.
 func (r *fakeRuntime) Create(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
-	p.Phase("host-prerequisites")
+	if err := p.Phase("host-prerequisites"); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	if r.onCheck != nil {
 		r.onCheck(folder)
@@ -352,6 +364,12 @@ func (r *fakeRuntime) Create(ctx context.Context, folder string, p devcontainer.
 
 // Delete runs as provisioning does with no declaration: the stop, the save,
 // then what removes the folder.
+func (r *fakeRuntime) Copy(context.Context, string) (string, error) { return "a folder", nil }
+
+func (r *fakeRuntime) RemoveCopy(_ context.Context, folder, _ string, p devcontainer.Progress) error {
+	return r.do("remove-copy", folder, p)
+}
+
 func (r *fakeRuntime) Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error {
 	if err := r.do("stop", folder, p); err != nil {
 		return err
@@ -368,26 +386,22 @@ func (r *fakeRuntime) Delete(ctx context.Context, folder string, p devcontainer.
 	if err := os.RemoveAll(folder); err != nil {
 		return err
 	}
-	if r.data == nil {
-		return nil
-	}
-	held, err := r.data.Held(ctx, filepath.Base(folder))
+	name := filepath.Base(folder)
+	held, err := r.own.Held(ctx, name)
 	if err != nil {
 		return err
 	}
-	return r.data.Update(ctx, func(tx *store.Tx) error {
-		for _, name := range held.Names {
-			if err := tx.ForgetName(filepath.Base(folder), name.Name); err != nil {
-				return err
-			}
+	for _, n := range held.Names {
+		if err := r.own.ForgetName(ctx, name, n.Name); err != nil {
+			return err
 		}
-		for _, key := range held.Keys {
-			if err := tx.ForgetKey(filepath.Base(folder), key); err != nil {
-				return err
-			}
+	}
+	for _, key := range held.Keys {
+		if err := r.own.ForgetKey(ctx, name, key); err != nil {
+			return err
 		}
-		return tx.RemoveWorkspace(filepath.Base(folder))
-	})
+	}
+	return r.own.RemoveWorkspace(ctx, name)
 }
 
 func (r *fakeRuntime) seen() []string {
@@ -406,10 +420,16 @@ type world struct {
 	backups *backup.Remote
 	tmpl    *fakeTemplates
 	rt      *fakeRuntime
+	// manager runs the jobs on the agent, and hosts has the controller's
+	// copies, which the tests look at as a browser does.
 	manager *jobs.Manager
+	hosts   *controller.Controller
+	network *controllertest.Network
 	flows   *Workflows
-	data    *store.Store
-	http    *httptest.Server
+	// data is the controller's and own the agent's.
+	data *store.Store
+	own  *agentstore.Store
+	http *httptest.Server
 	// cancel ends the context of every job, as Menagerie's shutdown does.
 	cancel context.CancelFunc
 }
@@ -417,7 +437,12 @@ type world struct {
 func newWorld(t *testing.T) *world { return newWorldWith(t, jobs.Options{}) }
 
 // newWorldWith is newWorld with jobs options, such as time limits.
-func newWorldWith(t *testing.T, opts jobs.Options) *world {
+func newWorldWith(t *testing.T, opts jobs.Options) *world { return newComposed(t, opts, nil) }
+
+// newComposed is newWorldWith for a test that composes the agent's part itself: compose
+// changes the options of the jobs and of the workflows, and returns operations that the
+// workflows do not have.
+func newComposed(t *testing.T, opts jobs.Options, compose func(w *world, root *workspace.Root, opts *jobs.Options, flows *Options) agent.Operations) *world {
 	t.Helper()
 	w := &world{root: t.TempDir(), remote: filepath.Join(t.TempDir(), "backups.git"), tmpl: defaultTemplates(t), rt: &fakeRuntime{released: make(chan struct{})}}
 	if _, err := git.PlainInit(w.remote, true); err != nil {
@@ -429,9 +454,10 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
-	w.manager = jobs.NewManager(ctx, opts)
+	w.own = controllertest.AgentData(t)
+	opts.Place = agent.Places(w.own, root)
 	w.data = testData(t)
-	if _, err := w.data.RegisterTemplate(context.Background(), sampleTemplate, nil); err != nil {
+	if _, err := w.data.RegisterTemplate(context.Background(), sampleTemplate); err != nil {
 		t.Fatal(err)
 	}
 	// The sample's versions, as its last check found them.
@@ -444,15 +470,32 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 		t.Fatal(err)
 	}
 	w.backups = &backup.Remote{URL: w.remote}
-	w.rt.data = w.data
-	w.flows = New(Options{
-		Root:      root,
-		Data:      w.data,
+	w.rt.own = w.own
+	records := agent.NewRecords()
+	flows := Options{
+		Root: root,
+		Holds: func(ctx context.Context, name string) (bool, error) {
+			held, err := w.own.Held(ctx, name)
+			return !held.Empty(), err
+		},
+		Record:    records.BackupRepository,
 		Templates: w.tmpl,
 		Remotes:   fixedRemote{w.backups},
-		Runtime:   w.rt,
-	})
-	server := api.New(api.Options{Root: root, Data: w.data, Status: w.rt, Jobs: w.manager, Operations: w.flows.Operations(), Interviews: w.flows})
+		Runtime:   func(agentprotocol.Assignment) Runtime { return w.rt },
+	}
+	operations := agent.Operations{}
+	if compose != nil {
+		operations = compose(w, root, &opts, &flows)
+	}
+	w.manager = jobs.NewManager(ctx, opts)
+	w.flows = New(flows)
+	maps.Copy(operations, w.flows.Operations())
+	w.network = &controllertest.Network{}
+	// The template credential tests register this App on the fixture's host.
+	credentials := &gitcreds.Source{Apps: githubapp.Apps{{Name: "sample-org", Server: "https://git.example.test"}}}
+	w.hosts = controllertest.ConnectOver(t, ctx, w.network, w.data, agent.Options{HostRequests: agent.HostRequests{Root: root, Status: w.rt, Credentials: credentials}, Data: w.own, Records: records,
+		Jobs: w.manager, Operations: operations, Interviews: w.flows})
+	server := api.New(api.Options{Data: w.data, Hosts: w.hosts})
 	w.http = httptest.NewServer(server)
 	t.Cleanup(w.http.Close)
 	// Cleanups run last first: cancel ends jobs still waiting for answers,
@@ -462,6 +505,32 @@ func newWorldWith(t *testing.T, opts jobs.Options) *world {
 	// A start still waiting when the test ends returns, so Wait ends.
 	t.Cleanup(func() { close(w.rt.released) })
 	return w
+}
+
+// look has the agent look at its host, and waits until the controller knows what it found.
+func (w *world) look(t *testing.T) {
+	t.Helper()
+	controllertest.Look(t, w.hosts)
+}
+
+// applied has the controller know this of a workspace's applied version, of which the
+// folder's record says no other.
+func (w *world) applied(t *testing.T, name string, version store.AppliedVersion) {
+	t.Helper()
+	if err := w.data.Update(t.Context(), func(tx *store.Tx) error { return tx.SetAppliedVersion(name, version) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// generates has each create write a record that names this ref and commit.
+func (w *world) generates(t *testing.T, ref, commit string) {
+	t.Helper()
+	generate := w.tmpl.generate
+	w.tmpl.generate = func(s templates.Selector) (*templates.Applied, error) {
+		out, err := generate(s)
+		writeFile(t, s.Target, ".toha.json", *toha(s.Address, ref, commit))
+		return out, err
+	}
 }
 
 func (w *world) do(t *testing.T, method, path, body string) (int, string) {
@@ -478,7 +547,7 @@ func (w *world) do(t *testing.T, method, path, body string) (int, string) {
 
 // startJob posts a job and returns it: a create of template, and an upgrade
 // to the sample template's second version, which takes no template.
-func (w *world) startJob(t *testing.T, operation, name, template string) *jobs.Job {
+func (w *world) startJob(t *testing.T, operation, name, template string) *controller.Job {
 	t.Helper()
 	request := fmt.Sprintf(`{"operation":%q,"workspace":%q,"templateId":%q}`, operation, name, template)
 	if template == "" {
@@ -493,21 +562,21 @@ func (w *world) startJob(t *testing.T, operation, name, template string) *jobs.J
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, ok := w.manager.Get(snap.JobID)
+	job, ok := w.hosts.Get(snap.JobID)
 	if !ok {
 		t.Fatalf("job %s not found", snap.JobID)
 	}
 	return job
 }
 
-func (w *world) answer(t *testing.T, job *jobs.Job, session string) (int, string) {
+func (w *world) answer(t *testing.T, job *controller.Job, session string) (int, string) {
 	t.Helper()
 	return w.do(t, http.MethodPost, "/api/jobs/"+job.ID()+"/answers", `{"session":`+session+`,"submission":{"template":"sample@1","answers":{"label":"first"}}}`)
 }
 
 // waitEvent blocks until the job has an event matching match and returns
 // it.
-func waitEvent(t *testing.T, job *jobs.Job, match func(jobs.Event) bool) jobs.Event {
+func waitEvent(t *testing.T, job *controller.Job, match func(jobs.Event) bool) jobs.Event {
 	t.Helper()
 	var cursor int64
 	for {
@@ -526,14 +595,14 @@ func waitEvent(t *testing.T, job *jobs.Job, match func(jobs.Event) bool) jobs.Ev
 }
 
 // waitWaiting blocks until the job's latest state event is waiting.
-func waitWaiting(t *testing.T, job *jobs.Job, after int64) jobs.Event {
+func waitWaiting(t *testing.T, job *controller.Job, after int64) jobs.Event {
 	t.Helper()
 	return waitEvent(t, job, func(e jobs.Event) bool {
 		return e.ID > after && e.Type == jobs.EventState && strings.Contains(string(e.Data), `"waiting-for-answers"`)
 	})
 }
 
-func waitEnded(t *testing.T, job *jobs.Job) jobs.Snapshot {
+func waitEnded(t *testing.T, job *controller.Job) jobs.Snapshot {
 	t.Helper()
 	for {
 		_, ended, changed := job.EventsAfter(0)
@@ -544,7 +613,7 @@ func waitEnded(t *testing.T, job *jobs.Job) jobs.Snapshot {
 	}
 }
 
-func events(job *jobs.Job, eventType string) []string {
+func events(job *controller.Job, eventType string) []string {
 	all, _, _ := job.EventsAfter(0)
 	var out []string
 	for _, e := range all {
@@ -555,7 +624,7 @@ func events(job *jobs.Job, eventType string) []string {
 	return out
 }
 
-func logText(job *jobs.Job) string {
+func logText(job *controller.Job) string {
 	var b strings.Builder
 	for _, d := range events(job, jobs.EventLog) {
 		var l struct{ Text string }
@@ -565,7 +634,7 @@ func logText(job *jobs.Job) string {
 	return b.String()
 }
 
-func result(job *jobs.Job) string {
+func result(job *controller.Job) string {
 	r := events(job, jobs.EventResult)
 	if len(r) != 1 {
 		return ""
@@ -641,11 +710,13 @@ func testData(t *testing.T) *store.Store {
 	return data
 }
 
-// fixedRemote gives every workspace the same backup repository.
+// fixedRemote reaches the backup repositories of a world.
 type fixedRemote struct{ remote *backup.Remote }
 
-func (f fixedRemote) For(context.Context, string) (*backup.Remote, error) { return f.remote, nil }
-
-func (f fixedRemote) Remote(repo store.BackupRepository) *backup.Remote {
+// Remote is where a test pointed the registered repository, and any other as it is.
+func (f fixedRemote) Remote(repo agentprotocol.BackupRepository) *backup.Remote {
+	if repo.ID == "backups" {
+		return f.remote
+	}
 	return &backup.Remote{URL: repo.URL, Auth: f.remote.Auth}
 }

@@ -19,6 +19,8 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/commits"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
@@ -70,14 +72,16 @@ func (c *clock) advance(d time.Duration) {
 }
 
 type fixture struct {
-	t       *testing.T
-	root    *workspace.Root
-	folder  string
-	remote  *fakeRemote
-	jobs    *jobs.Manager
-	clock   *clock
-	sockets *Sockets
-	client  []byte
+	t      *testing.T
+	root   *workspace.Root
+	folder string
+	remote *fakeRemote
+	// unassigned is why the host cannot say where the workspaces are backed up.
+	unassigned error
+	jobs       *jobs.Manager
+	clock      *clock
+	sockets    *Sockets
+	client     []byte
 }
 
 type option func(*Options)
@@ -104,8 +108,12 @@ func newFixture(t *testing.T, opts ...option) *fixture {
 		WorkspaceRoot: root.Path(),
 		MinInterval:   time.Minute,
 		Client:        clientPath,
-		Commits:       commits.New(commits.Options{Root: root, Remote: f.remote, Jobs: f.jobs}),
-		Now:           f.clock.Now,
+		Commits: commits.New(commits.Options{Root: root, Jobs: f.jobs,
+			Assigned: func(_ context.Context, name string) (agentprotocol.Assignment, error) {
+				return agentprotocol.Assignment{Workspace: name}, f.unassigned
+			},
+			Remote: func(agentprotocol.Assignment) commits.Remote { return f.remote }}),
+		Now: f.clock.Now,
 	}
 	for _, opt := range opts {
 		opt(&o)
@@ -804,5 +812,27 @@ func TestRemoveRefusesALinkAndAnInvalidName(t *testing.T) {
 	}
 	if err := f.sockets.Remove("../alpha"); !errors.Is(err, workspace.ErrInvalidName) {
 		t.Errorf("name: %v", err)
+	}
+}
+
+// TestAWorkspaceTheHostDoesNotBackUpIsRefused is of a folder that no controller assigned to
+// this host, such as one whose name another host has, and of one whose repository is
+// being recorded. No job starts.
+func TestAWorkspaceTheHostDoesNotBackUpIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		why    error
+		status int
+		kind   string
+	}{
+		{agentstore.ErrNotAssigned, http.StatusNotFound, KindWorkspaceMissing},
+		{agentstore.ErrUndecided, http.StatusConflict, KindWorkspaceBusy},
+	} {
+		f := newFixture(t)
+		f.workspace("alpha")
+		f.unassigned = c.why
+		got := f.post("alpha", commitBody("docs: note"))
+		if got.status != c.status || got.kind(t) != c.kind || bytes.Contains(got.body, []byte("activeJobId")) || len(f.jobs.All()) != 0 {
+			t.Errorf("%v: %d %s, and %d jobs", c.why, got.status, got.body, len(f.jobs.All()))
+		}
 	}
 }

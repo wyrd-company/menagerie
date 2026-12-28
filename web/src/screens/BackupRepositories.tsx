@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import {
   ApiError,
   listBackupRepositories,
@@ -9,7 +9,8 @@ import {
 import type { BackupCredentialChoice, BackupRepository, Credentials } from "../api/types.ts";
 import { CredentialChange } from "../ui/CredentialChange.tsx";
 import { CredentialPicker, describeCredential, effectiveChoice } from "../ui/CredentialPicker.tsx";
-import { useCredentials } from "../ui/credentials.ts";
+import { hostsLackingCredential, useCredentialCatalog } from "../ui/credentials.ts";
+import { CheckNotice } from "../ui/CheckNotice.tsx";
 import { useValidated } from "../ui/useValidated.ts";
 
 const asError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, null, String(e)));
@@ -27,21 +28,16 @@ function refusal(error: ApiError): string {
  * with, change that, and remove one no workspace backs up to.
  */
 export function BackupRepositoriesScreen() {
-  const [repositories, setRepositories] = useState<BackupRepository[] | null>(null);
-  const [error, setError] = useState<ApiError | null>(null);
+  const {
+    items: repositories,
+    setItems: setRepositories,
+    error,
+    credentials,
+    credentialsError,
+    checking,
+    load,
+  } = useCredentialCatalog(listBackupRepositories);
   const [registering, setRegistering] = useState(false);
-  const { credentials, error: credentialsError } = useCredentials();
-
-  const load = () =>
-    listBackupRepositories()
-      .then((list) => {
-        setRepositories(list);
-        setError(null);
-      })
-      .catch((e: unknown) => setError(asError(e)));
-  useEffect(() => {
-    void load();
-  }, []);
   const open = () => setRegistering(true);
 
   return (
@@ -68,12 +64,25 @@ export function BackupRepositoriesScreen() {
       ) : null}
       {error ? (
         <div className="notice notice-bad" role="alert">
-          <p>{error.message}</p>
+          <p>{error}</p>
           <button type="button" onClick={() => void load()}>
             Retry
           </button>
         </div>
       ) : null}
+      <CheckNotice
+        message={
+          credentialsError ??
+          (credentials?.unavailableOn.length
+            ? `Did not answer the credential check: ${credentials.unavailableOn.join(", ")}.`
+            : null)
+        }
+        checking={checking}
+        retry="Check again"
+        checkingText="Checking credentials…"
+        checkedText="Credential check complete."
+        onRetry={() => void load({ keepCatalog: true })}
+      />
       {repositories === null && !error ? (
         <p className="muted">Reading backup repositories…</p>
       ) : null}
@@ -234,6 +243,7 @@ function RepositoryEntry({
   onChanged: (changed: BackupRepository) => void;
   onRemoved: () => void;
 }) {
+  const missing = hostsLackingCredential(r.unusableOn, credentials);
   const [removeError, setRemoveError] = useState<ApiError | null>(null);
   const [removing, setRemoving] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -254,6 +264,9 @@ function RepositoryEntry({
         <h2 id={`backup-${r.id}`}>{r.name}</h2>
         <p className="muted mono template-address">{r.url}</p>
         <p className="muted">{describeCredential(r.credential, r.url, credentials)}</p>
+        {missing.length ? (
+          <p className="muted">Missing credential on {missing.join(", ")}.</p>
+        ) : null}
         <p className="muted">
           {r.workspaces.length
             ? `Backs up ${r.workspaces.join(", ")}`

@@ -55,7 +55,7 @@ func (r *Remote) CheckWrite(ctx context.Context, progress io.Writer) error {
 		}
 		defer s.close()
 		remote := git.NewRemote(repo.Storer, &config.RemoteConfig{Name: remoteName, URLs: []string{r.URL}})
-		err = remote.PushContext(s.ctx, &git.PushOptions{RemoteName: remoteName, RefSpecs: []config.RefSpec{spec}, Auth: s.auth, Progress: s.progress})
+		err = remote.PushContext(s.ctx, &git.PushOptions{RemoteName: remoteName, RefSpecs: []config.RefSpec{spec}, Auth: s.auth, Progress: s.progress, ProxyOptions: s.proxy})
 		if err != nil {
 			return transportFailure(s.ctx, r.URL, err)
 		}

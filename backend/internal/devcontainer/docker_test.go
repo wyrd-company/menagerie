@@ -35,7 +35,9 @@ import (
 	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/wyrd-company/devcontainer-builder/pkg/host/dockercompose"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
@@ -52,7 +54,11 @@ type logProgress struct {
 	phases []string
 }
 
-func (p *logProgress) Phase(name string) { p.phases = append(p.phases, name) }
+func (p *logProgress) Phase(name string) error {
+	p.phases = append(p.phases, name)
+	return nil
+}
+func (p *logProgress) Here() error { return nil }
 func (p *logProgress) Log(prefix string) io.Writer {
 	return writerFunc(func(b []byte) (int, error) {
 		p.t.Logf("%s%s", prefix, strings.TrimRight(string(b), "\n"))
@@ -657,8 +663,10 @@ func TestWorkspaceListShowsOnlyRootFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := jobs.NewManager(h.ctx, jobs.Options{})
-	srv := httptest.NewServer(api.New(api.Options{Root: root, Data: testData(t), Status: h.rt, Jobs: manager, Operations: api.ContainerOperations(root, h.rt)}))
+	data := testData(t)
+	hosts := controllertest.Connect(t, h.ctx, data, agent.Options{HostRequests: agent.HostRequests{Root: root, Status: h.rt}, Jobs: jobs.NewManager(h.ctx, jobs.Options{})})
+	controllertest.Look(t, hosts)
+	srv := httptest.NewServer(api.New(api.Options{Data: data, Hosts: hosts}))
 	defer srv.Close()
 	resp, err := http.Get(srv.URL + "/api/workspaces")
 	if err != nil {

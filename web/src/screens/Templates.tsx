@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import {
   ApiError,
   checkTemplateVersions,
@@ -14,7 +14,8 @@ import { checkLine, hasNewer, upgradeChoices } from "../api/versions.ts";
 import { CredentialChange } from "../ui/CredentialChange.tsx";
 import { CredentialPicker, describeCredential, effectiveChoice } from "../ui/CredentialPicker.tsx";
 import { StatusBadge } from "../ui/StatusBadge.tsx";
-import { useCredentials, useTemplateURL } from "../ui/credentials.ts";
+import { hostsLackingCredential, useCredentialCatalog, useTemplateURL } from "../ui/credentials.ts";
+import { CheckNotice } from "../ui/CheckNotice.tsx";
 import { useValidated } from "../ui/useValidated.ts";
 
 const asError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, null, String(e)));
@@ -36,22 +37,16 @@ function addressKind(address: string): "ssh" | "https" | null {
 }
 
 export function TemplatesScreen() {
-  const [templates, setTemplates] = useState<Template[] | null>(null);
-  const [error, setError] = useState<ApiError | null>(null);
+  const {
+    items: templates,
+    setItems: setTemplates,
+    error,
+    credentials,
+    credentialsError,
+    checking,
+    load,
+  } = useCredentialCatalog(listTemplates);
   const [registering, setRegistering] = useState(false);
-  const { credentials, error: credentialsError } = useCredentials();
-
-  const load = () =>
-    listTemplates()
-      .then((list) => {
-        setTemplates(list);
-        setError(null);
-      })
-      .catch((e: unknown) => setError(asError(e)));
-  useEffect(() => {
-    void load();
-  }, []);
-
   const replace = (next: Template) =>
     setTemplates((list) => (list ?? []).map((t) => (t.id === next.id ? next : t)));
   const open = () => setRegistering(true);
@@ -76,12 +71,25 @@ export function TemplatesScreen() {
       ) : null}
       {error ? (
         <div className="notice notice-bad" role="alert">
-          <p>{error.message}</p>
+          <p>{error}</p>
           <button type="button" onClick={() => void load()}>
             Retry
           </button>
         </div>
       ) : null}
+      <CheckNotice
+        message={
+          credentialsError ??
+          (credentials?.unavailableOn.length
+            ? `Did not answer the credential check: ${credentials.unavailableOn.join(", ")}.`
+            : null)
+        }
+        checking={checking}
+        retry="Check again"
+        checkingText="Checking credentials…"
+        checkedText="Credential check complete."
+        onRetry={() => void load({ keepCatalog: true })}
+      />
       {templates === null && !error ? <p className="muted">Reading templates…</p> : null}
       {templates?.length === 0 ? (
         <div className="empty">
@@ -256,6 +264,7 @@ function TemplateEntry({
   onChanged: (t: Template) => void;
   onRemoved: () => void;
 }) {
+  const missing = hostsLackingCredential(t.unusableOn, credentials);
   const [editing, setEditing] = useState<Editing>(null);
   const [removeError, setRemoveError] = useState<ApiError | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -299,6 +308,9 @@ function TemplateEntry({
         <p className="muted">
           {describeCredential(t.credential, null, credentials, addressKind(t.address))}
         </p>
+        {missing.length ? (
+          <p className="muted">Missing credential on {missing.join(", ")}.</p>
+        ) : null}
         <p
           className={`template-check ${t.lastCheck?.failure && !checking ? "form-error" : "muted"}`}
           title={t.lastCheck ? new Date(t.lastCheck.at).toLocaleString() : undefined}

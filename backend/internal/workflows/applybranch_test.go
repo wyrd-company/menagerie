@@ -23,6 +23,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
@@ -57,7 +58,7 @@ func (w *world) contribute(t *testing.T, branch, target string, files map[string
 }
 
 // applyBranch starts an apply-branch job and waits for its end.
-func (w *world) applyBranch(t *testing.T, name, branch string) (*jobs.Job, jobs.Snapshot) {
+func (w *world) applyBranch(t *testing.T, name, branch string) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	status, body := w.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(`{"operation":"apply-branch","workspace":%q,"branch":%q}`, name, branch))
 	if status != http.StatusAccepted {
@@ -65,7 +66,7 @@ func (w *world) applyBranch(t *testing.T, name, branch string) (*jobs.Job, jobs.
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, ok := w.manager.Get(snap.JobID)
+	job, ok := w.hosts.Get(snap.JobID)
 	if !ok {
 		t.Fatalf("job %s not found", snap.JobID)
 	}
@@ -73,7 +74,7 @@ func (w *world) applyBranch(t *testing.T, name, branch string) (*jobs.Job, jobs.
 }
 
 // phases returns the job's phases in the order they started.
-func phases(job *jobs.Job) []string {
+func phases(job *controller.Job) []string {
 	var out []string
 	for _, d := range events(job, jobs.EventState) {
 		var s struct{ Phase string }
@@ -491,7 +492,7 @@ func TestApplyBranchFailuresNeverNameTheWorkspaceRepository(t *testing.T) {
 
 // failsAfterTheStop starts an apply of review/one on alpha whose stop
 // runs onStop, and returns the job when it ends failed with kind.
-func (w *world) failsAfterTheStop(t *testing.T, kind string, onStop func(folder string)) (*jobs.Job, jobs.Snapshot) {
+func (w *world) failsAfterTheStop(t *testing.T, kind string, onStop func(folder string)) (*controller.Job, jobs.Snapshot) {
 	t.Helper()
 	folder := filepath.Join(w.root, "alpha")
 	w.rt.onStop = func() { onStop(folder) }
@@ -606,7 +607,7 @@ func TestAStopThatFailsAppliesNothing(t *testing.T) {
 
 // endsWithin waits for job, failing the test when it has not ended
 // within limit instead of hanging it.
-func endsWithin(t *testing.T, job *jobs.Job, limit time.Duration) jobs.Snapshot {
+func endsWithin(t *testing.T, job *controller.Job, limit time.Duration) jobs.Snapshot {
 	t.Helper()
 	done := make(chan jobs.Snapshot, 1)
 	go func() { done <- waitEnded(t, job) }()
@@ -620,7 +621,7 @@ func endsWithin(t *testing.T, job *jobs.Job, limit time.Duration) jobs.Snapshot 
 }
 
 // startApply starts an apply-branch job and returns it.
-func (w *world) startApply(t *testing.T, name, branch string) *jobs.Job {
+func (w *world) startApply(t *testing.T, name, branch string) *controller.Job {
 	t.Helper()
 	status, body := w.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(`{"operation":"apply-branch","workspace":%q,"branch":%q}`, name, branch))
 	if status != http.StatusAccepted {
@@ -628,7 +629,7 @@ func (w *world) startApply(t *testing.T, name, branch string) *jobs.Job {
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, _ := w.manager.Get(snap.JobID)
+	job, _ := w.hosts.Get(snap.JobID)
 	return job
 }
 

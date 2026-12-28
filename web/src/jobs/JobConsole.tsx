@@ -1,3 +1,4 @@
+import { hostErrorMessage } from "../hosts/hostErrors.ts";
 import { useEffect, useRef, useState } from "react";
 import type { ApplyReply } from "../api/types.ts";
 import { own } from "../own.ts";
@@ -21,6 +22,7 @@ const operationVerb: Record<string, string> = {
   "apply-branch": "Apply branch to",
   delete: "Delete",
   "move-backup": "Move the backups of",
+  "remove-copy": "Remove copy of",
 };
 
 /** Live phases, log lines and the outcome of one job. */
@@ -80,10 +82,7 @@ export function JobConsole({ view, onReconnect, heading }: Props) {
       ) : null}
       {view.connection === "gone" ? (
         <div className="notice notice-warn" role="status">
-          <p>
-            Menagerie no longer knows this job. A restart drops job history; the workspace list
-            shows the current state.
-          </p>
+          <p>Menagerie no longer knows this job. The workspace list shows the current state.</p>
         </div>
       ) : null}
 
@@ -117,7 +116,11 @@ export function JobConsole({ view, onReconnect, heading }: Props) {
           {view.state === "failed" ? <p className="outcome-title">Failed.</p> : null}
           {error ? (
             <p className="outcome-error">
-              <span className="mono">{error.kind}</span> {error.message}
+              {hostErrorMessage(error.kind) ?? (
+                <>
+                  <span className="mono">{error.kind}</span> {error.message}
+                </>
+              )}
             </p>
           ) : null}
           {view.result?.apply ? <ApplySummary apply={view.result.apply} /> : null}

@@ -16,7 +16,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -170,10 +169,15 @@ func prepareProvisionedHost(t *testing.T, w *wyrwoodSite, p *pocketID, dir strin
 		return nil
 	}
 	startXolotl(t, w, p, ref, dir)
-	for _, key := range []string{operatorKeyName, workspaceKeyName} {
-		if _, err := w.bao.Logical().Write("transit/keys/"+key, map[string]any{"type": "ed25519"}); err != nil {
-			t.Fatal(err)
-		}
+	saveWorkspacePolicies(t, w)
+	return approveOperatorKey(t, w, operatorKeyName, "127.0.0.1")
+}
+
+// saveWorkspacePolicies saves the policies that the bindings of workspaces can have.
+func saveWorkspacePolicies(t *testing.T, w *wyrwoodSite) {
+	t.Helper()
+	if _, err := w.bao.Logical().Write("transit/keys/"+workspaceKeyName, map[string]any{"type": "ed25519"}); err != nil {
+		t.Fatal(err)
 	}
 	w.savePolicy(provisionedPolicy, fmt.Sprintf(`path "auth/token/lookup-self" { capabilities = ["read"] }
 path "kv/data/xolotl/keys/%s/{{binding.xolotl_key_name}}" { capabilities = ["read"] }
@@ -191,17 +195,20 @@ path "transit/sign/%[2]s" { capabilities = ["update"] }
 		w.savePolicy(name, fmt.Sprintf(`path "transit/keys/%[1]s" { capabilities = ["read"] }
 path "transit/sign/%[1]s" { capabilities = ["update"] }`, name), true, []string{name}, "/run/wyrwood")
 	}
+}
 
-	// The first connection records the key as pending; the operator approves it.
-	out, err := exec.Command(w.bin, "controller", "host-key", "--config", w.controllerArgs[len(w.controllerArgs)-1]).Output()
-	if err != nil {
-		t.Fatalf("controller host-key: %v", err)
+// approveOperatorKey makes the operator key of w's host, a Transit key with this name, and
+// approves it for that host's agent. xolotl is the address that the host reaches Xolotl at.
+func approveOperatorKey(t *testing.T, w *wyrwoodSite, name, xolotl string) *provisionedHost {
+	t.Helper()
+	if _, err := w.bao.Logical().Write("transit/keys/"+name, map[string]any{"type": "ed25519"}); err != nil {
+		t.Fatal(err)
 	}
-	hostKey := strings.TrimSpace(string(out))
-	signer := transitSigner{t: t, w: w, name: operatorKeyName, key: transitKey(t, w, operatorKeyName)}
+	// The first connection records the key as pending; the operator approves it.
+	signer := transitSigner{t: t, w: w, name: name, key: transitKey(t, w, name)}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client, err := operator.Dial(ctx, operator.Config{URL: "ssh://" + w.sshAddr, Signer: signer, HostKey: hostKey, Label: "menagerie-" + w.agentName})
+	client, err := operator.Dial(ctx, operator.Config{URL: "ssh://" + w.sshAddr, Signer: signer, HostKey: w.hostKey, Label: "menagerie-" + w.agentName})
 	if !errors.Is(err, operator.ErrNotApproved) {
 		if client != nil {
 			_ = client.Close()
@@ -223,17 +230,17 @@ path "transit/sign/%[1]s" { capabilities = ["update"] }`, name), true, []string{
     agent: %s
     operator-key: %s
   xolotl:
-    url: http://127.0.0.1:%d
+    url: http://%s:%d
     key-policy: host-sample
     key-secret:
       kv-mount: kv
       path: menagerie/xolotl
-`, w.sshAddr, hostKey, w.agentName, operatorKeyName, xolotlPort),
+`, w.sshAddr, w.hostKey, w.agentName, name, xolotl, xolotlPort),
 		policy: fmt.Sprintf(`path "transit/keys/%[1]s" { capabilities = ["read"] }
 path "transit/sign/%[1]s" { capabilities = ["update"] }
 path "kv/data/menagerie/xolotl" { capabilities = ["read"] }
-`, operatorKeyName),
-		transitKeys: []string{operatorKeyName},
+`, name),
+		transitKeys: []string{name},
 	}
 }
 

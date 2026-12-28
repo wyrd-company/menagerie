@@ -98,6 +98,7 @@ Menagerie acquires the workspace's job slot immediately and answers `202 Accepte
 ```json
 {
   "jobId": "job-1",
+  "host": "sample-host",
   "workspace": "sample-space",
   "operation": "start",
   "state": "running",

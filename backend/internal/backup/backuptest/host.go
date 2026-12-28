@@ -32,8 +32,8 @@ import (
 // AgentSocketName mirrors the Wyrwood agent socket's name.
 const AgentSocketName = "ssh-agent.sock"
 
-// Host is an isolated Git host: an in-process SSH server on the
-// loopback address that runs git-receive-pack for repositories under its
+// Host is an isolated Git host: an in-process SSH server, by default on the
+// loopback address, that runs git-receive-pack for repositories under its
 // folder, and an in-process SSH agent on a Unix socket holding a key the
 // server accepts. Every key is generated for the test; nothing is read
 // from the host's SSH configuration. The Git subprocess runs only on the
@@ -41,7 +41,7 @@ const AgentSocketName = "ssh-agent.sock"
 type Host struct {
 	// Dir holds the host's repositories.
 	Dir string
-	// Addr is the SSH server's loopback address.
+	// Addr is the SSH server's address.
 	Addr string
 	// AgentPath is the agent's Unix socket.
 	AgentPath string
@@ -54,14 +54,20 @@ type Host struct {
 	UserKey ssh.PublicKey
 
 	mu         sync.Mutex
+	before     func(command string)
 	commands   []string
 	offered    []string
 	authorized map[string]bool
-	sessions   sync.WaitGroup
+	// sessions is how many Git commands run, and idle is told when none does any more.
+	sessions int
+	idle     *sync.Cond
 }
 
 // New starts a Host for the test.
-func New(t *testing.T) *Host {
+func New(t *testing.T) *Host { return NewAt(t, "127.0.0.1") }
+
+// NewAt is New at another address of this machine, which others reach.
+func NewAt(t *testing.T, address string) *Host {
 	t.Helper()
 	if _, err := exec.LookPath("git-receive-pack"); err != nil {
 		if _, err := exec.LookPath("git"); err != nil {
@@ -69,6 +75,7 @@ func New(t *testing.T) *Host {
 		}
 	}
 	f := &Host{Dir: t.TempDir(), authorized: map[string]bool{}}
+	f.idle = sync.NewCond(&f.mu)
 
 	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
 	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
@@ -95,7 +102,7 @@ func New(t *testing.T) *Host {
 		},
 	}
 	config.AddHostKey(hostSigner)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen("tcp", net.JoinHostPort(address, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +110,7 @@ func New(t *testing.T) *Host {
 	// server and waits for its Git processes before Dir is removed.
 	t.Cleanup(func() {
 		_ = l.Close()
-		f.sessions.Wait()
+		f.Wait()
 	})
 	f.Addr = l.Addr().String()
 	go f.serve(l, config)
@@ -236,6 +243,32 @@ func (f *Host) Commands() []string {
 	return append([]string(nil), f.commands...)
 }
 
+// Wait waits until no Git command runs.
+func (f *Host) Wait() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for f.sessions > 0 {
+		f.idle.Wait()
+	}
+}
+
+// runs counts a Git command that begins, or one that is over.
+func (f *Host) runs(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sessions += n; f.sessions == 0 {
+		f.idle.Broadcast()
+	}
+}
+
+// Before has does called before each Git command runs, with the client connected and nothing
+// answered yet, nil for nothing.
+func (f *Host) Before(does func(command string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.before = does
+}
+
 func (f *Host) serve(l net.Listener, config *ssh.ServerConfig) {
 	for {
 		conn, err := l.Accept()
@@ -258,9 +291,9 @@ func (f *Host) serve(l net.Listener, config *ssh.ServerConfig) {
 				if err != nil {
 					continue
 				}
-				f.sessions.Add(1)
+				f.runs(1)
 				go func() {
-					defer f.sessions.Done()
+					defer f.runs(-1)
 					f.session(channel, requests)
 				}()
 			}
@@ -282,6 +315,7 @@ func (f *Host) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 		}
 		f.mu.Lock()
 		f.commands = append(f.commands, payload.Command)
+		before := f.before
 		f.mu.Unlock()
 		program, repo, ok := strings.Cut(payload.Command, " ")
 		repo = strings.Trim(repo, "'")
@@ -290,6 +324,9 @@ func (f *Host) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 			return
 		}
 		_ = req.Reply(true, nil)
+		if before != nil {
+			before(payload.Command)
+		}
 		cmd := exec.Command("git", strings.TrimPrefix(program, "git-"), repo)
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		cmd.Stdout, cmd.Stderr = channel, channel.Stderr()

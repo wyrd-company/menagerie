@@ -9,19 +9,23 @@
 // this process: a restart drops them. Optional time limits count a job's
 // running time: a job past a limit is cancelled and fails as timed-out.
 // Time spent waiting for answers is never counted.
+//
+// A job works in its Place, the workspace folder of the workspace root that it began in. Each
+// step begins with Run.Phase, and goes on after a wait with Run.Here. Both fail once the path
+// leads to another folder, and the step must stop then.
 package jobs
 
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 )
 
 // State is the lifecycle state of a job.
@@ -49,9 +53,11 @@ const (
 )
 
 // Event is one entry in a job's event stream. IDs start at 1 and increase
-// by one per event within a job.
+// by one per event within a job. The first event is the job's first state and
+// the last its result, so their times are when the job started and ended.
 type Event struct {
 	ID   int64
+	At   time.Time
 	Type string
 	Data json.RawMessage
 }
@@ -78,7 +84,9 @@ var ErrEnded = errors.New("job ended")
 
 // Snapshot is the public view of a job.
 type Snapshot struct {
-	JobID       string     `json:"jobId"`
+	JobID string `json:"jobId"`
+	// Host is the one that runs the job, which the controller knows. It is "" on the host.
+	Host        string     `json:"host"`
 	Workspace   string     `json:"workspace"`
 	Operation   string     `json:"operation"`
 	State       State      `json:"state"`
@@ -119,47 +127,22 @@ type Manager struct {
 
 	mu     sync.Mutex
 	active map[string]*Job
-	byID   map[string]*Job
-	all    []*Job
-	queued map[string]queuedJob
+	// ended counts the jobs of each workspace that have given back its slot.
+	ended map[string]int
+	byID  map[string]*Job
+	all   []*Job
+	// watch is told of each job once it is listed, and ending of its workspace when what
+	// it did is done.
+	watch  func(*Job)
+	ending func(workspace string)
 	wg     sync.WaitGroup
-}
-
-type queuedJob struct {
-	operation string
-	runner    Runner
-}
-
-// Enqueue starts work at once or retains one latest runner for the workspace
-// after its active job ends. A queued request has no job ID until it starts.
-func (m *Manager) Enqueue(workspace, operation string, runner Runner) (*Job, error) {
-	for {
-		if err := m.ctx.Err(); err != nil {
-			return nil, err
-		}
-		job, err := m.Start(workspace, operation, runner)
-		var busy *BusyError
-		if !errors.As(err, &busy) {
-			return job, err
-		}
-		m.mu.Lock()
-		if m.active[workspace] != nil {
-			if m.queued == nil {
-				m.queued = map[string]queuedJob{}
-			}
-			m.queued[workspace] = queuedJob{operation, runner}
-			m.mu.Unlock()
-			return nil, nil
-		}
-		m.mu.Unlock()
-	}
 }
 
 // NewManager returns a Manager whose jobs run with a context derived from
 // ctx. Cancelling ctx stops every job (process shutdown); a job past one of
 // opts.Limits is cancelled alone.
 func NewManager(ctx context.Context, opts Options) *Manager {
-	m := &Manager{ctx: ctx, now: opts.Now, afterFunc: opts.AfterFunc, opts: opts, active: map[string]*Job{}, byID: map[string]*Job{}}
+	m := &Manager{ctx: ctx, now: opts.Now, afterFunc: opts.AfterFunc, opts: opts, active: map[string]*Job{}, ended: map[string]int{}, byID: map[string]*Job{}}
 	if m.now == nil {
 		m.now = time.Now
 	}
@@ -169,19 +152,61 @@ func NewManager(ctx context.Context, opts Options) *Manager {
 	return m
 }
 
-// Start acquires the workspace's job slot and runs runner. It returns a
-// *BusyError, without running anything, when the workspace has an
-// unfinished job.
+// Watch has started called with each job that starts from here on, after All
+// has it, and ending with the workspace of each whose runner has returned. How the
+// job ends is decided by then. It keeps the workspace's slot until ending returns.
+// It replaces an earlier call's.
+func (m *Manager) Watch(started func(*Job), ending func(workspace string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.watch, m.ending = started, ending
+}
+
+// Start acquires the workspace's job slot and runs runner as a job with a new
+// ID. It returns a *BusyError, without running anything, when the workspace has
+// an unfinished job.
 func (m *Manager) Start(workspace, operation string, runner Runner) (*Job, error) {
+	return m.StartAs(agentprotocol.NewID(), workspace, operation, runner)
+}
+
+// StartAs is Start for a job whose ID the caller chose, which no other job has.
+func (m *Manager) StartAs(id, workspace, operation string, runner Runner) (*Job, error) {
+	return m.start(nil, id, workspace, operation, runner)
+}
+
+// ErrMoved means that a job of the workspace has ended since its caller looked.
+var ErrMoved = errors.New("another job of the workspace has ended meanwhile")
+
+// Ended counts the jobs of a workspace that have given back its slot. Nothing that
+// a job of it changes is changed while the count stays and the slot is free.
+func (m *Manager) Ended(workspace string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ended[workspace]
+}
+
+// StartAfter is StartAs for a job that rests on what its caller found when Ended
+// gave ended. It is ErrMoved, and nothing starts, when that has changed.
+func (m *Manager) StartAfter(ended int, id, workspace, operation string, runner Runner) (*Job, error) {
+	return m.start(&ended, id, workspace, operation, runner)
+}
+
+// start takes the workspace's slot, when it is free and, unless after is nil, no job
+// has given it back since after of them had, and runs a job in it.
+func (m *Manager) start(after *int, id, workspace, operation string, runner Runner) (*Job, error) {
 	m.mu.Lock()
 	if current, ok := m.active[workspace]; ok {
 		m.mu.Unlock()
 		return nil, &BusyError{Workspace: workspace, ActiveJobID: current.id}
 	}
+	if after != nil && m.ended[workspace] != *after {
+		m.mu.Unlock()
+		return nil, ErrMoved
+	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	job := &Job{
 		manager:   m,
-		id:        newID(),
+		id:        id,
 		workspace: workspace,
 		operation: operation,
 		state:     Running,
@@ -195,9 +220,13 @@ func (m *Manager) Start(workspace, operation string, runner Runner) (*Job, error
 	m.byID[job.id] = job
 	m.all = append(m.all, job)
 	m.wg.Add(1)
+	watch := m.watch
 	m.mu.Unlock()
 
 	job.begin()
+	if watch != nil {
+		watch(job)
+	}
 	go m.run(ctx, job, runner)
 	return job, nil
 }
@@ -213,17 +242,20 @@ func (m *Manager) run(ctx context.Context, job *Job, runner Runner) {
 				err = &Failure{Kind: "internal-error", Err: fmt.Errorf("operation panicked: %v", p)}
 			}
 		}()
-		err = runner(ctx, run)
+		if err = run.enter(ctx); err == nil {
+			err = runner(ctx, run)
+		}
 	}()
 	run.flush()
-	job.finish(err)
+	err = run.leave(err)
+	outcome := job.decide(err)
 	m.mu.Lock()
-	next, queued := m.queued[job.workspace]
-	delete(m.queued, job.workspace)
+	ending := m.ending
 	m.mu.Unlock()
-	if queued {
-		_, _ = m.Enqueue(job.workspace, next.operation, next.runner)
+	if ending != nil {
+		ending(job.workspace)
 	}
+	job.finish(outcome)
 }
 
 func toError(err error) *Error {
@@ -251,11 +283,32 @@ func (m *Manager) Active(workspace string) (*Job, bool) {
 	return job, ok
 }
 
+// Stop cancels the workspace's unfinished job of this operation, and gives what is closed once it
+// has ended, with all that it was doing, and has given back the workspace's slot. It fails with why,
+// unless it succeeds nevertheless because it had done its work by then, or had passed a time limit
+// before. It is nil without such a job.
+func (m *Manager) Stop(workspace, operation string, why Error) (ended <-chan struct{}) {
+	job, ok := m.Active(workspace)
+	if !ok || job.operation != operation {
+		return nil
+	}
+	job.mu.Lock()
+	job.stopped = &why
+	job.mu.Unlock()
+	job.cancel(errors.New(why.Message))
+	return job.done
+}
+
+// All returns every job of this process, in the order they started.
+func (m *Manager) All() []*Job {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]*Job(nil), m.all...)
+}
+
 // List returns every job of this process, newest first.
 func (m *Manager) List() []Snapshot {
-	m.mu.Lock()
-	jobs := append([]*Job(nil), m.all...)
-	m.mu.Unlock()
+	jobs := m.All()
 	out := make([]Snapshot, 0, len(jobs))
 	for _, j := range jobs {
 		out = append(out, j.Snapshot())
@@ -291,8 +344,10 @@ type Job struct {
 	deadline *time.Time
 	limit    *Limit
 	timedOut *Error
-	// final says the runner's final step succeeded (Run.Final): no time
-	// limit counts from then on, so the outcome is the step's.
+	// stopped is why someone stopped it (Manager.Stop), nil while nobody has.
+	stopped *Error
+	// final says that the runner's final step has begun (Run.Final), or the runner has
+	// returned: no time limit counts from then on, so the outcome is the step's.
 	final bool
 }
 
@@ -341,14 +396,16 @@ func (j *Job) EventsAfter(after int64) ([]Event, bool, <-chan struct{}) {
 	return events, j.state.Terminal(), j.changed
 }
 
-type stateData struct {
+// StateData is the data of a state event.
+type StateData struct {
 	State    State      `json:"state"`
 	Phase    string     `json:"phase"`
 	Deadline *time.Time `json:"deadline"`
 	Limit    *Limit     `json:"limit"`
 }
 
-type resultData struct {
+// ResultData is the data of a result event.
+type ResultData struct {
 	State State           `json:"state"`
 	Error *Error          `json:"error"`
 	Apply json.RawMessage `json:"apply,omitempty"`
@@ -359,13 +416,19 @@ func (j *Job) appendEvent(eventType string, data any) {
 	if err != nil {
 		raw, _ = json.Marshal(map[string]string{"marshalError": err.Error()})
 	}
+	now := j.manager.now()
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.appendLocked(eventType, raw)
+	j.appendLocked(now, eventType, raw)
 }
 
-func (j *Job) appendLocked(eventType string, raw json.RawMessage) {
-	j.events = append(j.events, Event{ID: int64(len(j.events)) + 1, Type: eventType, Data: raw})
+// appendLocked appends an event that happened at at, or at the time of the event
+// before it when another goroutine appended that with a later one.
+func (j *Job) appendLocked(at time.Time, eventType string, raw json.RawMessage) {
+	if n := len(j.events); n > 0 && at.Before(j.events[n-1].At) {
+		at = j.events[n-1].At
+	}
+	j.events = append(j.events, Event{ID: int64(len(j.events)) + 1, At: at, Type: eventType, Data: raw})
 	close(j.changed)
 	j.changed = make(chan struct{})
 }
@@ -376,7 +439,7 @@ func (j *Job) begin() {
 	defer j.mu.Unlock()
 	j.clock.resume(j.created)
 	j.scheduleLocked(j.created)
-	j.appendStateLocked()
+	j.appendStateLocked(j.created)
 }
 
 // setState records a nonterminal state or phase change. enter restarts the
@@ -400,48 +463,49 @@ func (j *Job) setState(state State, phase string, enter bool) {
 	}
 	j.state, j.phase = state, phase
 	j.scheduleLocked(now)
-	j.appendStateLocked()
+	j.appendStateLocked(now)
 	j.mu.Unlock()
 }
 
-func (j *Job) appendStateLocked() {
-	raw, _ := json.Marshal(stateData{State: j.state, Phase: j.phase, Deadline: j.deadline, Limit: j.limit})
-	j.appendLocked(EventState, raw)
+func (j *Job) appendStateLocked(now time.Time) {
+	raw, _ := json.Marshal(StateData{State: j.state, Phase: j.phase, Deadline: j.deadline, Limit: j.limit})
+	j.appendLocked(now, EventState, raw)
 }
 
-// finish ends the job once, with the outcome of its runner's error. The
-// outcome is chosen under the job lock that timers take, after settling
-// what the running time passed, so a limit that passed before the end
-// always wins. The workspace slot is released and the result event
-// published under the manager lock, so no observer can see the result
+// decide chooses how the job ends from its runner's error, under the job lock that
+// timers take, after settling what the running time passed, so a limit that passed
+// before the end always wins. No limit counts from then on.
+func (j *Job) decide(runErr error) ResultData {
+	now := j.manager.now()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.settleLocked(now)
+	state, jobErr := j.outcomeLocked(runErr)
+	j.final = true
+	j.stopTimerLocked()
+	return ResultData{State: state, Error: jobErr, Apply: j.apply}
+}
+
+// finish ends the job with its outcome. The workspace slot is released and the result
+// event published under the manager lock, so no observer can see the result
 // while the workspace still looks busy.
-func (j *Job) finish(runErr error) {
+func (j *Job) finish(outcome ResultData) {
 	m := j.manager
 	now := m.now()
 	m.mu.Lock()
 	j.mu.Lock()
-	if j.state.Terminal() {
-		j.mu.Unlock()
-		m.mu.Unlock()
-		return
-	}
-	j.settleLocked(now)
-	state, jobErr := j.outcomeLocked(runErr)
-	j.stopTimerLocked()
 	j.deadline, j.limit = nil, nil
-	raw, err := marshalCompact(resultData{State: state, Error: jobErr, Apply: j.apply})
-	if err != nil {
-		raw, _ = json.Marshal(resultData{State: state, Error: jobErr})
+	raw, err := marshalCompact(outcome)
+	if err != nil || len(raw) > agentprotocol.MaxValue {
+		raw, _ = json.Marshal(ResultData{State: outcome.State, Error: outcome.Error})
 	}
 	if m.active[j.workspace] == j {
 		delete(m.active, j.workspace)
+		m.ended[j.workspace]++
 	}
-	j.state, j.err, j.finished = state, jobErr, &now
-	j.appendLocked(EventResult, raw)
+	j.state, j.err, j.finished = outcome.State, outcome.Error, &now
+	j.appendLocked(now, EventResult, raw)
 	close(j.done)
-	if state == Failed && m.opts.Alerts != nil {
-		m.opts.Alerts.JobFailed(j.snapshotLocked())
-	}
 	j.mu.Unlock()
 	m.mu.Unlock()
 }
@@ -456,12 +520,4 @@ func marshalCompact(v any) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
-}
-
-func newID() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(fmt.Sprintf("job id: %v", err))
-	}
-	return hex.EncodeToString(b[:])
 }

@@ -45,6 +45,7 @@ type Payload struct {
 	Event     string      `json:"event"`
 	JobID     string      `json:"jobId"`
 	Workspace string      `json:"workspace"`
+	Host      string      `json:"host"`
 	Operation string      `json:"operation"`
 	Phase     string      `json:"phase"`
 	State     jobs.State  `json:"state"`
@@ -62,11 +63,12 @@ type Options struct {
 	// Logf receives one line per failed delivery; nil logs through the
 	// standard logger.
 	Logf func(format string, args ...any)
-	// Timeout replaces the delivery time limit in tests.
-	Timeout time.Duration
+	// Timeout replaces the delivery time limit in tests, and Transport the network.
+	Timeout   time.Duration
+	Transport http.RoundTripper
 }
 
-// Webhook delivers alerts. It satisfies jobs.Alerts: its methods only
+// Webhook delivers alerts. It satisfies controller.Alerts: its methods only
 // queue the alert, so they never block.
 type Webhook struct {
 	url     string
@@ -91,6 +93,8 @@ type queued struct {
 	event string
 	jobID string
 	body  []byte
+	// attempted records the attempt, until its context ends.
+	attempted func(context.Context)
 }
 
 // ValidURL accepts an http or https URL with a host. Its error never
@@ -115,11 +119,15 @@ func New(opts Options) (*Webhook, error) {
 	if w.timeout <= 0 {
 		w.timeout = Timeout
 	}
+	next := opts.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
 	// A redirect ends the delivery before net/http reads its Location, so
 	// the alert and any credential in the URL go only where they were
 	// configured to.
 	w.client = &http.Client{
-		Transport:     refuseRedirects{next: http.DefaultTransport},
+		Transport:     refuseRedirects{next: next},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
 	}
 	w.queue = make(chan queued, QueueSize)
@@ -129,14 +137,21 @@ func New(opts Options) (*Webhook, error) {
 	return w, nil
 }
 
-// JobFailed sends a job-failed alert.
-func (w *Webhook) JobFailed(s jobs.Snapshot) { w.send(EventJobFailed, s) }
+// JobFailed sends a job-failed alert. attempted is called once its delivery was
+// tried, whatever came of it, and never for an alert that is dropped before. It runs
+// beside the deliveries, and its context ends when Close has waited its time.
+func (w *Webhook) JobFailed(host string, s jobs.Snapshot, attempted func(context.Context)) {
+	w.send(EventJobFailed, host, s, attempted)
+}
 
-// JobLongRunning sends a job-long-running alert.
-func (w *Webhook) JobLongRunning(s jobs.Snapshot) { w.send(EventJobLongRunning, s) }
+// JobLongRunning sends a job-long-running alert, as JobFailed does.
+func (w *Webhook) JobLongRunning(host string, s jobs.Snapshot, attempted func(context.Context)) {
+	w.send(EventJobLongRunning, host, s, attempted)
+}
 
 // Close stops new alerts and waits, up to the delivery time limit, for the
-// queued ones to be delivered. Those still queued then are dropped.
+// queued ones to be delivered and for each attempt to be recorded. Those still
+// queued then are dropped.
 func (w *Webhook) Close() {
 	w.mu.Lock()
 	if !w.closed {
@@ -158,10 +173,13 @@ func (w *Webhook) Close() {
 func (w *Webhook) run() {
 	defer close(w.drained)
 	defer w.cancel()
+	var recording sync.WaitGroup
+	defer recording.Wait()
 	for a := range w.queue {
 		err := errors.New("shutting down")
 		if w.stop.Err() == nil {
 			err = w.deliver(a.body)
+			recording.Go(func() { a.attempted(w.stop) })
 		}
 		if err != nil {
 			w.logf("menagerie: %s alert for job %s not delivered: %v", a.event, a.jobID, err)
@@ -169,11 +187,12 @@ func (w *Webhook) run() {
 	}
 }
 
-func (w *Webhook) send(event string, s jobs.Snapshot) {
+func (w *Webhook) send(event, host string, s jobs.Snapshot, attempted func(context.Context)) {
 	body, err := json.Marshal(Payload{
 		Event:     event,
 		JobID:     s.JobID,
 		Workspace: s.Workspace,
+		Host:      host,
 		Operation: s.Operation,
 		Phase:     s.Phase,
 		State:     s.State,
@@ -190,7 +209,7 @@ func (w *Webhook) send(event string, s jobs.Snapshot) {
 		return
 	}
 	select {
-	case w.queue <- queued{event: event, jobID: s.JobID, body: body}:
+	case w.queue <- queued{event: event, jobID: s.JobID, body: body, attempted: attempted}:
 	default:
 		w.logf("menagerie: %s alert for job %s dropped: %d alerts already wait", event, s.JobID, QueueSize)
 	}
