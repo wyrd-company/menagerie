@@ -155,6 +155,10 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `assignment-outdated` | The host has the workspace in another state than Menagerie's data. Nothing was run. The message says what differs. Wait until the workspace list shows the change, then retry. |
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
 | `unknown-host` | For an approval or a rejection: the key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. For a create: no approved host has the name in `host`. |
+| `takeover-waiting` | The host was a Menagerie of its own, and what it had is not taken over yet. Its workspaces run and are backed up as before. `GET /api/hosts` says in `takeover` what that waits for: names that you have to confirm, or a credential that the host does not offer. |
+| `takeover-changed` | Since you read the list of hosts, more names of this host belong to workspaces of other hosts. Nothing was confirmed. Read the list again. |
+| `unknown-offer` | The host does not make the offer that you confirm. Read the list of hosts again. |
+| `unknown-copy` | The host has no folder of that name that you can remove so: there is none, or its name is that of one of the host's own workspaces, which you delete instead. |
 | `host-in-use` | The host still has a workspace, or it is the host of the Menagerie that you are signed in to, which is neither removed nor replaced while that Menagerie also works on its workspaces. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
@@ -220,7 +224,8 @@ The keys of the configuration decide whether a Menagerie is the controller, an a
 | `... is a key of an agent, and without workspace-root this process is only the controller` | Remove the key, or give `workspace-root`. The same line exists for a key of the controller and `oidc`. |
 | `controller is required in an agent without oidc` | Name the controller that the agent belongs to, or give `oidc` when this Menagerie is the controller. |
 | `.../menagerie.db is the database of an earlier release` | Start this release once with the earlier configuration, which has both roles, before you take `workspace-root` out. |
-| `.../menagerie.db has the templates, the backup repositories and the settings of this host's workspaces` | This Menagerie was a controller. Start it with `oidc` and without `controller`, as before. |
+| `.../menagerie.db is the data of a controller with the workspaces of other hosts` | This Menagerie is the controller of the hosts that the line names. Start it with `oidc` and without `controller`, as before, or give the agent of this host a data volume of its own. |
+| `what managers had registered in this install is still to be handed over, and its database ... is gone` | This install was about to join another Menagerie. Put `state/menagerie.db` back from a backup, or copy `state/menagerie.db.before-split` to that name. Without either, move `state/agent.db` away too. The workspaces and their containers then stay, but the other Menagerie finds them without a backup repository and without their template. Register the backup repository there and choose **Move backups** for each workspace. |
 | `the host NAME has an agent of its own` | A manager approved a separate agent for this host. Take `workspace-root` and the agent's other keys out of this configuration, and run that agent beside this Menagerie. |
 | `this host has no name that a manager could approve its key for` | Set `controller.name`. |
 
