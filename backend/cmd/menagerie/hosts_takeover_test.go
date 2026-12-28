@@ -457,10 +457,10 @@ func same(t *testing.T, what string, got, want map[string]string) {
 func (i *install) freezes() (killed func()) {
 	i.Helper()
 	process := strings.TrimSpace(i.own.mustExec("/command/s6-svstat", "-o", "pid", "/run/service/workspace-service"))
-	i.own.mustExec("kill", "-STOP", process)
+	i.own.mustExec("sh", "-c", "kill -STOP "+process)
 	return func() {
 		i.Helper()
-		i.own.mustExec("kill", "-KILL", process)
+		i.own.mustExec("sh", "-c", "kill -KILL "+process)
 		within(i.T, time.Minute, "the container has ended with its process", func() bool { return !i.own.inspect().State.Running })
 		startContainer(i.T, i.engines[i.h.Name], i.own.id)
 	}
