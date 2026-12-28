@@ -81,7 +81,7 @@ export function BackupRepositoriesScreen() {
         retry="Check again"
         checkingText="Checking credentials…"
         checkedText="Credential check complete."
-        onRetry={() => void load({ keepCatalog: true })}
+        onRetry={() => load({ keepCatalog: true })}
       />
       {repositories === null && !error ? (
         <p className="muted">Reading backup repositories…</p>

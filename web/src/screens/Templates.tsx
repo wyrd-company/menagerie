@@ -88,7 +88,7 @@ export function TemplatesScreen() {
         retry="Check again"
         checkingText="Checking credentials…"
         checkedText="Credential check complete."
-        onRetry={() => void load({ keepCatalog: true })}
+        onRetry={() => load({ keepCatalog: true })}
       />
       {templates === null && !error ? <p className="muted">Reading templates…</p> : null}
       {templates?.length === 0 ? (

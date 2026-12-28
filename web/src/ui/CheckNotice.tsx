@@ -15,26 +15,29 @@ export function CheckNotice({
   retry: string;
   checkingText: string;
   checkedText: string;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
 }) {
   const [asked, setAsked] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const busy = checking || retrying;
   if (!message && !asked) return null;
   return (
     <div className="notice notice-warn">
-      <p role={alert ? "alert" : undefined}>{message ?? checkedText}</p>
+      <p role={alert && !asked ? "alert" : undefined}>{message ?? checkedText}</p>
       <button
         type="button"
-        aria-disabled={checking}
+        aria-disabled={busy}
         onClick={() => {
-          if (checking) return;
+          if (busy) return;
           setAsked(true);
-          onRetry();
+          setRetrying(true);
+          void onRetry().finally(() => setRetrying(false));
         }}
       >
-        {checking ? checkingText : retry}
+        {busy ? checkingText : retry}
       </button>
       <span className="sr-only" role="status">
-        {checking ? checkingText : asked && !alert ? (message ?? checkedText) : ""}
+        {busy ? checkingText : asked ? (message ?? checkedText) : ""}
       </span>
     </div>
   );
