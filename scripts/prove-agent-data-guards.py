@@ -267,7 +267,11 @@ MUTANTS = [
     ("the-root-that-was-read-is-the-agents", STEPS, "\t\tseen.host = is\n", "\t\tseen.host = \"\"\n", "TestTheRootThatAStartReadsIsTheAgents"),
     ("an-import-compares-the-root-after-each-read", STEPS, "\t\tif now.Identity() != is {\n", "\t\tif false && now.Identity() != is {\n", "TestTheRootCanGoAtEachStepOfAnImport"),
     ("an-unread-definition-leaves-the-selection-to-the-binding", STEPS, "n.Current && (unread != nil || def.Block != nil && n.Name == def.ContainerName)", "n.Current && unread == nil && def.Block != nil && n.Name == def.ContainerName", "TestADeclaredSelectionIsTakenOrWaitsForTheBinding"),
-    ("a-new-database-lacks-the-selections", STEPS, "\t\t\t\tif bound[name] {\n", "\t\t\t\tif false && bound[name] {\n", "TestALostControllerDatabaseTakesTheConfiguredRepository"),
+    ("a-new-database-lacks-the-selections", STEPS, "\t\t\t\tif len(known[name].Held.Names) > 0 {\n", "\t\t\t\tif false && len(known[name].Held.Names) > 0 {\n", "TestALostControllerDatabaseTakesTheConfiguredRepository"),
+    ("a-new-database-has-the-workspaces-of-the-agent", STEPS, "AddFoundWorkspace(name, own, known[name].Folder.ID)", "AddFoundWorkspace(name, own, \"\")", "TestARestoredDatabaseHasItsWorkspacesAgain", MENAGERIE),
+    ("a-found-workspace-keeps-its-id", NAMES, "\tif known == gone {\n", "\tif true || known == gone {\n", "TestAFoundWorkspaceIsTheOneThatItsHostKnows"),
+    ("but-not-that-of-the-one-that-went", NAMES, "\tif known == gone {\n", "\tif false && known == gone {\n", "TestAFoundWorkspaceIsTheOneThatItsHostKnows"),
+    ("nor-that-of-another-one-here", WORKSPACES, "OR EXISTS (SELECT 1 FROM workspaces WHERE id = ?3) ", "", "TestAFoundWorkspaceIsTheOneThatItsHostKnows", CONTROLLER),
     # The name of the controller's own host.
     ("a-name-is-kept-while-docker-is-away", ROLES, "\t\terr = held.SetName(ctx, has)\n", "\t\terr = nil\n", "TestAHostIsNamedAsDockerNamesIt"),
     ("a-renamed-host-keeps-its-workspaces", HOSTS, "UPDATE hosts SET name = ? WHERE own = 1", "UPDATE hosts SET own = 0 WHERE own = 1 AND name IS NOT ?", "TestAHostIsNamedAsDockerNamesIt", MENAGERIE),

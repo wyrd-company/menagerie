@@ -24,6 +24,8 @@ services:
         target: /run/wyrwood
         bind:
           create_host_path: false
+      # For templates that name a seccomp profile outside the workspace root, mount its folder.
+      # - /srv/menagerie/seccomp:/srv/menagerie/seccomp:ro
       # For custom SSH Git hosts, mount your verified host keys.
       # - ./known_hosts:/etc/ssh/ssh_known_hosts:ro
       - ./config.yml:/etc/menagerie/config.yml:ro

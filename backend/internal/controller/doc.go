@@ -426,7 +426,12 @@
 // the host has ended since. So the log says which repository they had, for a manager to attach.
 //
 // A workspace whose data is found is a discovery: the data has its host, what its
-// applied record says and what its agent named, and no backup repository. When a name
+// applied record says and what its agent named, and no backup repository. It keeps the ID that
+// its host reports, which it got from an earlier controller, or from this one before its data
+// were lost. A database that is put back then has the same workspace, with all that managers
+// had decided of it. It gets an ID of its own when its host knows none, when another workspace
+// has that ID here, and when the one that has just lost the name had it: a host whose data were
+// copied from another's has the same IDs. When a name
 // becomes free while a host has something of it, the workspace there is found, that of
 // the first host in name order when there are several. Until then it is a folder whose
 // name another host has. No assignment of its host names it, so that nothing there

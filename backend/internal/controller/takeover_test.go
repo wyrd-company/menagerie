@@ -364,6 +364,12 @@ func TestWhatAControllerTakesOfAnOffer(t *testing.T) {
 			want:   []string{nothing, "repository backups: Backups at " + ownURL + ", credential own", "repository here: Here at https://git.example.invalid/here.git, credential ", strings.Replace(strings.Replace(bare, "[] at 4", "[chosen here] at 9", 1), "backups ,", "backups here,", 1)},
 			report: "repositories Backups; kept backup-repository Here: Workspace alpha was here already and keeps it. This host had Backups.",
 		},
+		"a workspace that was found here, by a controller that had lost its data": {
+			has:    []func(*store.Tx) error{func(tx *store.Tx) error { return tx.AddFoundWorkspace("alpha", "site-b", idOf("brought alpha")) }},
+			offer:  agentprotocol.TakeOver{BackupRepositories: []agentprotocol.OfferedBackupRepository{own}, Workspaces: []agentprotocol.OfferedWorkspace{offered("alpha", backs)}},
+			want:   []string{nothing, "repository backups: Backups at " + ownURL + ", credential own", strings.Replace(bare, "[] at 4", "[] at 0", 1)},
+			report: "repositories Backups; kept backup-repository No backup repository: Workspace alpha was here already and keeps it. This host had Backups.",
+		},
 		"a workspace of a name that the host had here as another": {
 			has: []func(*store.Tx) error{changed, backsUpTo(store.BackupRepository{Name: "Here", URL: "https://git.example.invalid/here.git"}), func(tx *store.Tx) error {
 				return errors.Join(tx.AddWorkspace("alpha", "site-b"), tx.SetWorkspaceBackupRepository("alpha", "here"), tx.SetNamed("alpha", "workspaces/old", map[string]string{"team": "old"}))
