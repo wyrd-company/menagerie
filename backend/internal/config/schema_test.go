@@ -29,6 +29,12 @@ type schemaNode struct {
 	PropertyNames *schemaNode            `json:"propertyNames"`
 	Defs          map[string]*schemaNode `json:"$defs"`
 	Not           *schemaNode            `json:"not"`
+	AnyOf         []*schemaNode          `json:"anyOf"`
+	If            *schemaNode            `json:"if"`
+	Then          *schemaNode            `json:"then"`
+	Else          *schemaNode            `json:"else"`
+	// DependentRequired has the keys that each key needs.
+	DependentRequired map[string][]string `json:"dependentRequired"`
 }
 
 // schemaKeys lists every property path the schema defines.
@@ -111,8 +117,16 @@ func TestSchemaAgreesWithParser(t *testing.T) {
 	if got, want := fmt.Sprint(oidc.Properties["scopes"].Default), fmt.Sprint(auth.DefaultScopes); got != want {
 		t.Errorf("scopes default %s, auth requests %s", got, want)
 	}
-	if got := strings.Join(root.Required, ","); got != "workspace-root,wyrwood-directory,oidc" {
-		t.Errorf("required %s", got)
+	// One of the roles is required, an agent needs its Wyrwood directory, and one alone its
+	// controller, which the controller refuses.
+	if len(root.AnyOf) != 2 || strings.Join(root.AnyOf[0].Required, ",") != controllerRole || strings.Join(root.AnyOf[1].Required, ",") != agentRole || root.Required != nil {
+		t.Errorf("the schema requires %v and one of %+v", root.Required, root.AnyOf)
+	}
+	if got := strings.Join(root.DependentRequired[agentRole], ","); got != "wyrwood-directory" {
+		t.Errorf("an agent requires %s", got)
+	}
+	if strings.Join(root.If.Required, ",") != controllerRole || strings.Join(root.Then.Not.Required, ",") != "controller" || strings.Join(root.Else.Required, ",") != "controller" {
+		t.Errorf("the schema's rule for controller is if %+v then %+v else %+v", root.If, root.Then, root.Else)
 	}
 	// The parser refuses github-app and github-apps together; so does the
 	// schema.

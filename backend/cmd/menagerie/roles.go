@@ -19,6 +19,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
@@ -103,6 +104,53 @@ func ownHost(ctx context.Context, held *agentstore.Store, decided *store.Store, 
 	return has, err
 }
 
+// dialController starts the agent of this host, whose jobs run in ctx, and keeps its session
+// with the controller that dial reaches. leave ends the session, and returns when its last call
+// has. The end of ctx does not, so that the controller hears how the jobs it cancels end.
+func dialController(ctx context.Context, options agent.Options, dial agentsession.Dial) (leave func()) {
+	connected, end := context.WithCancel(context.WithoutCancel(ctx))
+	var running sync.WaitGroup
+	running.Go(func() { agent.New(ctx, options).Run(connected, dial) })
+	return func() {
+		end()
+		running.Wait()
+	}
+}
+
+// hostName names the host of an agent alone: as the configuration does, or else as Docker Engine
+// does, or did last while it does not answer. The controller knows the host by this name.
+func hostName(ctx context.Context, held *agentstore.Store, docker named, configured string) (string, error) {
+	before, err := held.Name(ctx)
+	if err != nil {
+		return "", err
+	}
+	name := configured
+	if name == "" {
+		asked, stop := context.WithTimeout(ctx, nameWait)
+		defer stop()
+		given, err := docker.HostName(asked)
+		if err == nil && !agentprotocol.ValidName(given) {
+			err = fmt.Errorf("Docker Engine names this host %q, which is no name of a host here", given)
+		}
+		switch {
+		case err == nil:
+			name = given
+		case before == "":
+			return "", fmt.Errorf("this host has no name that a manager could approve its key for: set controller.name in the configuration, or have Docker Engine name the host: %w", err)
+		default:
+			name = before
+			log.Printf("menagerie: this host is still called %s: %v", before, err)
+		}
+	}
+	if name == before {
+		return name, nil
+	}
+	if before != "" {
+		log.Printf("menagerie: this host was called %s before. To the controller %s is another host, whose key a manager has to approve; set controller.name to keep a name", before, name)
+	}
+	return name, held.SetName(ctx, name)
+}
+
 // connectAgent starts the controller and the agent of this process on the host with this
 // name, whose jobs run in ctx. It returns once they are connected over a pipe in memory
 // and the controller has recorded what is on the host, or later than it should take.
@@ -115,11 +163,11 @@ func connectAgent(ctx context.Context, name string, ofController controller.Opti
 		end()
 		return nil, nil, err
 	}
-	var running sync.WaitGroup
-	running.Go(func() { agent.New(ctx, ofAgent).Run(connected, c.Pipe(name)) })
+	leave := dialController(ctx, ofAgent, c.Pipe(name))
 	disconnect = func() {
+		// Both sides end at once: neither is to dial, or to be dialed, again.
 		end()
-		running.Wait()
+		leave()
 		c.Wait()
 	}
 	if err := c.AwaitHost(ctx, name); err != nil {
@@ -149,8 +197,14 @@ func host(cfg *config.Config, root *workspace.Root) agentprotocol.Host {
 	return out
 }
 
+// builtVersion is Menagerie's version, which the image's build gives.
+var builtVersion string
+
 // version is the version this executable was built from.
 func version() string {
+	if builtVersion != "" {
+		return builtVersion
+	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 		return info.Main.Version
 	}

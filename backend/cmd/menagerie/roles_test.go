@@ -119,6 +119,10 @@ func TestAHostIsNamedAsDockerNamesIt(t *testing.T) {
 				if err != nil || got != start.want {
 					t.Fatalf("start %d: the host is %q, %v, not %q", i, got, err, start.want)
 				}
+				// A later start knows by it whose agent this process was.
+				if kept, err := held.Name(ctx); err != nil || kept != got {
+					t.Errorf("start %d: the agent's data name the host %q, %v, not %q", i, kept, err, got)
+				}
 				if i == 0 {
 					if err := decided.Update(ctx, func(tx *store.Tx) error { return tx.AddWorkspace("alpha", got) }); err != nil {
 						t.Fatal(err)
@@ -126,6 +130,42 @@ func TestAHostIsNamedAsDockerNamesIt(t *testing.T) {
 				}
 				if on, err := decided.Host(ctx, "alpha"); err != nil || on != got {
 					t.Errorf("start %d: the workspace is on %q, %v, not %q", i, on, err, got)
+				}
+			}
+		})
+	}
+}
+
+// TestAnAgentAloneIsNamed starts an agent alone again and again. The configuration's name comes
+// before the one that Docker Engine gives, and without either the host keeps the one it had.
+func TestAnAgentAloneIsNamed(t *testing.T) {
+	away := errors.New("Docker Engine does not answer")
+	type start struct {
+		configured string
+		docker     hostname
+		want       string
+	}
+	for name, starts := range map[string][]start{
+		"configured":              {{"crane", hostname{err: away}, "crane"}, {"crane", hostname{name: "heron"}, "crane"}},
+		"named by Docker Engine":  {{"", hostname{name: "crane"}, "crane"}, {"", hostname{err: away}, "crane"}, {"", hostname{name: "not a host's name"}, "crane"}},
+		"renamed":                 {{"", hostname{name: "crane"}, "crane"}, {"", hostname{name: "heron"}, "heron"}, {"stork", hostname{name: "heron"}, "stork"}, {"", hostname{err: away}, "stork"}},
+		"never named":             {{"", hostname{err: away}, ""}, {"", hostname{name: "not a host's name"}, ""}, {"", hostname{}, ""}, {"", hostname{name: "crane"}, "crane"}},
+		"no longer in both roles": {{"", hostname{err: away}, "local"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			held, ctx := controllertest.AgentData(t), t.Context()
+			if name == "no longer in both roles" {
+				if _, err := ownHost(ctx, held, testData(t), hostname{err: away}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, s := range starts {
+				got, err := hostName(ctx, held, s.docker, s.configured)
+				if got != s.want || (err == nil) != (s.want != "") || err != nil && !strings.Contains(err.Error(), "controller.name") {
+					t.Fatalf("start %d: the host is %q, %v, not %q", i, got, err, s.want)
+				}
+				if kept, err := held.Name(ctx); err != nil || kept != s.want {
+					t.Errorf("start %d: the data name the host %q, %v, not %q", i, kept, err, s.want)
 				}
 			}
 		})
