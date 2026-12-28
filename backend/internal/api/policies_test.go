@@ -57,6 +57,9 @@ func TestPolicyHTTPReadsTheGrantAfreshAndShowsLostPolicies(t *testing.T) {
 		t.Fatalf("grant read %d times, want 3", source.calls)
 	}
 	// The first settings changed the selection of each workspace, and the second none.
+	if !await(func() bool { return len(f.manager.List()) >= 3 }) {
+		t.Fatal("settings did not start applying to all three workspaces")
+	}
 	f.settle(t)
 	if applied := f.manager.List(); len(applied) != 3 || slices.ContainsFunc(applied, func(j jobs.Snapshot) bool { return j.Operation != agentprotocol.OperationApplyPolicies }) {
 		t.Fatalf("settings started %+v", applied)

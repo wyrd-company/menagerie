@@ -4,7 +4,7 @@ import { describeCredential, effectiveChoice } from "./CredentialPicker.tsx";
 
 it("says when a repository's App or key is no longer there", () => {
   const credentials = {
-    githubApps: [{ name: "a", server: "https://git.example.test" }],
+    githubApps: [{ name: "a", server: "https://git.example.test", hosts: ["local"] }],
     sshKeys: [],
     sshAgent: null,
   };
@@ -24,7 +24,7 @@ it("says when a repository's App or key is no longer there", () => {
 
 it("matches a saved App's name in any case, as the service does", () => {
   const credentials = {
-    githubApps: [{ name: "team-a", server: "https://git.example.test" }],
+    githubApps: [{ name: "team-a", server: "https://git.example.test", hosts: ["local"] }],
     sshKeys: [],
     sshAgent: null,
   };
@@ -38,8 +38,8 @@ it("matches a saved App's name in any case, as the service does", () => {
 it("says when a saved App no longer serves the repository, and keeps it chosen", () => {
   const credentials = {
     githubApps: [
-      { name: "team-a", server: "https://elsewhere.example.test" },
-      { name: "team-b", server: "https://git.example.test" },
+      { name: "team-a", server: "https://elsewhere.example.test", hosts: ["local"] },
+      { name: "team-b", server: "https://git.example.test", hosts: ["local"] },
     ],
     sshKeys: [],
     sshAgent: null,

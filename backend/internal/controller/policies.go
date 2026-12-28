@@ -61,6 +61,11 @@ func (c *Controller) ApplyPolicies(ctx context.Context, workspace string) (*Job,
 	}
 }
 
+// QueuePolicies starts or queues an apply without waiting for the host to decide it.
+func (c *Controller) QueuePolicies(workspace string) {
+	c.policies.want(workspace, nil)
+}
+
 // want queues a workspace's policies and tries them. outcome gets what the next command
 // comes to, unless it is nil.
 func (p *policies) want(workspace string, outcome chan appliedPolicies) {

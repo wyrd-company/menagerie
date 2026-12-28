@@ -14,10 +14,18 @@ const gitKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleGitKeySampleGitKeySam
 const otherKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISampleOtherKeySampleOtherKeySample0";
 const credentials: Credentials = {
   githubApps: [
-    { name: "client-org", server: "https://git.example.test" },
-    { name: "elsewhere-org", server: "https://elsewhere.example.test" },
+    { name: "client-org", server: "https://git.example.test", hosts: ["local"] },
+    { name: "elsewhere-org", server: "https://elsewhere.example.test", hosts: ["local"] },
   ],
-  sshKeys: [{ name: "sample-git-key", fingerprint: "SHA256:samplegit", publicKey: gitKey }],
+  sshKeys: [
+    {
+      name: "sample-git-key",
+      fingerprint: "SHA256:samplegit",
+      hosts: ["local"],
+      publicKey: gitKey,
+      hosts: ["local"],
+    },
+  ],
   sshAgent: null,
 };
 const used: BackupRepository = {
@@ -25,6 +33,7 @@ const used: BackupRepository = {
   name: "Example backups",
   url: "git@git.example.test:example-org/backups.git",
   credential: null,
+  unusableOn: [],
   workspaces: ["alpha"],
 };
 const idle: BackupRepository = {
@@ -32,6 +41,7 @@ const idle: BackupRepository = {
   name: "Client backups",
   url: "https://git.example.test/client-org/backups.git",
   credential: { githubApp: "client-org" },
+  unusableOn: [],
   workspaces: [],
 };
 
@@ -103,6 +113,7 @@ function stubApi(repositories: BackupRepository[], offered: Credentials = creden
             body.credential && "sshKey" in body.credential
               ? { sshKey: body.credential.sshKey, fingerprint: "SHA256:samplegit" }
               : null,
+          unusableOn: [],
           workspaces: [],
         };
         if (body.check) return Response.json(made);
@@ -242,7 +253,13 @@ it("changes a repository's credential only after a Validate with it passes", asy
     ...credentials,
     sshKeys: [
       ...credentials.sshKeys,
-      { name: "sample-other-key", fingerprint: "SHA256:sampleother", publicKey: otherKey },
+      {
+        name: "sample-other-key",
+        fingerprint: "SHA256:sampleother",
+        hosts: ["local"],
+        publicKey: otherKey,
+        hosts: ["local"],
+      },
     ],
   };
   const calls = stubApi([used], offered);

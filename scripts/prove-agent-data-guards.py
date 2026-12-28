@@ -196,8 +196,8 @@ MUTANTS = [
     ("again-once-the-workspace-is-saved", DELETE, "; err != nil || !still {\n", "; false && (err != nil || !still) {\n", "TestADeleteTakesNoFolderForGoneWhileItsRootIsAway"),
     ("and-before-its-data-go", DELETE, "; err != nil || left {\n", "; false && (err != nil || left) {\n", "TestADeleteTakesNoFolderForGoneWhileItsRootIsAway"),
     ("a-hidden-binding-is-there", POLICIES, "\t\tif err != nil && !errors.Is(err, operator.ErrNotFound) {\n\t\t\treturn agentprotocol.Binding{}, err\n", "\t\tif false && err != nil {\n\t\t\treturn agentprotocol.Binding{}, err\n", "TestABindingIsReadForTheController"),
-    ("the-only-hosts-root-fails-the-list", API, "\t\t\tif err := rootUsable(tx, hosts[0]); err != nil {\n", "\t\t\tif err := rootUsable(tx, hosts[0]); false && err != nil {\n", "TestAWorkspaceRootThatCannotBeUsedIsAnError"),
-    ("one-of-several-does-not", API, "\tif report.Silent && alone {\n", "\tif report.Silent {\n", "TestTheRootOfOneHostFailsNoListOfTheOthers"),
+    ("the-only-hosts-root-fails-the-list", API, "\t\t\tif err := rootUsable(tx, hosts[0].Name); err != nil {\n", "\t\t\tif err := rootUsable(tx, hosts[0].Name); false && err != nil {\n", "TestAWorkspaceRootThatCannotBeUsedIsAnError"),
+    ("one-of-several-does-not", API, "\tif report.Silent && singleConnected {\n", "\tif report.Silent {\n", "TestTheRootOfOneHostFailsNoListOfTheOthers"),
     # Which workspace a folder is.
     ("a-folder-that-went-ends-its-workspace", FOLDERS, "\tfor _, id := range []string{folder.ID, assigned} {\n", "\t_ = assigned\n\tfor _, id := range []string{} {\n", "TestAnAssignmentIsNotOfALaterFolder", AGENT),
     ("an-ended-workspace-is-no-later-folder", FOLDERS, "\tif ended, err := t.Ended(id); err != nil || ended {\n", "\tif ended, err := t.Ended(id); err != nil || false && ended {\n", "TestAnAssignmentIsNotOfALaterFolder", AGENT),

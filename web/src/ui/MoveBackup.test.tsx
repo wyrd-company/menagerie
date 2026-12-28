@@ -11,6 +11,7 @@ const own: BackupRepository = {
   name: "Example backups",
   url: "git@git.example.test:example-org/backups.git",
   credential: null,
+  unusableOn: [],
   workspaces: ["sample"],
 };
 const client: BackupRepository = {
@@ -18,6 +19,7 @@ const client: BackupRepository = {
   name: "Client backups",
   url: "https://git.example.test/client-org/backups.git",
   credential: { githubApp: "client-org" },
+  unusableOn: [],
   workspaces: [],
 };
 const workspace = {

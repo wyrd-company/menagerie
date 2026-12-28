@@ -75,6 +75,9 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 	if err := a.usable(ctx); err != nil {
 		return err
 	}
+	if err := a.checkJobCredentials(ctx, p); err != nil {
+		return err
+	}
 	for {
 		ended := a.opts.Jobs.Ended(workspace)
 		if err := a.current(ctx, p.Operation, p.Assignment); err != nil {

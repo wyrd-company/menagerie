@@ -74,39 +74,44 @@ func (t *Tx) replacePolicies(name string, policies []string) error {
 // transaction as the edit. Empty selections are valid.
 func (s *Store) SaveSelection(ctx context.Context, name string, policies []string, revision int64, allowed []string) (saved Selection, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
-		old, e := t.Selection(name)
-		if e != nil {
-			return e
-		}
-		if old.Revision != revision || !old.Imported {
-			return &PolicyError{"selection-changed", "The workspace's policies changed. Reload them and try again."}
-		}
-		settings, e := t.PolicySettings()
-		if e != nil {
-			return e
-		}
-		if e = settings.ValidateChoices(policies, old.Policies, false); e != nil {
-			return e
-		}
-		added := []string{}
-		for _, p := range policies {
-			if !slices.Contains(old.Policies, p) {
-				added = append(added, p)
-			}
-		}
-		if e = CheckAllowed(added, allowed); e != nil {
-			return e
-		}
-		if e = t.replacePolicies(name, policies); e != nil {
-			return e
-		}
-		if _, e = t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); e != nil {
-			return e
-		}
-		saved, e = t.Selection(name)
-		return e
+		saved, err = t.SaveSelection(name, policies, revision, allowed)
+		return err
 	})
-	return
+	return saved, err
+}
+
+// SaveSelection checks and stores an edit within the caller's transaction.
+func (t *Tx) SaveSelection(name string, policies []string, revision int64, allowed []string) (Selection, error) {
+	old, e := t.Selection(name)
+	if e != nil {
+		return Selection{}, e
+	}
+	if old.Revision != revision || !old.Imported {
+		return Selection{}, &PolicyError{"selection-changed", "The workspace's policies changed. Reload them and try again."}
+	}
+	settings, e := t.PolicySettings()
+	if e != nil {
+		return Selection{}, e
+	}
+	if e = settings.ValidateChoices(policies, old.Policies, false); e != nil {
+		return Selection{}, e
+	}
+	added := []string{}
+	for _, p := range policies {
+		if !slices.Contains(old.Policies, p) {
+			added = append(added, p)
+		}
+	}
+	if e = CheckAllowed(added, allowed); e != nil {
+		return Selection{}, e
+	}
+	if e = t.replacePolicies(name, policies); e != nil {
+		return Selection{}, e
+	}
+	if _, e = t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); e != nil {
+		return Selection{}, e
+	}
+	return t.Selection(name)
 }
 
 // SetCreateSelection sets the selection of a workspace whose create began in this

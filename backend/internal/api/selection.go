@@ -7,7 +7,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,12 +89,24 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, refuse(http.StatusBadRequest, KindInvalidWorkspaceName, "%v", err))
 		return
 	}
+	var host, workspaceID string
 	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
-		host, err := tx.Host(name)
+		var err error
+		host, err = tx.Host(name)
 		if err != nil {
 			return err
 		}
-		return cmp.Or(rootUsable(tx, host), hasFolder(tx, name))
+		if host != "" && !slices.Contains(s.opts.Hosts.Hosts(), host) {
+			return controller.ErrOffline
+		}
+		if err := rootUsable(tx, host); err != nil {
+			return err
+		}
+		if err := hasFolder(tx, name); err != nil {
+			return err
+		}
+		workspaceID, err = tx.WorkspaceID(name)
+		return err
 	}); err != nil {
 		s.writeRequestError(w, err)
 		return
@@ -114,11 +125,6 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send unique policies and a non-negative revision in one JSON document."})
 		return
 	}
-	host, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)
-	if err != nil {
-		writeHostError(w, err)
-		return
-	}
 	allowed, granted, err := s.grantedPolicies(r.Context(), host)
 	if err != nil {
 		writeHostError(w, err)
@@ -128,19 +134,37 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, s.withoutWyrwood(r.Context(), "changing workspace policies", host))
 		return
 	}
-	// A selection that is still to be read from the workspace's binding cannot be
-	// changed. Its host reads it as soon as Wyrwood answers. An edit that was made
-	// before that is stale then.
-	if selection, err := s.opts.Data.Selection(r.Context(), name); err != nil {
+	var current store.Selection
+	if err = s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
+		now, err := tx.WorkspaceID(name)
+		if err != nil {
+			return err
+		}
+		if now != workspaceID {
+			return refuse(http.StatusNotFound, KindWorkspaceNotFound, "workspace %s is gone", name)
+		}
+		if err := rootUsable(tx, host); err != nil {
+			return err
+		}
+		if err := hasFolder(tx, name); err != nil {
+			return err
+		}
+		// The host imports the old selection from Wyrwood before it can be edited.
+		selection, err := tx.Selection(name)
+		if err != nil {
+			return err
+		}
+		if !selection.Imported {
+			return refuse(http.StatusServiceUnavailable, "wyrwood-unavailable", "The workspace's policy selection is still to be imported from Wyrwood. Try again.")
+		}
+		current, err = tx.SaveSelection(name, *req.Policies, *req.Revision, allowed)
+		return err
+	}); err != nil {
+		var policy *store.PolicyError
+		if errors.As(err, &policy) {
+			err = selectionError(err)
+		}
 		s.writeRequestError(w, err)
-		return
-	} else if !selection.Imported {
-		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: "The workspace's policy selection is still to be imported from Wyrwood. Try again."})
-		return
-	}
-	current, err := s.opts.Data.SaveSelection(r.Context(), name, *req.Policies, *req.Revision, allowed)
-	if err != nil {
-		s.writeRequestError(w, selectionError(err))
 		return
 	}
 	job, err := s.applyPolicies(r.Context(), name)

@@ -193,6 +193,25 @@ func (c *Controller) AwaitHost(ctx context.Context, host string) error {
 	return err
 }
 
+// AwaitAnyHost waits for the first session so the initial template sweep can do work.
+func (c *Controller) AwaitAnyHost(ctx context.Context) error {
+	for {
+		c.mu.Lock()
+		arrived := c.arrived
+		c.mu.Unlock()
+		if len(c.Hosts()) != 0 {
+			return nil
+		}
+		select {
+		case <-arrived:
+		case <-c.ctx.Done():
+			return ErrOffline
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // await is AwaitHost, and ends with ErrOffline too once left is closed.
 func (c *Controller) await(ctx context.Context, host string, left <-chan struct{}) (*agentsession.Session, error) {
 	for {
@@ -233,7 +252,9 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 	if errors.Is(err, agentsession.ErrEnded) {
 		return none, ErrOffline
 	}
-	store.Rely(ctx, host, s.Key())
+	if err == nil {
+		store.Rely(ctx, host, s.Key())
+	}
 	return result, err
 }
 
