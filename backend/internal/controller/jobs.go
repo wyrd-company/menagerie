@@ -122,6 +122,12 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 	job.process, job.session, job.parameters = s.Hello().ProcessID, s, agentprotocol.NoParameters{}
 	if command.Prepare != nil {
 		if err := c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
+			// The host can have been removed since, or its key been retired.
+			if speaks, err := tx.Speaks(host, s.Key()); err != nil {
+				return err
+			} else if !speaks {
+				return ErrOffline
+			}
 			if job.parameters, err = command.Prepare(tx, store.Create{Workspace: job.workspace, Host: host, Job: job.id, Process: job.process}); err != nil {
 				return err
 			}
@@ -226,12 +232,12 @@ func (c *Controller) openable(ctx context.Context, job *Job, refusal error) erro
 }
 
 // request makes a request about a job in each session of the host until it has a
-// reply or the controller stops, which is ErrOffline. It is not made to another process
+// reply, or the controller stops or forgets the job, which is ErrOffline. It is not made to another process
 // of the agent, which does not have the job: errRestarted.
 func request[R agentprotocol.Result](c *Controller, job *Job, call func(*agentsession.Session) (R, error)) (R, error) {
 	var none R
 	for {
-		s, err := c.await(c.ctx, job.host)
+		s, err := c.await(c.ctx, job.host, job.left)
 		if err != nil {
 			return none, ErrOffline
 		}

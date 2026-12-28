@@ -97,6 +97,12 @@ func connectAgent(t *testing.T, c *controller.Controller, name string, opts agen
 		t.Fatalf("host %s did not connect", name)
 	}
 	controllertest.Recorded(t, data, name, a, opts.Data)
+	if opts.HostRequests.Credentials != nil {
+		// The controller asks for them as the session opens.
+		if !await(func() bool { _, known := c.LastCredentials(name, ""); return known }) {
+			t.Fatalf("host %s did not say which credentials it offers", name)
+		}
+	}
 	return func() {
 		stop()
 		if !await(func() bool { return !connected() }) {
@@ -575,6 +581,18 @@ func (s credentialLookup) Keys(ctx context.Context) ([]gitcreds.Key, error) {
 	return s.readKeys(ctx)
 }
 
+// once has an SSH agent list its keys as read does from the second time on. The first time, as
+// a session opens, it has none.
+func once(read func(context.Context) ([]gitcreds.Key, error)) func(context.Context) ([]gitcreds.Key, error) {
+	var opened atomic.Bool
+	return func(ctx context.Context) ([]gitcreds.Key, error) {
+		if !opened.Swap(true) {
+			return nil, nil
+		}
+		return read(ctx)
+	}
+}
+
 func TestSSHOffersChangeDuringAnOpenSession(t *testing.T) {
 	f := newFixture(t, nil)
 	c := hostController(t, f, nil)
@@ -613,7 +631,7 @@ func TestSSHOffersChangeDuringAnOpenSession(t *testing.T) {
 		t.Fatalf("read live choices: %d", resp.StatusCode)
 	}
 	stop()
-	if last, known := c.LastCredentials("local"); !known || len(last.SSHKeys) != 1 || last.SSHKeys[0].PublicKey != sampleTemplateKey {
+	if last, known := c.LastCredentials("local", ""); !known || len(last.SSHKeys) != 1 || last.SSHKeys[0].PublicKey != sampleTemplateKey {
 		t.Fatal("the controller did not retain the disconnected host's last answer")
 	}
 	refused()
@@ -633,10 +651,10 @@ func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 		}
 		return conn, err
 	}
-	connectHost(t, c, "a-host", agent.HostRequests{Credentials: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+	connectHost(t, c, "a-host", agent.HostRequests{Credentials: credentialLookup{readKeys: once(func(context.Context) ([]gitcreds.Key, error) {
 		_ = (*wire.Load()).Close()
 		return nil, nil
-	}}}, nil, dial, nil)
+	})}}, nil, dial, nil)
 	connectHost(t, c, "z-host", agent.HostRequests{Credentials: choices, Templates: templatecheck.Checks{Templates: service}}, nil, nil, nil)
 	for _, name := range []string{"One", "Two"} {
 		if _, err := f.data.RegisterTemplate(t.Context(), store.Template{Name: name, Address: kitAddress, Source: name, Credential: store.Credential{Key: sampleTemplateKey}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}); err != nil {
@@ -647,6 +665,7 @@ func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 	logs := &pairingLogs{}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
+	before := choices.reads.Load()
 	go func() { defer close(done); r.Schedule(ctx, nil, logs.printf) }()
 	defer func() { cancel(); <-done }()
 	if !await(func() bool {
@@ -660,7 +679,7 @@ func TestScheduledChecksReadLiveCredentialsOnceForTheRound(t *testing.T) {
 	}) {
 		t.Fatal("a lost host kept the round from checking both templates on the ready host")
 	}
-	if got := choices.reads.Load(); got != 1 {
+	if got := choices.reads.Load() - before; got != 1 {
 		t.Fatalf("the scheduled round asked for credentials %d times", got)
 	}
 	logs.mu.Lock()

@@ -238,25 +238,21 @@ func (t *Tx) RemoveReport(host, workspace string) error {
 
 // NamesTaken lists the folders of a host whose name a workspace of another host has, in
 // name order. They are left as they are.
-func (s *Store) NamesTaken(ctx context.Context, host string) (names []string, err error) {
-	err = s.Update(ctx, func(t *Tx) error {
-		names = nil
-		reports, err := t.ReportsBy(host)
+func (t *Tx) NamesTaken(host string) (names []string, err error) {
+	reports, err := t.ReportsBy(host)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range reports {
+		on, err := t.Host(r.Workspace)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, r := range reports {
-			on, err := t.Host(r.Workspace)
-			if err != nil {
-				return err
-			}
-			if r.HasFolder() && on != "" && on != host {
-				names = append(names, r.Workspace)
-			}
+		if r.HasFolder() && on != "" && on != host {
+			names = append(names, r.Workspace)
 		}
-		return nil
-	})
-	return names, err
+	}
+	return names, nil
 }
 
 // JobRecord is what became of a job's request to record another backup repository.

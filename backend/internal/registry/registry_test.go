@@ -127,7 +127,7 @@ func world(t *testing.T) (*Registry, *fakeService) {
 		},
 		refuse: map[string]error{},
 	}
-	return &Registry{Data: data, Hosts: newTestHosts(t, f), Now: func() time.Time { return testNow }}, f
+	return &Registry{Data: data, Hosts: newTestHosts(t, data, f), Now: func() time.Time { return testNow }}, f
 }
 
 func checkOf(t *testing.T, err error) *templatecheck.CheckError {

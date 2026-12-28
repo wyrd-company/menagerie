@@ -38,7 +38,7 @@ func TestAppsUseHelloAndKeysWaitForTheLiveList(t *testing.T) {
 				reads := make(chan struct{}, 3)
 				source := credentialLookup{
 					offeredCredentials: offeredCredentials{apps: []gitcreds.App{{Name: "kit-app", Server: "https://git.example.invalid"}}},
-					readKeys: func(ctx context.Context) ([]gitcreds.Key, error) {
+					readKeys: once(func(ctx context.Context) ([]gitcreds.Key, error) {
 						reads <- struct{}{}
 						if tc.wait == gitcreds.DefaultListWait {
 							<-ctx.Done()
@@ -46,7 +46,7 @@ func TestAppsUseHelloAndKeysWaitForTheLiveList(t *testing.T) {
 						}
 						time.Sleep(tc.wait)
 						return []gitcreds.Key{key}, nil
-					},
+					}),
 				}
 				connectHost(t, c, "local", agent.HostRequests{Credentials: source, Templates: templatecheck.Checks{
 					Templates: agentTemplates("1.1.0"), Credentials: acceptAll{},
@@ -107,15 +107,15 @@ func TestSSHSelectionWaitsOnlyForEarlierHosts(t *testing.T) {
 				c := hostController(t, &fixture{server: &Server{}}, nil)
 				release := make(chan struct{})
 				defer close(release)
-				connectHost(t, c, tc.stalled, agent.HostRequests{Credentials: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+				connectHost(t, c, tc.stalled, agent.HostRequests{Credentials: credentialLookup{readKeys: once(func(context.Context) ([]gitcreds.Key, error) {
 					<-release
 					return nil, nil
-				}}}, nil, nil, nil)
+				})}}, nil, nil, nil)
 				readyAt := make(chan time.Time, 1)
-				ready := credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+				ready := credentialLookup{readKeys: once(func(context.Context) ([]gitcreds.Key, error) {
 					readyAt <- time.Now()
 					return []gitcreds.Key{{PublicKey: sampleTemplateKey}}, nil
-				}}
+				})}
 				connectHost(t, c, tc.ready, agent.HostRequests{Credentials: ready, Templates: templatecheck.Checks{Templates: agentTemplates("1.1.0")}}, nil, nil, nil)
 				start := time.Now()
 				checks, err := c.SelectTemplateHost(t.Context(), store.Credential{Key: sampleTemplateKey}, nil, false)
@@ -138,10 +138,10 @@ func TestAnUnansweredHostDoesNotRefuseAsAMissingKey(t *testing.T) {
 		c := hostController(t, &fixture{server: &Server{}}, nil)
 		release := make(chan struct{})
 		defer close(release)
-		connectHost(t, c, "local", agent.HostRequests{Credentials: credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+		connectHost(t, c, "local", agent.HostRequests{Credentials: credentialLookup{readKeys: once(func(context.Context) ([]gitcreds.Key, error) {
 			<-release
 			return nil, nil
-		}}}, nil, nil, nil)
+		})}}, nil, nil, nil)
 		const message = "host local did not say in time which credentials it offers; try again"
 		start := time.Now()
 		var refusal *agentprotocol.Error
@@ -211,6 +211,9 @@ func TestSSHCredentialFailureMessagesAndRoundLogs(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
 						c := hostController(t, &fixture{server: &Server{}}, nil)
 						source := tc.source
+						if slow, ok := source.(credentialLookup); ok {
+							source = credentialLookup{readKeys: once(slow.readKeys)}
+						}
 						dial := c.Pipe("local")
 						if tc.disconnect {
 							var wire atomic.Pointer[io.ReadWriteCloser]
@@ -221,10 +224,10 @@ func TestSSHCredentialFailureMessagesAndRoundLogs(t *testing.T) {
 								}
 								return conn, err
 							}
-							source = credentialLookup{readKeys: func(context.Context) ([]gitcreds.Key, error) {
+							source = credentialLookup{readKeys: once(func(context.Context) ([]gitcreds.Key, error) {
 								_ = (*wire.Load()).Close()
 								return nil, nil
-							}}
+							})}
 						}
 						if source != nil {
 							connectHost(t, c, "local", agent.HostRequests{Credentials: source}, nil, dial, nil)
@@ -235,11 +238,8 @@ func TestSSHCredentialFailureMessagesAndRoundLogs(t *testing.T) {
 								Templates:   templatecheck.Checks{Templates: agentTemplates("1.1.0")},
 							}, nil, nil, nil)
 						}
-						data, err := store.Open(filepath.Join(t.TempDir(), "db.sqlite"))
-						if err != nil {
-							t.Fatal(err)
-						}
-						t.Cleanup(func() { _ = data.Close() })
+						v, _ := dataOf.Load(c)
+						data := v.(*store.Store)
 						checkedAt := time.Now().Add(-time.Hour)
 						for _, name := range []string{"One", "Two"} {
 							if _, err := data.RegisterTemplate(t.Context(), store.Template{

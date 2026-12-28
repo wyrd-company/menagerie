@@ -1,0 +1,664 @@
+package controller_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
+	"github.com/wyrd-company/menagerie/backend/internal/firststart"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
+)
+
+// These tests have a key retired, or a host removed, with something of the agent that had it
+// still to come.
+
+// hostRow is all that the data have of a host and of its workspaces.
+func hostRow(r *rig, host string) string {
+	r.Helper()
+	var out []any
+	if err := r.data.Update(r.Context(), func(tx *store.Tx) error {
+		is, found, err := tx.Enrolled(host)
+		if err != nil {
+			return err
+		}
+		is.Key = ""
+		names, err := tx.WorkspacesOf(host)
+		if err != nil {
+			return err
+		}
+		reports, err := tx.ReportsBy(host)
+		if err != nil {
+			return err
+		}
+		out = append(out, found, is, names, reports)
+		for _, name := range names {
+			repository, _, err := tx.WorkspaceBackupRepository(name)
+			if err != nil {
+				return err
+			}
+			id, err := tx.WorkspaceID(name)
+			if err != nil {
+				return err
+			}
+			out = append(out, id, repository)
+		}
+		return nil
+	}); err != nil {
+		r.Fatal(err)
+	}
+	records, err := r.data.JobRecords(r.Context())
+	if err != nil {
+		r.Fatal(err)
+	}
+	raw, err := json.Marshal(append(out, records))
+	if err != nil {
+		r.Fatal(err)
+	}
+	return string(raw)
+}
+
+// TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts has each thing that an agent can say
+// arrive once the data has another key for its host, or no such host, or the host again with
+// another key. Its session is still there, as it is for a moment. The same things count
+// while the key is the host's.
+func TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts(t *testing.T) {
+	folder := func(name string) agentprotocol.ReportedWorkspace {
+		return agentprotocol.ReportedWorkspace{Workspace: name, State: agentprotocol.StateStopped, BoundNames: []string{}, Values: map[string]string{}}
+	}
+	host := agentprotocol.Host{MenagerieVersion: "9.9.9", Architecture: "amd64", WorkspaceRoot: "/srv/workspaces", FreeBytes: 7}
+	says := map[string]func(p *peer) error{
+		"an inventory without the workspace": func(p *peer) error { return p.session.Send(p.Context(), agentprotocol.Inventory{Host: host}) },
+		"an inventory with another": func(p *peer) error {
+			return p.session.Send(p.Context(), agentprotocol.Inventory{Host: host, Workspaces: []agentprotocol.ReportedWorkspace{folder("fresh")}})
+		},
+		"that the workspace is gone": func(p *peer) error {
+			return p.session.Send(p.Context(), agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: mine, State: agentprotocol.StateNoFolder}})
+		},
+		"that it has another": func(p *peer) error {
+			return p.session.Send(p.Context(), agentprotocol.WorkspaceReport{Report: folder("fresh")})
+		},
+		"another version of the protocol": func(p *peer) error {
+			controller.ProtocolDiffers(p.hosts, agentsession.Peer{Name: otherHost}, agentprotocol.Version+1)
+			return nil
+		},
+		"a repository to record": func(p *peer) error {
+			id := ""
+			if err := p.data.Update(p.Context(), func(tx *store.Tx) (err error) { id, err = tx.WorkspaceID(mine); return err }); err != nil {
+				return err
+			}
+			if id == "" {
+				id = agentprotocol.NewID()
+			}
+			_, err := p.records(agentprotocol.RecordBackupRepository{JobID: agentprotocol.NewID(), Workspace: mine, WorkspaceID: id, RepositoryID: p.backups, URL: "https://git.example.invalid/one.git"})
+			return err
+		},
+	}
+	retired := map[string]func(tx *store.Tx) error{
+		"":                   nil,
+		"the key is retired": func(tx *store.Tx) error { return tx.SetKey(otherHost, "SHA256:another") },
+		"the host is removed": func(tx *store.Tx) error {
+			return errors.Join(tx.RemoveWorkspace(mine), tx.RemoveHost(otherHost))
+		},
+		"it is there again": func(tx *store.Tx) error {
+			return errors.Join(tx.RemoveWorkspace(mine), tx.RemoveHost(otherHost), tx.SetKey(otherHost, "SHA256:another"))
+		},
+	}
+	for name, say := range says {
+		for how, change := range retired {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				amongPeers(t, func(r *rig) {
+					registered, err := r.data.RegisterBackupRepository(r.Context(), store.BackupRepository{Name: "One", URL: "https://git.example.invalid/one.git"})
+					if err != nil {
+						r.Fatal(err)
+					}
+					r.backups = registered.ID
+					p := r.peerOn(otherHost)
+					r.has(mine)
+					synctest.Wait()
+					if change != nil {
+						if err := r.data.Update(r.Context(), change); err != nil {
+							r.Fatal(err)
+						}
+					}
+					before, assigned := hostRow(r, otherHost), p.assigned.Revision
+					time.Sleep(time.Minute)
+					said := make(chan error, 1)
+					go func() { said <- say(p) }()
+					synctest.Wait()
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					if after := hostRow(r, otherHost); (after == before) != (change != nil) {
+						r.Errorf("the data have\n%s\nand before\n%s", after, before)
+					}
+					if change != nil && p.assigned.Revision != assigned {
+						r.Errorf("the agent is still sent assignments: %s", text(p.assigned))
+					}
+					if err := <-said; err != nil && change == nil || err == nil && change != nil && name == "a repository to record" {
+						r.Errorf("the agent gets %v", err)
+					}
+					for _, line := range r.logged {
+						if strings.Contains(line, "tried again") {
+							r.Errorf("it is not given up: %s", line)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestAnAlertOfAHostThatIsGoneIsNotRecorded has the delivery of an alert end after the host
+// of its job was removed. Nobody tries for ever to record that.
+func TestAnAlertOfAHostThatIsGoneIsNotRecorded(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		if err := r.data.RecordAlert(r.Context(), store.Alert{Host: otherHost, Job: "job", Event: "job-failed"}, "process"); err != nil {
+			r.Error(err)
+		}
+		if alerts, err := r.data.Alerts(r.Context()); err != nil || len(alerts) != 0 {
+			r.Errorf("%v, %v", alerts, err)
+		}
+	})
+}
+
+// removesHost removes a host, whose folder of the workspace somebody deleted before.
+func (r *rig) removesHost(host, workspace string) {
+	r.Helper()
+	if err := errors.Join(r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(workspace) }), r.hosts.RemoveHost(r.Context(), host)); err != nil {
+		r.Fatal(err)
+	}
+	synctest.Wait()
+}
+
+// TestARemovedHostTakesItsUnfinishedJobsWithIt removes a host whose job runs, connected or
+// not. Nobody is shown a job that never ends: neither in the list, nor for a workspace that
+// gets the name on another host, nor in the console that somebody watches. The jobs of other
+// hosts and those that have ended stay. When the host is approved again, its hello brings
+// the job back with all its console.
+func TestARemovedHostTakesItsUnfinishedJobsWithIt(t *testing.T) {
+	for name, away := range map[string]bool{"connected": false, "away": true} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				p, q := r.peerOn(otherHost), r.peerOn("host-c")
+				r.has(mine)
+				synctest.Wait()
+				ended, runs, elsewhere := agentprotocol.NewID(), agentprotocol.NewID(), agentprotocol.NewID()
+				p.tells(ended, mine, "stop", 1, "state", running)
+				p.tells(ended, mine, "stop", 2, "result", result("succeeded", ""))
+				p.tells(runs, mine, "delete", 1, "state", running)
+				p.tells(runs, mine, "delete", 2, "log", line)
+				q.tells(elsewhere, "third", "stop", 1, "state", running)
+				synctest.Wait()
+				watched, ok := r.hosts.Get(runs)
+				if !ok {
+					r.Fatal("the job is not shown")
+				}
+				_, over, changed := watched.EventsAfter(2)
+				if over {
+					r.Fatal("the job is over")
+				}
+				if away {
+					p.cut()
+				}
+				r.removesHost(otherHost, mine)
+				select {
+				case <-changed:
+				default:
+					r.Error("whoever watches the console does not hear of the end")
+				}
+				if events, over, _ := watched.EventsAfter(0); !over || len(events) != 2 {
+					r.Errorf("the console has %d events and is over: %t", len(events), over)
+				}
+				select {
+				case <-watched.Done():
+				default:
+					r.Error("whoever waits for the job waits for ever")
+				}
+				p.cut()
+				shown := func() (ids []string) {
+					for _, snap := range r.hosts.List() {
+						ids = append(ids, snap.JobID)
+					}
+					slices.Sort(ids)
+					return ids
+				}
+				want := []string{ended, elsewhere}
+				slices.Sort(want)
+				if got := shown(); !slices.Equal(got, want) {
+					r.Errorf("the list has %v, not %v", got, want)
+				}
+				// The name is that of a workspace of another host now.
+				if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(mine, "host-c") }); err != nil {
+					r.Fatal(err)
+				}
+				if job, ok := r.hosts.Active(mine); ok {
+					r.Errorf("the workspace of another host has the job %+v", job)
+				}
+				if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(mine) }); err != nil {
+					r.Fatal(err)
+				}
+				if len(r.alerts()) != 0 {
+					r.Errorf("the alerts are %q", r.alerts())
+				}
+
+				// The same process is there again once its host is approved.
+				if err := r.data.AddHost(r.Context(), otherHost); err != nil {
+					r.Fatal(err)
+				}
+				p.returns(agentprotocol.Job{JobID: runs, Workspace: mine, Operation: "delete", LastEventID: 2}, agentprotocol.Job{JobID: ended, Workspace: mine, Operation: "stop", LastEventID: 2, Ended: true})
+				if asked, a := next[agentprotocol.JobEvents](p); asked.JobID != runs || asked.After != 0 {
+					r.Errorf("it is asked for %+v", asked)
+				} else {
+					a.with(agentprotocol.JobEventsResult{LastEventID: 2}, nil)
+				}
+				p.tells(runs, mine, "delete", 1, "state", running)
+				p.tells(runs, mine, "delete", 2, "log", line)
+				p.tells(runs, mine, "delete", 3, "result", result("succeeded", ""))
+				synctest.Wait()
+				if job, ok := r.hosts.Get(runs); !ok || job.Snapshot().State != jobs.Succeeded || job.Snapshot().LastEventID != 3 {
+					r.Errorf("the job is shown: %t", ok)
+				}
+			})
+		})
+	}
+}
+
+// TestAnAnswerIsGivenUpWithItsHost has a manager answer an interview whose host goes away
+// and is removed before it said that it has the answer.
+func TestAnAnswerIsGivenUpWithItsHost(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		synctest.Wait()
+		id := agentprotocol.NewID()
+		p.tells(id, mine, "upgrade", 1, "state", waiting)
+		answered := make(chan error, 1)
+		go func() {
+			_, err := r.hosts.Answer(r.Context(), id, json.RawMessage(`{}`), json.RawMessage(`{}`))
+			answered <- err
+		}()
+		_, _ = next[agentprotocol.AnswerJob](p)
+		p.cut()
+		r.removesHost(otherHost, mine)
+		select {
+		case err := <-answered:
+			if !errors.Is(err, controller.ErrOffline) {
+				r.Errorf("the manager gets %v", err)
+			}
+		default:
+			r.Error("the manager still waits")
+		}
+	})
+}
+
+// TestAJobThatComesAfterItsHostIsRemovedIsNotShown has the first event of a job wait for the
+// data while its host is removed.
+func TestAJobThatComesAfterItsHostIsRemovedIsNotShown(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		p := r.peerOn(otherHost)
+		r.has(mine)
+		synctest.Wait()
+		if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(mine) }); err != nil {
+			r.Fatal(err)
+		}
+		id := agentprotocol.NewID()
+		removed := make(chan error, 1)
+		r.mu.Lock()
+		// Once the data said that no other host has the workspace, the host goes.
+		r.found = func() { removed <- r.hosts.RemoveHost(context.Background(), otherHost) }
+		r.mu.Unlock()
+		p.tells(id, mine, "delete", 1, "state", running)
+		if err := <-removed; err != nil {
+			r.Fatal(err)
+		}
+		p.cut()
+		if _, ok := r.hosts.Get(id); ok {
+			r.Error("the job is shown for ever")
+		}
+	})
+}
+
+// TestAHostWithACreateUnderWayStays removes a host while the data of a create are being made,
+// and creates a workspace on a host that is being removed. One of the two is refused.
+func TestAHostWithACreateUnderWayStays(t *testing.T) {
+	t.Run("the create is first", func(t *testing.T) {
+		amongPeers(t, func(r *rig) {
+			p := r.peerOn(otherHost)
+			removed := make(chan error, 1)
+			r.prepares = func(string) {
+				go func() { removed <- r.hosts.RemoveHost(context.Background(), otherHost) }()
+				time.Sleep(moment)
+			}
+			started := make(chan error, 1)
+			go func() { _, err := r.hosts.Start(r.Context(), r.command("create", mine)); started <- err }()
+			time.Sleep(time.Second)
+			start, a := next[agentprotocol.StartJob](p)
+			var inUse *controller.HostInUseError
+			if err := <-removed; !errors.As(err, &inUse) || !strings.Contains(inUse.Message, mine) {
+				r.Errorf("the removal: %v", err)
+			}
+			a.with(agentprotocol.StartJobResult{JobID: start.JobID}, nil)
+			p.tells(start.JobID, mine, "create", 1, "state", running)
+			if err := <-started; err != nil {
+				r.Errorf("the create: %v", err)
+			}
+		})
+	})
+	t.Run("the removal is first", func(t *testing.T) {
+		amongPeers(t, func(r *rig) {
+			r.peerOn(otherHost)
+			// The host goes once the create has found its session.
+			over := r.unread(func() {
+				go func() {
+					if _, err := r.hosts.Start(r.Context(), r.command("create", mine)); !errors.Is(err, controller.ErrOffline) {
+						r.Errorf("the create: %v", err)
+					}
+				}()
+			})
+			removed := make(chan error, 1)
+			go func() {
+				removed <- r.data.Update(context.Background(), func(tx *store.Tx) error { return tx.RemoveHost(otherHost) })
+			}()
+			synctest.Wait()
+			over()
+			if err := <-removed; err != nil {
+				r.Error(err)
+			}
+			synctest.Wait()
+			if r.exists(mine) {
+				r.Error("a workspace is there without a host")
+			}
+		})
+	})
+}
+
+// TestAnotherVersionOfTheProtocolIsShown has an approved agent speak another version. Its host
+// needs an update, until a session begins or another key is approved, and what is known
+// of it stays. A key that is not the host's any more says nothing.
+func TestAnotherVersionOfTheProtocolIsShown(t *testing.T) {
+	t.Parallel()
+	speaks := func(e *enrolling, a *dialing) {
+		e.Helper()
+		conn, err := e.ssh(a).Dial(e.Context())
+		if err != nil {
+			e.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte(`{"type":"hello","protocol":2,"later":"unknown here"}` + "\n")); err != nil {
+			e.Fatal(err)
+		}
+		line := make([]byte, 100)
+		n, _ := conn.Read(line)
+		if got := string(line[:n]); got != `{"type":"goodbye","reason":"protocol-differs"}`+"\n" {
+			e.Errorf("the agent gets %q", got)
+		}
+	}
+	needs := func(e *enrolling, want bool) {
+		e.Helper()
+		if !eventually(func() bool { host, _ := e.list(); return host != nil && host.UpdateNeeded == want }) {
+			e.Fatalf("the host does not say that it needs an update: %t", want)
+		}
+	}
+	first := func(t *testing.T) *enrolling {
+		e := newEnrolling(t)
+		e.enrolls(e.this)
+		needs(e, false)
+		e.this.visit.leave()
+		if !eventually(func() bool { return !e.connected() }) {
+			t.Fatal("the session goes on")
+		}
+		speaks(e, e.this)
+		needs(e, true)
+		if host, pending := e.list(); host.Connected || host.Described == nil || host.Described.MenagerieVersion != "1.2.3" || len(pending) != 0 {
+			t.Errorf("the host is %+v, and %v are pending", host, pending)
+		}
+		return e
+	}
+	t.Run("until it is updated", func(t *testing.T) {
+		t.Parallel()
+		e := first(t)
+		// Another start of the controller knows it too.
+		e.stop()
+		e.start()
+		needs(e, true)
+		if err := e.dials(e.this); err != nil {
+			t.Fatal(err)
+		}
+		needs(e, false)
+	})
+	t.Run("until another key is approved", func(t *testing.T) {
+		t.Parallel()
+		e := first(t)
+		_ = e.dials(e.other)
+		if err := e.hosts.Approve(t.Context(), e.name, e.other.fingerprint); err != nil {
+			t.Fatal(err)
+		}
+		needs(e, false)
+		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, 2)
+		if err := e.dials(e.other); err != nil {
+			t.Fatal(err)
+		}
+		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, 2)
+		time.Sleep(200 * time.Millisecond)
+		needs(e, false)
+	})
+	t.Run("a pending key says nothing of the version", func(t *testing.T) {
+		t.Parallel()
+		e := newEnrolling(t)
+		if _, err := e.ssh(e.this).Dial(t.Context()); !errors.Is(err, agentsession.ErrNotApproved) {
+			t.Fatal(err)
+		}
+		if host, pending := e.list(); host != nil || len(pending) != 1 {
+			t.Errorf("%+v, %v", host, pending)
+		}
+	})
+}
+
+// TestAnotherControllersKeyIsRefusedByTheAgent dials a controller whose key is not the one that
+// the agent pins. The controller lists nothing.
+func TestAnotherControllersKeyIsRefusedByTheAgent(t *testing.T) {
+	t.Parallel()
+	e := newEnrolling(t)
+	d := e.ssh(e.this)
+	d.HostKey = e.this.fingerprint
+	if _, err := d.Dial(t.Context()); !errors.Is(err, agentsession.ErrHostKey) || !strings.Contains(err.Error(), e.hosts.HostKey()) {
+		t.Errorf("the agent gets %v", err)
+	}
+	if host, pending := e.list(); host != nil || len(pending) != 0 {
+		t.Errorf("the controller has %+v and %v", host, pending)
+	}
+}
+
+// TestTheHostsAreShownAsTheyLastAnswered follows what managers see of a host from its first
+// dial until it is removed.
+func TestTheHostsAreShownAsTheyLastAnswered(t *testing.T) {
+	t.Parallel()
+	e := newEnrolling(t)
+	e.changes(func(tx *store.Tx) error {
+		return errors.Join(tx.SetKey("host-a", "SHA256:first"), tx.AddWorkspace("taken", "host-a"), tx.AddWorkspace("other", "host-a"))
+	})
+	e.this.offers = agentprotocol.CredentialsResult{GitHubApps: []agentprotocol.GitHubAppChoice{{Name: "app", Server: "https://git.example.invalid"}}, SSHKeys: []agentprotocol.SSHKeyChoice{{Name: "key", Fingerprint: "SHA256:key", PublicKey: "ssh-ed25519 KEY"}}}
+	_ = e.dials(e.this)
+	if err := e.hosts.Approve(t.Context(), e.name, e.this.fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	host, _ := e.list()
+	if host.Connected || host.UpdateNeeded || host.Described != nil || !host.ReportedAt.IsZero() || host.Credentials != nil || len(host.Workspaces) != 0 || host.Key != e.this.fingerprint {
+		t.Errorf("a host that has said nothing is %+v", host)
+	}
+	if err := e.dials(e.this); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if err := e.this.visit.session.Send(t.Context(), agentprotocol.Inventory{
+		Host: agentprotocol.Host{MenagerieVersion: "1.2.4", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces", FreeBytes: 43},
+		Workspaces: []agentprotocol.ReportedWorkspace{
+			{Workspace: "taken", State: agentprotocol.StateStopped, BoundNames: []string{}, Values: map[string]string{}},
+			{Workspace: "sample", State: agentprotocol.StateStopped, BoundNames: []string{}, Values: map[string]string{}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	said := func(host *controller.EnrolledHost) bool {
+		return host.Described != nil && *host.Described == store.Described{MenagerieVersion: "1.2.4", Architecture: "arm64", FreeBytes: 43} && slices.Equal(host.Workspaces, []string{"sample"}) &&
+			slices.Equal(host.NamesTaken, []string{"taken"}) && !host.ReportedAt.Before(before) && !host.ReportedAt.After(time.Now()) &&
+			host.Credentials != nil && len(host.Credentials.GitHubApps) == 1 && len(host.Credentials.SSHKeys) == 1
+	}
+	if !eventually(func() bool { host, _ = e.list(); return said(host) && host.Connected }) {
+		t.Fatalf("the host is %+v", host)
+	}
+	e.this.visit.leave()
+	if !eventually(func() bool { host, _ = e.list(); return !host.Connected }) || !said(host) {
+		t.Errorf("while it is away the host is %+v", host)
+	}
+	e.stop()
+	e.start()
+	if host, _ = e.list(); host.Credentials != nil {
+		t.Errorf("another controller knows the credentials %+v", host.Credentials)
+	}
+	if host.Credentials = new(agentprotocol.CredentialsResult); host.Described == nil || !slices.Equal(host.Workspaces, []string{"sample"}) || host.ReportedAt.IsZero() {
+		t.Errorf("another controller has forgotten %+v", host)
+	}
+	// Another agent has the host, with the workspaces, and says for itself what it offers.
+	if err := e.dials(e.this); err != nil {
+		t.Fatal(err)
+	}
+	if !eventually(func() bool { host, _ = e.list(); return host.Credentials != nil }) {
+		t.Fatal("the credentials are not asked for again")
+	}
+	_ = e.dials(e.other)
+	if err := e.hosts.Approve(t.Context(), e.name, e.other.fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if host, _ = e.list(); host.Credentials != nil || !slices.Equal(host.Workspaces, []string{"sample"}) {
+		t.Errorf("with another key the host is %+v", host)
+	}
+}
+
+// noRuntime is a host without a container and without a definition.
+type noRuntime struct{ firststart.Runtime }
+
+// TestAReplacementWithoutItsWorkspacesEndsNone approves the key of an agent with a new data
+// volume for a host that has workspaces. While its workspace root is empty, no workspace goes.
+// With the right root everything goes on, and with the operator's file the others go.
+func TestAReplacementWithoutItsWorkspacesEndsNone(t *testing.T) {
+	t.Parallel()
+	for name, then := range map[string]func(t *testing.T, root string) (want []string){
+		"the right root comes": func(t *testing.T, root string) []string {
+			for _, name := range []string{"alpha", "beta"} {
+				git := filepath.Join(root+".right", name, ".git")
+				if err := errors.Join(os.MkdirAll(git, 0o755), os.WriteFile(filepath.Join(git, "HEAD"), nil, 0o644)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := errors.Join(os.Rename(root, root+".empty"), os.Rename(root+".right", root)); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"alpha", "beta"}
+		},
+		"an operator accepts it": func(t *testing.T, root string) []string {
+			if err := os.WriteFile(filepath.Join(root, workspace.AcceptName), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnrolling(t)
+			e.enrolls(e.other)
+			ids := map[string]string{}
+			e.changes(func(tx *store.Tx) (err error) {
+				for _, name := range []string{"alpha", "beta"} {
+					if err := tx.AddWorkspace(name, e.name); err != nil {
+						return err
+					}
+					if ids[name], err = tx.WorkspaceID(name); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+
+			// A process of an agent alone, on a host whose data volume and disk are new.
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "workspaces"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			root, err := workspace.NewRoot(filepath.Join(dir, "workspaces"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			held, err := firststart.OpenAgent(t.Context(), firststart.Options{Agent: filepath.Join(dir, "state", "agent.db"), Runtime: noRuntime{}, Workspaces: root, Records: firststart.Records{Folder: filepath.Join(dir, "none")}, Logf: t.Logf}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := agentsession.Enroll(e.ssh(e.this), filepath.Join(dir, "state", "agent-key"), t.Logf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := agent.Options{Data: held, HostRequests: agent.HostRequests{Root: root}, Jobs: jobs.NewManager(t.Context(), jobs.Options{Place: agent.Places(held, root)}), Logf: t.Logf}
+			controllertest.Complete(t, &opts)
+			ctx, stop := context.WithCancel(context.Background())
+			var running sync.WaitGroup
+			running.Go(func() { agent.New(ctx, opts).Run(ctx, d.Dial) })
+			t.Cleanup(func() { stop(); running.Wait(); _ = held.Close() })
+
+			var pending []controller.PendingKey
+			if !eventually(func() bool { _, pending = e.list(); return len(pending) == 1 }) {
+				t.Fatal("the agent is not pending")
+			}
+			if !pending[0].Replaces {
+				t.Error("the list does not say that it replaces a host's key")
+			}
+			if err := e.hosts.Approve(t.Context(), e.name, pending[0].Fingerprint); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.other.visit.reason(t); got != string(agentprotocol.Replaced) {
+				t.Errorf("the session of the agent before ended with %q", got)
+			}
+			problem := func() (problem string) {
+				e.changes(func(tx *store.Tx) (err error) { problem, err = tx.RootProblem(e.name); return err })
+				return problem
+			}
+			has := func() (names []string) {
+				e.changes(func(tx *store.Tx) (err error) { names, err = tx.WorkspacesOf(e.name); return err })
+				return names
+			}
+			if !eventually(func() bool { return strings.Contains(problem(), workspace.AcceptName) }) {
+				t.Fatalf("the host does not say that its root is not the right one: %q", problem())
+			}
+			time.Sleep(3 * time.Second)
+			if got := has(); !slices.Equal(got, slices.Sorted(maps.Keys(ids))) {
+				t.Fatalf("an empty root leaves the workspaces %q", got)
+			}
+			want := then(t, root.Path())
+			if !eventually(func() bool { return problem() == "" && slices.Equal(has(), want) }) {
+				t.Fatalf("then the host has %q, and the problem %q", has(), problem())
+			}
+			for _, name := range want {
+				e.changes(func(tx *store.Tx) error {
+					if id, err := tx.WorkspaceID(name); err != nil || id != ids[name] {
+						t.Errorf("%s is another workspace: %v", name, err)
+					}
+					return nil
+				})
+			}
+		})
+	}
+}

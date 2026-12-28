@@ -2,7 +2,6 @@ package registry
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,14 +17,9 @@ type testHosts struct {
 	agent templatecheck.Checks
 }
 
-func newTestHosts(t *testing.T, service templatecheck.TemplateService) *testHosts {
+func newTestHosts(t *testing.T, data *store.Store, service templatecheck.TemplateService) *testHosts {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	data, err := store.Open(filepath.Join(t.TempDir(), "sessions.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = data.Close() })
 	if err := data.AddHost(ctx, "local"); err != nil {
 		t.Fatal(err)
 	}

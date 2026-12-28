@@ -272,6 +272,6 @@ func writeBackupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNoBackupRepository):
 		writeError(w, http.StatusNotFound, apiError{Kind: KindUnknownBackupRepository, Message: "no registered backup repository has this id"})
 	default:
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
+		writeHostError(w, err)
 	}
 }

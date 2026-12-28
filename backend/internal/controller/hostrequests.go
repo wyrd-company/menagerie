@@ -125,25 +125,36 @@ func (c *Controller) readCredentials(ctx context.Context, s *agentsession.Sessio
 		c.credentialsMu.Lock()
 		current, connected := c.sessions.Session(s.Host())
 		if !connected || current == s {
-			c.lastCredentials[s.Host()] = out
+			c.lastCredentials[s.Host()] = heardCredentials{s.Key(), out}
 		}
 		c.credentialsMu.Unlock()
 	}
 	return out, err
 }
 
-// LastCredentials returns the last answer from a host, including while it is away.
-func (c *Controller) LastCredentials(host string) (agentprotocol.CredentialsResult, bool) {
+// heardCredentials is a host's last answer, with the key of the agent that gave it.
+type heardCredentials struct {
+	key string
+	agentprotocol.CredentialsResult
+}
+
+// LastCredentials returns the last answer of the agent that has this key of a host, including
+// while it is away. Those of another key are of another agent.
+func (c *Controller) LastCredentials(host, key string) (agentprotocol.CredentialsResult, bool) {
 	c.credentialsMu.Lock()
 	defer c.credentialsMu.Unlock()
-	out, ok := c.lastCredentials[host]
+	last, ok := c.lastCredentials[host]
+	if !ok || last.key != key {
+		return agentprotocol.CredentialsResult{}, false
+	}
+	out := last.CredentialsResult
 	out.GitHubApps = slices.Clone(out.GitHubApps)
 	out.SSHKeys = slices.Clone(out.SSHKeys)
 	if out.SSHAgent != nil {
 		reason := *out.SSHAgent
 		out.SSHAgent = &reason
 	}
-	return out, ok
+	return out, true
 }
 
 type credentialRoundKey struct{}
@@ -274,6 +285,7 @@ func checkCall[R agentprotocol.Result](ctx context.Context, session *agentsessio
 	if errors.Is(err, agentsession.ErrEnded) {
 		return result, unavailableHost(store.Credential{})
 	}
+	store.Rely(ctx, session.Host(), session.Key())
 	return result, err
 }
 

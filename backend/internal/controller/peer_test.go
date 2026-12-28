@@ -31,6 +31,8 @@ type peer struct {
 	tried atomic.Int64
 	// assigned is what it stored last.
 	assigned agentprotocol.Assign
+	// offers are the credentials of its host.
+	offers agentprotocol.CredentialsResult
 	// assigns answers an assign, nil for as the agent does that stores it.
 	assigns func(p agentprotocol.Assign) (agentprotocol.Result, error)
 }
@@ -69,6 +71,9 @@ func (r *rig) peerOn(host string) *peer {
 						}
 						p.assigned = assign
 						return agentprotocol.AssignResult{Revision: assign.Revision}, nil
+					}
+					if _, ok := params.(agentprotocol.Credentials); ok {
+						return p.offers, nil
 					}
 					if p.quiet {
 						switch params := params.(type) {

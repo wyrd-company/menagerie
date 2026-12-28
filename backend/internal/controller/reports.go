@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -27,11 +28,14 @@ type reports struct {
 	// waiting has those of each host that are not recorded, the one that is being recorded
 	// first. A host with one has a goroutine that records them.
 	waiting map[string][]*report
-	// inventoried are the hosts whose inventory this controller has recorded. The channel
+	// inventoried are the agents whose inventory this controller has recorded. The channel
 	// is closed, and replaced, when one more is.
-	inventoried map[string]bool
+	inventoried map[speaker]bool
 	arrived     chan struct{}
 }
+
+// speaker is an agent by its host and its key, "" for the one in this process.
+type speaker struct{ host, key string }
 
 // report is one change of the data that a host calls for.
 type report struct {
@@ -44,7 +48,7 @@ type report struct {
 }
 
 func newReports(c *Controller) *reports {
-	return &reports{c: c, waiting: map[string][]*report{}, inventoried: map[string]bool{}, arrived: make(chan struct{})}
+	return &reports{c: c, waiting: map[string][]*report{}, inventoried: map[speaker]bool{}, arrived: make(chan struct{})}
 }
 
 // put has a change recorded after those of the host that wait.
@@ -56,6 +60,26 @@ func (r *reports) put(host string, change *report) {
 	if len(r.waiting[host]) == 1 {
 		r.c.spawn(func() { r.run(host, change) })
 	}
+}
+
+// said has a change recorded that an agent calls for, which dialed with key. The transaction
+// checks that this is still the key of the host. What an agent has said and what is not
+// recorded when its key is retired or its host is removed is dropped, so that it speaks neither
+// for the agent that has the host now nor for a host that is not there.
+func (r *reports) said(host, key string, change *report) {
+	record, then, speaks := change.record, change.then, false
+	change.record = func(tx *store.Tx) (err error) {
+		if speaks, err = tx.Speaks(host, key); err != nil || !speaks {
+			return err
+		}
+		return record(tx)
+	}
+	change.then = func() {
+		if speaks && then != nil {
+			then()
+		}
+	}
+	r.put(host, change)
 }
 
 // run records a host's changes until none waits or the controller stops.
@@ -110,29 +134,48 @@ func (r *reports) release(host, workspace, job string) <-chan struct{} {
 }
 
 // received records a report of a session.
-func (r *reports) received(host, process string, message agentprotocol.Report) {
+func (r *reports) received(s *agentsession.Session, message agentprotocol.Report) {
+	host, process, at := s.Host(), s.Hello().ProcessID, time.Now()
 	switch m := message.(type) {
 	case agentprotocol.WorkspaceReport:
 		var out settled
-		r.put(host, &report{
-			what:   "recording the report of host " + host + " on workspace " + m.Report.Workspace,
-			record: func(tx *store.Tx) (err error) { out, err = record(tx, host, process, m.Report); return err },
-			then:   func() { r.c.followed(map[string]settled{m.Report.Workspace: out}) },
+		r.said(host, s.Key(), &report{
+			what: "recording the report of host " + host + " on workspace " + m.Report.Workspace,
+			record: func(tx *store.Tx) (err error) {
+				if out, err = record(tx, host, process, m.Report); err != nil {
+					return err
+				}
+				return tx.SetReportedAt(host, at)
+			},
+			then: func() { r.c.followed(map[string]settled{m.Report.Workspace: out}) },
 		})
 	case agentprotocol.Inventory:
 		var out map[string]settled
-		r.put(host, &report{
-			what:   "recording the inventory of host " + host,
-			record: func(tx *store.Tx) (err error) { out, err = recordAll(tx, host, process, m); return err },
+		r.said(host, s.Key(), &report{
+			what: "recording the inventory of host " + host,
+			record: func(tx *store.Tx) (err error) {
+				if out, err = recordAll(tx, host, process, m); err != nil {
+					return err
+				}
+				if err := tx.Describe(host, described(m.Host)); err != nil {
+					return err
+				}
+				return tx.SetReportedAt(host, at)
+			},
 			then: func() {
 				r.c.followed(out)
-				r.first(host, out)
+				r.first(speaker{host, s.Key()}, out)
 				if m.Host.WorkspaceRootProblem == nil {
 					r.c.spawn(func() { r.c.policies.hasRoot(host) })
 				}
 			},
 		})
 	}
+}
+
+// described is what an agent says of its host as the data keep it.
+func described(h agentprotocol.Host) store.Described {
+	return store.Described{MenagerieVersion: h.MenagerieVersion, Architecture: h.Architecture, FreeBytes: h.FreeBytes}
 }
 
 // followed does what the settled names call for.
@@ -164,13 +207,14 @@ func (c *Controller) imported(name string) {
 	c.policies.want(name, nil)
 }
 
-// first applies, once the first inventory of a host is recorded in this controller, the
+// first applies, once the first inventory of an agent is recorded in this controller, the
 // selection of each of its workspaces whose binding does not have it. A failed
 // attempt is not repeated until something else calls for it.
-func (r *reports) first(host string, names map[string]settled) {
+func (r *reports) first(of speaker, names map[string]settled) {
+	host := of.host
 	r.mu.Lock()
-	again := r.inventoried[host]
-	r.inventoried[host] = true
+	again := r.inventoried[of]
+	r.inventoried[of] = true
 	close(r.arrived)
 	r.arrived = make(chan struct{})
 	r.mu.Unlock()
@@ -213,12 +257,12 @@ func (r *reports) first(host string, names map[string]settled) {
 	}
 }
 
-// AwaitInventory waits until the first inventory of a host is recorded, ctx ends or the
-// controller stops, which is ErrOffline.
+// AwaitInventory waits until the first inventory of the agent in this process, on host, is
+// recorded, ctx ends or the controller stops, which is ErrOffline.
 func (c *Controller) AwaitInventory(ctx context.Context, host string) error {
 	for {
 		c.reports.mu.Lock()
-		there, arrived := c.reports.inventoried[host], c.reports.arrived
+		there, arrived := c.reports.inventoried[speaker{host: host}], c.reports.arrived
 		c.reports.mu.Unlock()
 		if there {
 			return nil
@@ -257,13 +301,21 @@ func (c *Controller) strand(hello agentprotocol.Hello, host string) {
 // elsewhere. A refusal is recorded too, so that a repetition is answered as the first was.
 func (c *Controller) recordBackupRepository(ctx context.Context, s *agentsession.Session, p agentprotocol.RecordBackupRepository) (none agentprotocol.RecordBackupRepositoryResult, err error) {
 	var refusal *agentprotocol.Error
+	var speaks bool
 	if err := retry.Until(ctx, c.logged("recording the backup repository of workspace "+p.Workspace), func(ctx context.Context) error {
 		return c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
+			if speaks, err = tx.Speaks(s.Host(), s.Key()); err != nil || !speaks {
+				return err
+			}
 			refusal, err = recordRepository(tx, s.Host(), s.Hello().ProcessID, p)
 			return err
 		})
 	}); err != nil {
 		return none, err
+	}
+	if !speaks {
+		// Its session ends now. Nothing is recorded, neither a repository nor a refusal.
+		return none, agentsession.ErrEnded
 	}
 	if refusal != nil {
 		return none, refusal

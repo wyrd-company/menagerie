@@ -37,7 +37,8 @@ func newAssigner() *assigner {
 
 // assign sends the assignments of a session's host as they are now, unless its agent has
 // them, and returns once it stored them. The number is made in the transaction that
-// reads them, so of two documents the one with the higher number is the newer one.
+// reads them, so of two documents the one with the higher number is the newer one. An agent
+// whose key is not its host's any more gets none, which is agentsession.ErrEnded.
 func (c *Controller) assign(ctx context.Context, s *agentsession.Session) error {
 	c.mu.Lock()
 	p := c.hosts[s.Host()]
@@ -54,9 +55,13 @@ func (c *Controller) assign(ctx context.Context, s *agentsession.Session) error 
 	defer func() { <-a.turn }()
 	var message agentprotocol.Assign
 	var content []byte
+	var speaks bool
 	if err := retry.Until(ctx, c.logged("reading the assignments of host "+s.Host()), func(ctx context.Context) error {
 		return c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
 			message = agentprotocol.Assign{}
+			if speaks, err = tx.Speaks(s.Host(), s.Key()); err != nil || !speaks {
+				return err
+			}
 			if message.Assignments, err = assignments(tx, s.Host()); err != nil {
 				return err
 			}
@@ -68,6 +73,9 @@ func (c *Controller) assign(ctx context.Context, s *agentsession.Session) error 
 		})
 	}); err != nil {
 		return err
+	}
+	if !speaks {
+		return agentsession.ErrEnded
 	}
 	if message.Revision == 0 {
 		return nil
@@ -88,9 +96,14 @@ func (c *Controller) assign(ctx context.Context, s *agentsession.Session) error 
 // because its number is a change of the data too.
 func (c *Controller) keepAssigned(ctx context.Context, s *agentsession.Session, a *assigner) {
 	for {
+		over := false
 		if err := retry.Until(ctx, c.logged("sending the assignments of host "+s.Host()), func(ctx context.Context) error {
-			return c.assign(ctx, s)
-		}); err != nil {
+			err := c.assign(ctx, s)
+			if over = errors.Is(err, agentsession.ErrEnded); over {
+				return nil
+			}
+			return err
+		}); err != nil || over {
 			return
 		}
 		select {

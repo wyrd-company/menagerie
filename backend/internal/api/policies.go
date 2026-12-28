@@ -122,7 +122,7 @@ func (s *Server) savePolicySettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, status, apiError{Kind: refusal.Kind, Message: refusal.Message})
 			return
 		}
-		writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
+		s.writeRequestError(w, err)
 		return
 	}
 	_, selections, err := s.opts.Data.Policies(r.Context())

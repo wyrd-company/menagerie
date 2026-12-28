@@ -40,6 +40,23 @@ func LoadOrCreateKey(path string) (key ssh.Signer, created bool, err error) {
 	return key, created, nil
 }
 
+// Enroll gives an agent's dial the key in the file at path, which it makes at the first start.
+// The log says the key's fingerprint at each start: a manager compares it with that of the
+// key that the controller shows as pending before they approve it.
+func Enroll(d SSH, path string, logf func(format string, args ...any)) (SSH, error) {
+	key, created, err := LoadOrCreateKey(path)
+	if err != nil {
+		return d, err
+	}
+	d.Key = key
+	how := "has"
+	if created {
+		how = "made"
+	}
+	logf("menagerie: this host %s the key %s, which a manager has to approve once for the host %s", how, ssh.FingerprintSHA256(key.PublicKey()), d.Name)
+	return d, nil
+}
+
 // createKey writes a new key to path. The file appears whole or not at all.
 func createKey(path string) ([]byte, error) {
 	_, private, err := ed25519.GenerateKey(rand.Reader)

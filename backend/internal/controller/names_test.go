@@ -739,7 +739,8 @@ func TestAWorkspaceThatIsFoundWhenItsNameGetsFreeBacksUpNowhere(t *testing.T) {
 	}, func(n *naming) {
 		taken := func(want ...string) {
 			n.Helper()
-			names, err := n.data.NamesTaken(context.Background(), otherHost)
+			var names []string
+			err := n.data.Update(context.Background(), func(tx *store.Tx) (err error) { names, err = tx.NamesTaken(otherHost); return err })
 			if err != nil || !slices.Equal(names, want) {
 				n.Errorf("the folders of %s whose name another host has are %q, %v", otherHost, names, err)
 			}

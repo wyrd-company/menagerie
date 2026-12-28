@@ -38,10 +38,11 @@ func (s *Store) Alerts(ctx context.Context) (alerts []Alert, err error) {
 }
 
 // RecordAlert records that the delivery of an alert was attempted, for a job of this process of
-// the host's agent.
+// the host's agent. Of a host that was removed meanwhile nothing is recorded: no agent brings
+// the job again.
 func (s *Store) RecordAlert(ctx context.Context, a Alert, process string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`INSERT INTO job_alerts (host, job, process, event) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, a.Host, a.Job, process, a.Event)
+		_, err := t.exec(`INSERT INTO job_alerts (host, job, process, event) SELECT name, ?, ?, ? FROM hosts WHERE name = ? ON CONFLICT DO NOTHING`, a.Job, process, a.Event, a.Host)
 		return err
 	})
 }
