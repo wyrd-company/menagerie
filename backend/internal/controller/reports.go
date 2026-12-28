@@ -179,6 +179,12 @@ func described(h agentprotocol.Host) store.Described {
 func (c *Controller) followed(names map[string]settled) {
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		s := names[name]
+		switch {
+		case s.backups != "":
+			c.opts.Logf("menagerie: dropped workspace %s, which host %s has ended: the folder there counts as another one and is not backed up; the dropped one backed up to %s, and Move backups attaches that repository again", name, s.dropped, s.backups)
+		case s.dropped != "":
+			c.opts.Logf("menagerie: dropped workspace %s, which host %s has ended: the folder there counts as another one; the dropped one had no backup repository", name, s.dropped)
+		}
 		if s.discovered != "" {
 			c.opts.Logf("menagerie: found workspace %s on host %s", name, s.discovered)
 		}

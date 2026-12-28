@@ -760,3 +760,49 @@ func TestAWorkspaceThatIsFoundWhenItsNameGetsFreeBacksUpNowhere(t *testing.T) {
 		}
 	})
 }
+
+// TestTheLogSaysWhereADroppedWorkspaceBackedUp has a host say that it has ended the workspace that
+// the controller has, and that another folder of the name is there. The log names the repository,
+// once. A folder that is only gone is nothing to say.
+func TestTheLogSaysWhereADroppedWorkspaceBackedUp(t *testing.T) {
+	const line = "menagerie: dropped workspace " + sample + ", which host " + controllertest.Host + " has ended: the folder there counts as another one"
+	for name, c := range map[string]struct {
+		backsUp bool
+		has     string
+		want    []string
+	}{
+		"it backed up":               {true, "another", []string{line + " and is not backed up; the dropped one backed up to old, and Move backups attaches that repository again"}},
+		"it had no repository":       {false, "another", []string{line + "; the dropped one had no backup repository"}},
+		"its folder is gone":         {true, "nothing", nil},
+		"its folder is there":        {true, "itself", nil},
+		"its host does not know yet": {true, "something", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				old := r.repositories("old")[0]
+				p := r.peerOn(controllertest.Host)
+				r.on(controllertest.Host, sample)
+				if c.backsUp {
+					r.backsUp(sample, old)
+				}
+				report := agentprotocol.WorkspaceReport{Report: p.reported(c.has)}
+				p.sends(report)
+				p.sends(report)
+				p.returns()
+				p.sends(agentprotocol.Inventory{Host: p.hello.Host, Workspaces: []agentprotocol.ReportedWorkspace{report.Report}})
+				synctest.Wait()
+				var got []string
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				for _, l := range r.logged {
+					if strings.Contains(l, "dropped") {
+						got = append(got, l)
+					}
+				}
+				if !slices.Equal(got, c.want) {
+					r.Errorf("the log says %q, not %q", got, c.want)
+				}
+			})
+		})
+	}
+}
