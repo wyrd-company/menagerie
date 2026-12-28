@@ -98,14 +98,22 @@ func TestPolicyHTTPUnavailableAndRefusals(t *testing.T) {
 		assertRefusal(t, response.Code, response.Body.Bytes(), tc.status, tc.kind, "", tc.message)
 	}
 	source.fail = errors.New("controller unavailable")
-	for _, method := range []string{"GET", "PUT"} {
-		path := "/api/policies"
-		if method == "PUT" {
-			path += "/settings"
+	assertUnreadable := func(message string) {
+		t.Helper()
+		for _, method := range []string{"GET", "PUT"} {
+			path := "/api/policies"
+			if method == "PUT" {
+				path += "/settings"
+			}
+			response := policyCall(f.server, method, path, `{"required":[],"groups":[],"revision":0}`)
+			assertRefusal(t, response.Code, response.Body.Bytes(), 503, "wyrwood-unavailable", "", message)
 		}
-		response = policyCall(f.server, method, path, `{"required":[],"groups":[],"revision":0}`)
-		assertRefusal(t, response.Code, response.Body.Bytes(), 503, "wyrwood-unavailable", "", "controller unavailable")
 	}
+	assertUnreadable("controller unavailable")
+	if err := f.data.AddHost(t.Context(), "away"); err != nil {
+		t.Fatal(err)
+	}
+	assertUnreadable("Could not read the Wyrwood grant and policies on local.")
 	if len(f.manager.List()) != 0 {
 		t.Fatal("refused settings started a job")
 	}

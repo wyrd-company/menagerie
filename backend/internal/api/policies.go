@@ -144,8 +144,8 @@ type policyRead struct {
 	unavailable []string
 }
 
-// policyReplyWait bounds a host that never answers. It covers two Wyrwood requests,
-// each with a 30-second operation limit, and the time for the reply to cross the session.
+// policyReplyWait bounds the whole host call, including Wyrwood's connection setup
+// and both requests. Their separate timeouts can add up to more than this budget.
 const policyReplyWait = 61 * time.Second
 
 func unreadablePolicies(hosts []string) error {
@@ -198,15 +198,15 @@ func (s *Server) readPolicies(ctx context.Context) (policyRead, error) {
 		return read, err
 	}
 	if len(read.hosts) == 0 {
-		if len(read.unavailable) == 1 && firstFailure != nil && !errors.Is(firstFailure, context.DeadlineExceeded) {
-			return read, firstFailure
-		}
-		if firstFailure != nil {
-			return read, unreadablePolicies(read.unavailable)
-		}
 		var approved []string
 		if err := s.opts.Data.Update(ctx, func(tx *store.Tx) (err error) { approved, err = tx.Hosts(); return err }); err != nil {
 			return read, err
+		}
+		if firstFailure != nil {
+			if len(approved) == 1 && slices.Equal(approved, read.unavailable) && !errors.Is(firstFailure, context.DeadlineExceeded) {
+				return read, firstFailure
+			}
+			return read, unreadablePolicies(read.unavailable)
 		}
 		if len(approved) == 1 {
 			return read, controller.ErrOffline
