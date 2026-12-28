@@ -3,12 +3,11 @@ import { useState, useEffect, type FormEvent } from "react";
 import {
   ApiError,
   listBackupRepositories,
-  listCredentials,
   listPolicies,
   listTemplates,
   startJob,
 } from "../api/client.ts";
-import type { BackupRepository, Credentials, Host, Policies, Template } from "../api/types.ts";
+import type { Host, Policies } from "../api/types.ts";
 import { PolicyChoices, choiceProblems } from "../ui/PolicyChoices.tsx";
 import { JobPanel } from "../jobs/JobPanel.tsx";
 import { navigate, paths } from "../router.ts";
@@ -17,6 +16,7 @@ import { TemplatePicker } from "../ui/TemplatePicker.tsx";
 import { BackupPicker } from "../ui/BackupPicker.tsx";
 import type { useHosts } from "../hosts/useHosts.ts";
 import { HostStatus, TakeoverStatus, hostCanWork } from "../hosts/HostStatus.tsx";
+import { useCredentialCatalog } from "../ui/credentials.ts";
 
 /** Problems the browser can see in a folder name; the service checks the rest. */
 export function nameProblems(name: string): string[] {
@@ -86,7 +86,6 @@ function ChooseHost({
           </button>
         </div>
       ) : null}
-      {!approved && !hosts.error ? <p role="status">Reading hosts…</p> : null}
       {approved?.length === 0 ? (
         <p className="notice">
           Approve a host before creating a workspace. <Link href={paths.hosts()}>Go to Hosts</Link>
@@ -132,40 +131,41 @@ function ChooseHost({
           This host is waiting to join. <Link href={paths.hosts()}>See the takeover on Hosts</Link>.
         </p>
       ) : null}
-      {(host && !host.connected) || (approved?.length && !approved.some((h) => h.connected)) ? (
-        <p className="notice">
-          Choose a connected host to create a workspace.{" "}
-          <Link href={paths.hosts()}>Go to Hosts</Link>
-        </p>
+      {host && !host.connected ? (
+        <p className="notice">{host.name} is away. You can continue when it returns.</p>
       ) : null}
-      {host && (hostCanWork(host) || starting) ? (
+      {!host && approved?.length && !approved.some((h) => h.connected) ? (
+        <p className="notice">All hosts are away. You can continue when a host returns.</p>
+      ) : null}
+      <div hidden={!host && (approved !== undefined || selection !== null)}>
         <StartCreate
-          key={host.name}
           host={host}
+          needsHost={approved !== undefined || selection !== null}
           name={name}
           onName={setName}
           starting={starting}
           onStarting={setStarting}
         />
-      ) : null}
+      </div>
     </>
   );
 }
 
-interface Registrations {
-  templates: Template[];
-  repositories: BackupRepository[];
-  credentials: Credentials | null;
+async function listRegistrations() {
+  const [templates, repositories] = await Promise.all([listTemplates(), listBackupRepositories()]);
+  return { templates, repositories };
 }
 
 function StartCreate({
   host,
+  needsHost,
   name,
   onName,
   starting,
   onStarting,
 }: {
-  host: Host;
+  host?: Host;
+  needsHost: boolean;
   name: string;
   onName: (name: string) => void;
   starting: boolean;
@@ -173,45 +173,32 @@ function StartCreate({
 }) {
   const [templateId, setTemplateId] = useState<string | null>(null);
   const [chosenBackup, setBackupRepositoryId] = useState<string | null>(null);
-  const [registrations, setRegistrations] = useState<Registrations | null>(null);
-  const [registrationError, setRegistrationError] = useState("");
-  const [registrationAttempt, setRegistrationAttempt] = useState(0);
-  useEffect(() => {
-    let live = true;
-    void listCredentials()
-      .catch(() => null)
-      .then(async (credentials) => {
-        const [templates, repositories] = await Promise.all([
-          listTemplates(),
-          listBackupRepositories(),
-        ]);
-        if (live) {
-          setRegistrations({ credentials, templates, repositories });
-          setRegistrationError("");
-        }
-      })
-      .catch((e: unknown) => {
-        if (live) setRegistrationError(e instanceof Error ? e.message : String(e));
-      });
-    return () => {
-      live = false;
-    };
-  }, [registrationAttempt]);
-  const canCheckCredential =
-    !!registrations?.credentials && !registrations.credentials.unavailableOn.includes(host.name);
+  const {
+    items: registrations,
+    error: registrationError,
+    credentials,
+    credentialsError,
+    load: loadRegistrations,
+  } = useCredentialCatalog(listRegistrations);
+  const hostName = host?.name;
+  const blocked = host ? !hostCanWork(host) : needsHost;
+  const didNotAnswer = !!hostName && !!credentials?.unavailableOn.includes(hostName);
+  const canCheckCredential = !!hostName && !!credentials && !didNotAnswer;
   const usable = (item: { unusableOn: string[] }) =>
-    !canCheckCredential || !item.unusableOn.includes(host.name);
+    !canCheckCredential || !item.unusableOn.includes(hostName);
   const templates = registrations?.templates.filter(usable) ?? [];
   const repositories = registrations?.repositories.filter(usable) ?? [];
+  const hiddenTemplates = registrations?.templates.length
+    ? registrations.templates.length - templates.length
+    : 0;
+  const hiddenRepositories = registrations?.repositories.length
+    ? registrations.repositories.length - repositories.length
+    : 0;
   const backupRepositoryId = repositories.some((repo) => repo.id === chosenBackup)
     ? chosenBackup
     : repositories.length === 1
       ? repositories[0]!.id
       : null;
-  const retryRegistrations = () => {
-    setRegistrationError("");
-    setRegistrationAttempt((n) => n + 1);
-  };
   const [checked, setChecked] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
 
@@ -237,26 +224,54 @@ function StartCreate({
     };
   }, [policyAttempt]);
   const problems = nameProblems(name.trim());
-  const selectedUnavailable = catalog?.unavailableOn.includes(host.name) ?? false;
+  const selectedUnavailable = !!hostName && !!catalog?.unavailableOn.includes(hostName);
   const scopedPolicies = catalog && {
     ...catalog,
     policies: catalog.policies.map((policy) => ({
       ...policy,
-      inGrant: policy.inGrant && !policy.notGrantedOn.includes(host.name),
+      inGrant: policy.inGrant && (!hostName || !policy.notGrantedOn.includes(hostName)),
     })),
   };
   const usablePolicies = policies.filter(
     (name) =>
       !catalog?.policies.some(
-        (policy) => policy.name === name && policy.notGrantedOn.includes(host.name),
+        (policy) => policy.name === name && hostName && policy.notGrantedOn.includes(hostName),
       ) || catalog.settings.required.includes(name),
   );
+  const [removed, setRemoved] = useState<{ host: string; choices: string[] } | null>(null);
+  const chosenTemplate = registrations?.templates.find((item) => item.id === templateId);
+  const chosenRepository = registrations?.repositories.find((item) => item.id === chosenBackup);
+  const droppedTemplate = chosenTemplate && !usable(chosenTemplate) ? chosenTemplate.name : null;
+  const droppedBackup =
+    chosenRepository && !usable(chosenRepository) ? chosenRepository.name : null;
+  const droppedPolicies = policies.filter((policy) => !usablePolicies.includes(policy));
+  // Discard only choices the catalog has ruled out for this host. A delayed or missing reply
+  // leaves the form intact.
+  if (hostName && (droppedTemplate || droppedBackup || droppedPolicies.length)) {
+    const choices = removed?.host === hostName ? removed.choices : [];
+    setRemoved({
+      host: hostName,
+      choices: [
+        ...choices,
+        ...(droppedTemplate ? [`${droppedTemplate} (template credential missing)`] : []),
+        ...(droppedBackup ? [`${droppedBackup} (backup repository credential missing)`] : []),
+        ...droppedPolicies.map((policy) => `${policy} (outside the policy grant)`),
+      ],
+    });
+    if (droppedTemplate) setTemplateId(null);
+    if (droppedBackup) setBackupRepositoryId(null);
+    if (droppedPolicies.length) setPolicies(usablePolicies);
+  } else if (removed && hostName && removed.host !== hostName) {
+    setRemoved(null);
+  }
+  if (!chosenBackup && backupRepositoryId) setBackupRepositoryId(backupRepositoryId);
   const policyProblems = catalog ? choiceProblems(catalog, usablePolicies) : [];
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setChecked(true);
     if (
       problems.length > 0 ||
+      blocked ||
       starting ||
       templateId === null ||
       !templates.some((template) => template.id === templateId) ||
@@ -274,7 +289,7 @@ function StartCreate({
         templateId,
         backupRepositoryId,
         policies: usablePolicies,
-        host: host.name,
+        ...(hostName ? { host: hostName } : {}),
       });
       navigate(paths.create(job.jobId), { replace: true });
     } catch (e) {
@@ -286,25 +301,30 @@ function StartCreate({
   const nameErrors = checked ? problems : [];
   return (
     <form className="start-form" noValidate onSubmit={(e) => void submit(e)}>
+      {removed?.host === hostName && removed ? (
+        <p className="notice notice-warn" role="status">
+          These choices were removed on {hostName}. {removed.choices.join(". ")}.
+        </p>
+      ) : null}
       {!registrations ? (
         <div role={registrationError ? "alert" : "status"}>
           <p>{registrationError || "Reading templates and backup repositories…"}</p>
           {registrationError ? (
-            <button type="button" onClick={retryRegistrations}>
+            <button type="button" onClick={() => void loadRegistrations()}>
               Retry choices
             </button>
           ) : null}
         </div>
       ) : (
         <>
-          {!canCheckCredential ? (
+          {didNotAnswer || credentialsError ? (
             <div className="notice notice-warn">
               <p>
-                {registrations.credentials
-                  ? `${host.name} did not answer the credential check.`
+                {didNotAnswer
+                  ? `${hostName} did not answer the credential check.`
                   : "Could not check the host’s credentials."}
               </p>
-              <button type="button" onClick={retryRegistrations}>
+              <button type="button" onClick={() => void loadRegistrations()}>
                 Check again
               </button>
             </div>
@@ -317,11 +337,27 @@ function StartCreate({
             filtered={templates.length !== registrations.templates.length}
             disabled={starting}
           />
+          {hiddenTemplates > 0 && templates.length > 0 ? (
+            <p>
+              {hiddenTemplates === 1 ? "1 template is" : `${hiddenTemplates} templates are`} hidden
+              because {hostName} lacks the credential.{" "}
+              <Link href={paths.templates()}>See Templates</Link>.
+            </p>
+          ) : null}
         </>
       )}
       {checked && !templates.some((template) => template.id === templateId) ? (
         <p className="field-errors" role="alert">
           Choose a template.
+        </p>
+      ) : null}
+      {hiddenRepositories > 0 && repositories.length > 0 ? (
+        <p>
+          {hiddenRepositories === 1
+            ? "1 backup repository is"
+            : `${hiddenRepositories} backup repositories are`}{" "}
+          hidden because {hostName} lacks the credential.{" "}
+          <Link href={paths.backups()}>See Backup repositories</Link>.
         </p>
       ) : null}
       <div className={`field${nameErrors.length ? " is-invalid" : ""}`}>
@@ -372,7 +408,7 @@ function StartCreate({
         <legend>Policies</legend>
         {scopedPolicies ? (
           <>
-            {selectedUnavailable ? <p>{host.name} did not answer the policy check.</p> : null}
+            {selectedUnavailable ? <p>{hostName} did not answer the policy check.</p> : null}
             <PolicyChoices
               catalog={scopedPolicies}
               selected={usablePolicies}
@@ -407,7 +443,11 @@ function StartCreate({
         </div>
       ) : null}
       <div className="interview-actions">
-        <button type="submit" className="primary" disabled={starting || !catalog || !registrations}>
+        <button
+          type="submit"
+          className="primary"
+          disabled={blocked || starting || !catalog || !registrations}
+        >
           {starting ? "Starting…" : "Begin interview"}
         </button>
       </div>

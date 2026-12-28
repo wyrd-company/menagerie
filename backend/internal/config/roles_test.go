@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -11,6 +12,20 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
 )
+
+func TestAddHostConfigurationStartsAnAgent(t *testing.T) {
+	sample, err := os.ReadFile("../../../web/src/hosts/agent-config.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse([]byte(strings.Replace(string(sample), "CONTROLLER_FINGERPRINT", sampleHostKey, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.IsController() || !cfg.IsAgent() || cfg.Controller.HostKey != sampleHostKey || cfg.Controller.HostPort() != "controller.example:8022" {
+		t.Fatalf("expected the configured agent and controller, got %+v", cfg.Controller)
+	}
+}
 
 var (
 	controllerAlone = `oidc:

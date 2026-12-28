@@ -1,5 +1,5 @@
 import { hostErrorMessage } from "../hosts/hostErrors.ts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   listJobs,
@@ -56,27 +56,31 @@ function useFleet() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(false);
+  const read = useRef(0);
 
   // Reads the folders, containers and jobs again. State changes only after the reads.
-  const refresh = useCallback(
-    () =>
-      Promise.all([
-        listWorkspaces(),
-        listJobs().catch(() => null),
-        listTemplates().catch(() => null),
-      ])
-        .then(([ws, js, ts]) => {
-          setWorkspaces(ws);
-          if (js) setJobs(js);
-          if (ts) setTemplates(ts);
-          setError(null);
-        })
-        .catch((e: unknown) =>
-          setError(e instanceof ApiError ? e : new ApiError(0, null, String(e))),
-        )
-        .finally(() => setLoading(false)),
-    [],
-  );
+  const refresh = useCallback(() => {
+    const current = ++read.current;
+    return Promise.all([
+      listWorkspaces(),
+      listJobs().catch(() => null),
+      listTemplates().catch(() => null),
+    ])
+      .then(([ws, js, ts]) => {
+        if (current !== read.current) return;
+        setWorkspaces(ws);
+        if (js) setJobs(js);
+        if (ts) setTemplates(ts);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        if (current === read.current)
+          setError(e instanceof ApiError ? e : new ApiError(0, null, String(e)));
+      })
+      .finally(() => {
+        if (current === read.current) setLoading(false);
+      });
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -134,6 +138,25 @@ export function WorkspaceList({
     localStorage.getItem(workspaceViewKey) === "name" ? "name" : "host",
   );
   const approved = hosts.data?.hosts ?? [];
+  const noHosts = hosts.data !== null && approved.length === 0;
+  const waitingKeys = hosts.data?.pending.length ?? 0;
+  const inventory =
+    hosts.data &&
+    JSON.stringify(
+      approved.map((host) => [
+        host.name,
+        host.connected,
+        host.workspaces,
+        host.takeover?.state,
+        host.takeover?.offerId,
+      ]),
+    );
+  const previousInventory = useRef(inventory);
+  useEffect(() => {
+    const previous = previousInventory.current;
+    previousInventory.current = inventory;
+    if (previous !== null && previous !== inventory) void refresh();
+  }, [inventory, refresh]);
   const showHosts = approved.length > 1 || new Set(workspaces?.map((ws) => ws.host.name)).size > 1;
   const grouped = showHosts && view === "host" && !hostFilter;
   const sorted = showHosts
@@ -242,7 +265,7 @@ export function WorkspaceList({
   const renderWorkspace = (ws: Workspace) => {
     const active = ws.activeJob;
     const host = approved.find((host) => host.name === ws.host.name);
-    const away = !(host?.connected ?? ws.host.connected);
+    const away = !ws.host.connected || host?.connected === false;
     const busy = active !== null || own(pending, ws.name) !== undefined;
     const unavailable = away || host?.takeover?.state === "waiting";
     const blocked = unavailable || busy;
@@ -287,15 +310,21 @@ export function WorkspaceList({
           <div className="entry-host">
             <span className="mono">{ws.host.name}</span>
             <HostStatus host={host ?? { connected: ws.host.connected, updateNeeded: false }} />
+            <TakeoverStatus takeover={host?.takeover ?? null} />
           </div>
         ) : null}
         <div className="entry-state">
           {away ? (
             <>
               <StatusBadge state="stopped" label="Not known" />
-              <span className="muted">
-                Last report: <StatusBadge state={ws.state} /> <ReportTime at={ws.host.reportedAt} />
-              </span>
+              {ws.host.reportedAt ? (
+                <span className="muted">
+                  Last report: <StatusBadge state={ws.state} />{" "}
+                  <ReportTime at={ws.host.reportedAt} />
+                </span>
+              ) : (
+                <span className="muted">No report yet</span>
+              )}
             </>
           ) : (
             <StatusBadge state={ws.state} />
@@ -524,9 +553,11 @@ export function WorkspaceList({
             >
               {loading ? "Refreshing…" : "Refresh"}
             </button>
-            <Link className="button primary" href={paths.create()}>
-              New workspace
-            </Link>
+            {!noHosts && (
+              <Link className="button primary" href={paths.create()}>
+                New workspace
+              </Link>
+            )}
           </div>
         </header>
 
@@ -538,10 +569,25 @@ export function WorkspaceList({
           </div>
         ) : null}
 
-        {workspaces === null && !error ? (
+        {hosts.error ? (
+          <div className="notice notice-warn" role="alert">
+            <p>Could not read hosts. {hosts.data ? "Host details may be out of date." : ""}</p>
+            <button type="button" onClick={() => void hosts.refresh()}>
+              Retry hosts
+            </button>
+          </div>
+        ) : null}
+        {workspaces === null && !error && !noHosts ? (
           <p className="muted">Reading the workspace root…</p>
         ) : null}
-        {workspaces !== null && workspaces.length === 0 && !showHosts ? (
+        {noHosts ? (
+          <div className="empty">
+            <p>No approved hosts. Approve a host before creating a workspace.</p>
+            <Link className="button primary" href={paths.hosts()}>
+              Go to Hosts{waitingKeys ? ` (${waitingKeys} waiting for approval)` : ""}
+            </Link>
+          </div>
+        ) : workspaces !== null && workspaces.length === 0 && !showHosts ? (
           <div className="empty">
             <p>The workspace root has no folders yet.</p>
             <Link className="button primary" href={paths.create()}>
@@ -618,11 +664,17 @@ export function WorkspaceList({
               No workspaces on {hostFilter}. Choose All hosts to see other workspaces.
             </p>
           )
+        ) : workspaces !== null && showHosts ? (
+          <div className="empty">
+            <p>No workspaces on any host yet.</p>
+            <Link href={paths.create()}>Create the first workspace</Link>
+          </div>
         ) : null}
 
         <RecentJobs
           jobs={jobs}
           openJobId={jobId}
+          hostFilter={hostFilter}
           showHosts={showHosts || new Set(jobs.map((job) => job.host)).size > 1}
         />
       </section>
@@ -717,10 +769,12 @@ function RecentJobs({
   jobs,
   openJobId,
   showHosts,
+  hostFilter,
 }: {
   jobs: Job[];
   openJobId: string | null;
   showHosts: boolean;
+  hostFilter: string | null;
 }) {
   if (jobs.length === 0) return null;
   return (
@@ -731,7 +785,7 @@ function RecentJobs({
       <ol>
         {jobs.map((job) => (
           <li key={job.jobId} className={job.jobId === openJobId ? "is-open" : undefined}>
-            <Link href={paths.list(job.jobId)}>
+            <Link href={paths.list(job.jobId, hostFilter ?? undefined)}>
               <span className="mono">{job.workspace}</span>{" "}
               {job.operation === "remove-copy" ? "remove copy" : job.operation}
               {showHosts && job.host ? <span className="muted"> on {job.host}</span> : null}

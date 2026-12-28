@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from "react";
-import { approveHost, rejectHost, removeHost } from "../api/client.ts";
-import type { Host, Hosts, PendingHost } from "../api/types.ts";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ApiError, approveHost, listJobs, rejectHost, removeHost } from "../api/client.ts";
+import type { Host, Hosts, Job, PendingHost } from "../api/types.ts";
 import { paths } from "../router.ts";
 import { Link } from "../ui/Link.tsx";
 import {
@@ -11,7 +11,15 @@ import {
   hostCanWork,
 } from "../hosts/HostStatus.tsx";
 
-import { RemoveCopy, TakeoverReport, TakeoverWaiting } from "../hosts/Takeover.tsx";
+import {
+  pruneTakeoverFollowups,
+  RemoveCopy,
+  TakeoverFollowup,
+  TakeoverReport,
+  TakeoverWaiting,
+} from "../hosts/Takeover.tsx";
+import { hostErrorMessage } from "../hosts/hostErrors.ts";
+import agentConfiguration from "../hosts/agent-config.yml?raw";
 
 interface Props {
   data: Hosts | null;
@@ -19,8 +27,98 @@ interface Props {
   refresh: () => Promise<void>;
 }
 
+export interface HostAction {
+  id: string;
+  run: () => Promise<void>;
+  success: string;
+  pendingKey?: string;
+  confirmed?: { host: string; offerId: string };
+}
+
+type Perform = (action: HostAction) => Promise<boolean>;
+const noJobs: Job[] = [];
+
 export function HostsScreen({ data, error, refresh }: Props) {
   const [adding, setAdding] = useState(false);
+  const [working, setWorking] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<{
+    text: string;
+    failed?: boolean;
+    reviewKeys?: boolean;
+    confirmed?: HostAction["confirmed"];
+  } | null>(null);
+  const [jobs, setJobs] = useState(noJobs);
+  const active = useRef(false);
+  const status = useRef<HTMLDivElement>(null);
+  const hasFollowup = data?.hosts.some(
+    (host) => host.takeover?.state === "done" && host.takeover.nameTaken.length > 0,
+  );
+  useEffect(() => {
+    if (data) pruneTakeoverFollowups(data.hosts);
+  }, [data]);
+  useEffect(() => {
+    if (!hasFollowup) return;
+    let current = true;
+    let loading = false;
+    const read = async () => {
+      if (loading || document.visibilityState !== "visible") return;
+      loading = true;
+      try {
+        const listed = await listJobs();
+        if (current) setJobs(listed);
+      } catch {
+        // Keep the previous job list when a read fails.
+      } finally {
+        loading = false;
+      }
+    };
+    void read();
+    const timer = window.setInterval(() => void read(), 5_000);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, [hasFollowup]);
+  useEffect(() => {
+    if (outcome) status.current?.focus();
+  }, [outcome]);
+
+  const perform: Perform = async (action) => {
+    if (active.current || (action.pendingKey && outcome?.reviewKeys)) return false;
+    active.current = true;
+    setWorking(action.id);
+    let next;
+    try {
+      await action.run();
+      next = { text: action.success, confirmed: action.confirmed };
+    } catch (e) {
+      const staleKey = action.pendingKey && e instanceof ApiError && e.kind === "unknown-host";
+      next = {
+        text: staleKey
+          ? `The key for ${action.pendingKey} is no longer waiting. If the host returns, compare its fingerprint again.`
+          : e instanceof ApiError
+            ? (hostErrorMessage(e.kind) ?? e.message)
+            : String(e),
+        failed: true,
+        reviewKeys: !!staleKey,
+      };
+    }
+    setOutcome(next);
+    await refresh();
+    active.current = false;
+    setWorking(null);
+    return !next.failed;
+  };
+
+  const confirmed = outcome?.confirmed;
+  const finished =
+    confirmed &&
+    data?.hosts.some(
+      ({ name, takeover }) =>
+        name === confirmed.host &&
+        takeover?.state === "done" &&
+        takeover.offerId === confirmed.offerId,
+    );
 
   return (
     <section className="screen hosts" aria-labelledby="hosts-title">
@@ -46,6 +144,34 @@ export function HostsScreen({ data, error, refresh }: Props) {
       ) : null}
       {!data && !error ? <p role="status">Reading hosts…</p> : null}
       {data && adding ? <AddHost hostKey={data.controllerHostKey} /> : null}
+      <div
+        ref={status}
+        tabIndex={-1}
+        role="status"
+        aria-atomic="true"
+        className={outcome ? `notice ${outcome.failed ? "notice-bad" : ""}` : undefined}
+      >
+        {outcome ? (
+          <p>
+            {finished
+              ? `${confirmed.host} joined. See the takeover on its host card.`
+              : outcome.text}
+          </p>
+        ) : null}
+      </div>
+      {outcome?.reviewKeys ? (
+        <button
+          type="button"
+          disabled={working !== null}
+          onClick={() =>
+            setOutcome({
+              text: "Pending keys can be reviewed again. Compare the fingerprint before approving.",
+            })
+          }
+        >
+          Review pending keys
+        </button>
+      ) : null}
       {data?.pending.length ? (
         <section className="host-section" aria-labelledby="waiting-hosts">
           <h2 id="waiting-hosts">Waiting for approval</h2>
@@ -55,7 +181,9 @@ export function HostsScreen({ data, error, refresh }: Props) {
                 key={pending.fingerprint}
                 pending={pending}
                 existing={data.hosts.find((host) => host.name === pending.name)}
-                refresh={refresh}
+                perform={perform}
+                working={working}
+                reviewKeys={outcome?.reviewKeys ?? false}
               />
             ))}
           </ul>
@@ -67,7 +195,14 @@ export function HostsScreen({ data, error, refresh }: Props) {
           {data.hosts.length ? (
             <ul className="ledger">
               {data.hosts.map((host) => (
-                <HostEntry key={host.name} host={host} hosts={data.hosts} refresh={refresh} />
+                <HostEntry
+                  key={host.name}
+                  host={host}
+                  hosts={data.hosts}
+                  jobs={jobs}
+                  perform={perform}
+                  working={working}
+                />
               ))}
             </ul>
           ) : (
@@ -83,7 +218,9 @@ function AddHost({ hostKey }: { hostKey: string }) {
   const [name, setName] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const validName = !name || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name);
-  const config = `controller:\n  address: ssh://controller.example:8022\n  host-key: ${JSON.stringify(hostKey)}${name && validName ? `\n  name: ${JSON.stringify(name)}` : ""}`;
+  const config =
+    agentConfiguration.replace("CONTROLLER_FINGERPRINT", () => JSON.stringify(hostKey)) +
+    (name && validName ? `  name: ${JSON.stringify(name)}\n` : "");
 
   async function copy() {
     try {
@@ -126,8 +263,9 @@ function AddHost({ hostKey }: { hostKey: string }) {
       <div className="field">
         <p>
           Copy this into Menagerie's configuration on the host. Set <code>agents.listen</code> on
-          the controller to enable the SSH listener. Use the name and port the host can reach on
-          your private network. If the address below has no port, the host uses port 22.
+          the controller to enable the SSH listener. Replace the example paths with the workspace
+          root and Wyrwood socket directory inside the host’s container. Use the controller name and
+          port the host can reach. If the address has no port, the host uses port 22.
         </p>
         <pre className="host-config mono">{config}</pre>
         <div className="form-actions">
@@ -138,8 +276,14 @@ function AddHost({ hostKey }: { hostKey: string }) {
         </div>
       </div>
       <p>
-        The host needs its own <code>workspace-root</code>. Sign-in is configured on the controller.
-        Start Menagerie on the host, then compare the fingerprint it logs with the one shown here.
+        If this host ran its own Menagerie, remove <code>oidc</code>, <code>listen</code>,{" "}
+        <code>agents</code>, <code>template-versions</code> and <code>alerts</code> from its
+        configuration before starting it as an agent.
+      </p>
+      <p>
+        The configuration shows the controller fingerprint. After starting Menagerie on the host,
+        compare the agent fingerprint in its log with the one under{" "}
+        <strong>Waiting for approval</strong>.
       </p>
     </section>
   );
@@ -148,27 +292,29 @@ function AddHost({ hostKey }: { hostKey: string }) {
 function PendingEntry({
   pending,
   existing,
-  refresh,
+  perform,
+  working,
+  reviewKeys,
 }: {
   pending: PendingHost;
   existing?: Host;
-  refresh: Props["refresh"];
+  perform: Perform;
+  working: string | null;
+  reviewKeys: boolean;
 }) {
-  const [working, setWorking] = useState<"approve" | "reject" | null>(null);
-  const [failure, setFailure] = useState("");
   const own = existing?.connected && existing.fingerprint === null;
-
-  async function decide(action: "approve" | "reject") {
-    setWorking(action);
-    setFailure("");
-    try {
-      await (action === "approve" ? approveHost : rejectHost)(pending.name, pending.fingerprint);
-    } catch (e) {
-      setFailure(e instanceof Error ? e.message : String(e));
-    } finally {
-      await refresh();
-      setWorking(null);
-    }
+  const id = (action: string) => `${action}:${pending.fingerprint}`;
+  function decide(action: "approve" | "reject") {
+    return perform({
+      id: id(action),
+      run: () =>
+        (action === "approve" ? approveHost : rejectHost)(pending.name, pending.fingerprint),
+      pendingKey: pending.name,
+      success:
+        action === "approve"
+          ? `Approved the key for ${pending.name}.`
+          : `Rejected the key for ${pending.name}.`,
+    });
   }
 
   return (
@@ -177,7 +323,7 @@ function PendingEntry({
         <div className="host-title">
           <h3 className="mono">{pending.name}</h3>
           <span className="status status-host-update">
-            {pending.replaces ? "Replacement key" : "New host"}
+            {pending.replaces ? "Name already in use" : "New host"}
           </span>
         </div>
         <p className="muted">Asked from {pending.address}</p>
@@ -187,29 +333,36 @@ function PendingEntry({
           host only when they match.
         </p>
         {pending.replaces ? (
-          <p>
-            {own
-              ? `The controller is using ${pending.name} as its own host and will refuse a replacement.`
-              : `Approving this key replaces the key for ${pending.name} and keeps its workspaces.`}
-          </p>
-        ) : null}
-        {failure ? (
-          <p className="form-error" role="alert">
-            {failure}
-          </p>
+          <>
+            <p>
+              {own
+                ? `The controller is using ${pending.name} as its own host and will refuse a replacement.`
+                : existing?.connected
+                  ? `Approving this key immediately disconnects the current host ${pending.name} and replaces its key. Its workspaces stay registered.`
+                  : `Approving this key retires the current key for ${pending.name}. Its workspaces stay registered.`}
+            </p>
+            <p>
+              If this is another machine, reject the key, set a different{" "}
+              <code>controller.name</code> on it and restart Menagerie there.
+            </p>
+          </>
         ) : null}
       </div>
       <div className="form-actions">
         <button
           type="button"
           className="primary"
-          disabled={working !== null}
+          disabled={working !== null || reviewKeys}
           onClick={() => void decide("approve")}
         >
-          {working === "approve" ? "Approving…" : "Approve host"}
+          {working === id("approve") ? "Approving…" : "Approve host"}
         </button>
-        <button type="button" disabled={working !== null} onClick={() => void decide("reject")}>
-          {working === "reject" ? "Rejecting…" : "Reject"}
+        <button
+          type="button"
+          disabled={working !== null || reviewKeys}
+          onClick={() => void decide("reject")}
+        >
+          {working === id("reject") ? "Rejecting…" : "Reject"}
         </button>
       </div>
     </li>
@@ -228,29 +381,27 @@ export function HostFact({ label, children }: { label: string; children: ReactNo
 function HostEntry({
   host,
   hosts,
-  refresh,
+  jobs,
+  perform,
+  working,
 }: {
   host: Host;
   hosts: Host[];
-  refresh: Props["refresh"];
+  jobs: Job[];
+  perform: Perform;
+  working: string | null;
 }) {
   const [removing, setRemoving] = useState(false);
-  const [working, setWorking] = useState(false);
-  const [failure, setFailure] = useState("");
   const own = host.connected && host.fingerprint === null;
+  const removingId = `remove:${host.name}`;
 
   async function remove() {
-    setWorking(true);
-    setFailure("");
-    try {
-      await removeHost(host.name);
-      setRemoving(false);
-    } catch (e) {
-      setFailure(e instanceof Error ? e.message : String(e));
-    } finally {
-      await refresh();
-      setWorking(false);
-    }
+    const removed = await perform({
+      id: removingId,
+      run: () => removeHost(host.name),
+      success: `Removed ${host.name}.`,
+    });
+    if (removed) setRemoving(false);
   }
 
   const credentials = host.credentials;
@@ -267,7 +418,12 @@ function HostEntry({
           <TakeoverStatus takeover={host.takeover} />
           {own ? <span className="muted">This Menagerie's own host</span> : null}
         </div>
-        {host.updateNeeded ? <p>Update Menagerie on this host to connect it again.</p> : null}
+        {host.updateNeeded ? (
+          <p>
+            This host and the controller run versions that cannot connect. Update whichever is
+            older.
+          </p>
+        ) : null}
         {!host.connected ? (
           <p>
             {host.reportedAt ? (
@@ -302,24 +458,30 @@ function HostEntry({
             key={host.takeover.offerId}
             host={host}
             takeover={host.takeover}
-            refresh={refresh}
+            perform={perform}
+            working={working}
           />
         ) : null}
-        {host.nameTaken.map((name) => (
-          <RemoveCopy
-            key={name}
-            name={name}
-            host={host}
-            holder={hosts.find((candidate) => candidate.workspaces.includes(name))}
-          />
-        ))}
         {host.takeover?.state === "done" ? (
-          <TakeoverReport
+          <TakeoverFollowup
             key={host.takeover.offerId}
             host={host}
             takeover={host.takeover}
             hosts={hosts}
+            jobs={jobs}
           />
+        ) : (
+          host.nameTaken.map((name) => (
+            <RemoveCopy
+              key={name}
+              name={name}
+              host={host}
+              holder={hosts.find((candidate) => candidate.workspaces.includes(name))}
+            />
+          ))
+        )}
+        {host.takeover?.state === "done" ? (
+          <TakeoverReport key={`report:${host.takeover.offerId}`} takeover={host.takeover} />
         ) : null}
         {removing ? (
           <div className="notice notice-warn" role="group" aria-label={`Remove ${host.name}`}>
@@ -328,33 +490,31 @@ function HostEntry({
             ) : (
               <p>Menagerie forgets this host and its key. To connect it again, approve its key.</p>
             )}
+            {host.nameTaken.length ? (
+              <p>
+                The folders {host.nameTaken.join(", ")} stay on {host.name}. Menagerie will not back
+                them up or offer to remove them here after you remove the host.
+              </p>
+            ) : null}
             <div className="form-actions">
               <button
                 type="button"
                 className="danger"
-                disabled={working}
+                disabled={working !== null}
                 onClick={() => void remove()}
               >
-                {working ? "Removing…" : "Remove host"}
+                {working === removingId ? "Removing…" : "Remove host"}
               </button>
               <button
                 type="button"
                 className="ghost"
                 autoFocus
-                disabled={working}
-                onClick={() => {
-                  setRemoving(false);
-                  setFailure("");
-                }}
+                disabled={working !== null}
+                onClick={() => setRemoving(false)}
               >
                 Keep host
               </button>
             </div>
-            {failure ? (
-              <p className="form-error" role="alert">
-                {failure}
-              </p>
-            ) : null}
           </div>
         ) : null}
       </div>
@@ -367,11 +527,17 @@ function HostEntry({
         {!own && !removing ? (
           <button
             type="button"
-            disabled={host.workspaces.length > 0 || host.nameTaken.length > 0}
+            disabled={host.workspaces.length > 0 || working !== null}
+            aria-describedby={host.workspaces.length ? `remove-${host.name}-help` : undefined}
             onClick={() => setRemoving(true)}
           >
             Remove host
           </button>
+        ) : null}
+        {!own && host.workspaces.length > 0 ? (
+          <p id={`remove-${host.name}-help`}>
+            Delete this host’s workspaces before removing the host.
+          </p>
         ) : null}
       </div>
     </li>

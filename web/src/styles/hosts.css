@@ -170,6 +170,11 @@
   overflow-wrap: anywhere;
 }
 
+.entry-host .status {
+  max-width: 100%;
+  white-space: normal;
+}
+
 .with-hosts .entry {
   grid-template-columns: minmax(9rem, 1.25fr) minmax(6rem, 0.65fr) minmax(8rem, 1fr) minmax(
       16rem,
@@ -194,6 +199,17 @@
 
 .host-picker {
   margin-block-end: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.host-picker .template-card,
+.host-picker .template-name {
+  min-width: 0;
+  white-space: normal;
+}
+
+.create .notice {
+  overflow-wrap: anywhere;
 }
 
 .host-choice-info {
@@ -234,6 +250,12 @@
   margin-block-start: 0.5rem;
 }
 
-.takeover-commits li {
-  margin-block-end: 0.5rem;
+.hosts [role="status"]:empty {
+  min-height: 0;
+  margin: 0;
+}
+
+.hosts .notice:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

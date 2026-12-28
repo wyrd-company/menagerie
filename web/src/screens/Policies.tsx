@@ -63,15 +63,14 @@ export function PoliciesScreen({ hosts }: { hosts?: Host[] }) {
       setSaving(false);
     }
   }
-  const grantMessage = !hosts
-    ? "Could not read a Wyrwood grant."
-    : hosts.length === 0
+  const grantMessage =
+    hosts?.length === 0
       ? "Approve a host to manage policies."
-      : hosts.every((host) => !host.connected)
+      : hosts?.every((host) => !host.connected)
         ? "All hosts are away. You can manage policies when a host returns."
         : data?.unavailableOn.length
           ? "Could not read a Wyrwood grant."
-          : "No connected host reported a Wyrwood grant.";
+          : null;
   const toggle = (names: string[], name: string) =>
     names.includes(name) ? names.filter((p) => p !== name) : [...names, name];
   return (
@@ -90,13 +89,30 @@ export function PoliciesScreen({ hosts }: { hosts?: Host[] }) {
       ) : null}
       {data?.grant === null || data?.unavailableOn.length ? (
         <div className="notice notice-warn">
-          {data.grant === null ? <p>{grantMessage}</p> : null}
+          {data.grant === null ? (
+            grantMessage ? (
+              <p>{grantMessage}</p>
+            ) : (
+              <p>
+                Configure <code>provisioning.wyrwood</code>
+                {hosts && hosts.length > 1
+                  ? ` on ${hosts
+                      .filter((host) => host.connected)
+                      .map((host) => host.name)
+                      .join(", ")}`
+                  : ""}{" "}
+                to manage policies.
+              </p>
+            )
+          ) : null}
           {data.unavailableOn.length ? (
             <p>Did not answer the policy check: {data.unavailableOn.join(", ")}.</p>
           ) : null}
-          <button type="button" onClick={() => void load()}>
-            Reload policies
-          </button>
+          {grantMessage || data.unavailableOn.length ? (
+            <button type="button" onClick={() => void load()}>
+              Reload policies
+            </button>
+          ) : null}
         </div>
       ) : null}
       {data && draft ? (
@@ -129,10 +145,11 @@ export function PoliciesScreen({ hosts }: { hosts?: Host[] }) {
                       Required
                     </label>
                     <span className="policy-scope">
-                      {policy.inGrant ? "Inside grant" : "Outside grant"}
-                      {policy.notGrantedOn.length ? (
-                        <small> Outside grant on {policy.notGrantedOn.join(", ")}.</small>
-                      ) : null}
+                      {hosts && hosts.length > 1 && policy.notGrantedOn.length
+                        ? `Outside grant on ${policy.notGrantedOn.join(", ")}.`
+                        : policy.inGrant
+                          ? "Inside grant"
+                          : "Outside grant"}
                     </span>
                   </div>
                 ))

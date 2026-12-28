@@ -51,7 +51,7 @@ test("approves the fingerprint, takes over, creates on that host and removes its
   expect((await confirmation).postDataJSON()).toMatchObject({ nameTaken: ["shared"] });
   const report = incoming.getByText(/What came with this host/);
   await expect(report).toBeVisible({ timeout: 90_000 });
-  await report.click();
+  await expect(incoming.locator("details")).not.toHaveAttribute("open");
   const commit = incoming.getByRole("button", { name: "Commit shared", exact: true });
   await expect(commit).toBeEnabled({ timeout: 90_000 });
 
@@ -77,7 +77,6 @@ test("approves the fingerprint, takes over, creates on that host and removes its
   await finished(page, /Create browser-workspace/);
 
   await hostsLink(page).click();
-  await incoming.getByText(/What came with this host/).click();
   await incoming.getByRole("button", { name: "Commit shared", exact: true }).click();
   await finished(page, /Commit shared/);
   const jobId = new URL(page.url()).searchParams.get("job");
@@ -85,6 +84,8 @@ test("approves the fingerprint, takes over, creates on that host and removes its
   expect(job).toMatchObject({ operation: "commit", workspace: "shared", host: info.keeping });
 
   await hostsLink(page).click();
+  await expect(incoming.getByRole("button", { name: "Remove copy" })).toBeEnabled();
+  await expect(incoming.getByRole("button", { name: "Commit shared", exact: true })).toHaveCount(0);
   await incoming.getByRole("button", { name: "Remove copy" }).click();
   await incoming.getByRole("textbox", { name: "Type the folder name" }).fill("shared");
   const removal = page.waitForRequest(

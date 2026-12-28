@@ -1,5 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { Host, Hosts, Workspace } from "../../src/api/types.ts";
+import type {
+  BackupRepository,
+  Host,
+  Hosts,
+  Job,
+  Policies,
+  Template,
+  Workspace,
+} from "../../src/api/types.ts";
 import { expectNoHorizontalScroll, reset, shot } from "./support.ts";
 
 const office: Host = {
@@ -78,6 +86,14 @@ async function severalHosts(page: Page) {
 
 test.beforeEach(async ({ request }) => reset(request));
 
+function holdReply() {
+  let release = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 test("one host keeps the workspace list and create form free of host choices", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("list", { name: "Workspaces" })).toBeVisible();
@@ -114,6 +130,16 @@ test("groups by host first, remembers By name, and filters by host", async ({ pa
     "sample-gone",
     "sample-slow",
   ]);
+  const updateRow = page
+    .getByRole("list", { name: "Workspaces", exact: true })
+    .getByRole("listitem")
+    .filter({ hasText: "sample-beta" });
+  for (const width of [1100, 1280, 1360, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    const badge = await updateRow.getByText("Needs an update").boundingBox();
+    const state = await updateRow.locator(".entry-state").boundingBox();
+    expect(badge!.x + badge!.width).toBeLessThan(state!.x);
+  }
   await page.getByRole("combobox", { name: "Host" }).selectOption("build");
   await expect(rows).toHaveText(["sample-gamma"]);
   await byHost.click();
@@ -121,24 +147,25 @@ test("groups by host first, remembers By name, and filters by host", async ({ pa
   await expect(page.getByRole("combobox", { name: "Host" })).toHaveCount(0);
 });
 
-test("a host link selects its architecture and waits for credentials before showing choices", async ({
+test("a host link selects its architecture and checks choices again after credentials arrive", async ({
   page,
 }) => {
   await severalHosts(page);
   let read = false;
+  const checking = holdReply();
   await page.route("**/api/credentials", async (route) => {
+    await checking.promise;
     read = true;
     await route.continue();
   });
   await page.route("**/api/templates", async (route) => {
-    expect(read).toBe(true);
     const response = await route.fetch();
     const { templates } = await response.json();
     await route.fulfill({
       json: {
         templates: templates.map((template: { id: string }) => ({
           ...template,
-          unusableOn: template.id === "sample-kit" ? ["build"] : [],
+          unusableOn: read && template.id === "sample-kit" ? ["build"] : [],
         })),
       },
     });
@@ -153,9 +180,334 @@ test("a host link selects its architecture and waits for credentials before show
   const hosts = page.getByRole("group", { name: "Host", exact: true });
   await expect(hosts.getByRole("radio", { name: /build.*arm64/ })).toBeChecked();
   await expect(hosts.getByRole("radio", { name: /remote.*Needs an update/ })).toBeDisabled();
+  const sample = page
+    .getByRole("group", { name: /^Template/ })
+    .getByRole("radio", { name: /Sample kit/i });
+  await expect(sample).toBeVisible();
+  checking.release();
+  await expect(sample).toHaveCount(0);
+});
+
+for (const [route, text] of [
+  ["/templates", "Sample kit"],
+  ["/backup-repositories", "Example backups"],
+  ["/create", "Sample kit"],
+] as const) {
+  test(`${route} shows the one-host catalog before the credential check replies`, async ({
+    page,
+  }) => {
+    const checked = holdReply();
+    await page.route("**/api/credentials", async (request) => {
+      await checked.promise;
+      await request.continue();
+    });
+    try {
+      await page.goto(route);
+      await expect(page.getByText(text, { exact: true })).toBeVisible({ timeout: 3_000 });
+      if (route === "/create") {
+        await expect(page.getByRole("button", { name: "Begin interview" })).toBeEnabled();
+        await expect(page.getByRole("group", { name: "Host", exact: true })).toHaveCount(0);
+      }
+    } finally {
+      checked.release();
+    }
+  });
+}
+
+test("the single-host create holds its choices across an away report", async ({ page }) => {
+  let connected = true;
+  await page.clock.install();
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({
+      json: {
+        ...data,
+        pending: [],
+        hosts: [{ ...office, connected }],
+      },
+    }),
+  );
+  await page.goto("/create");
+  const template = page.getByRole("radio", { name: /sample kit/i });
+  const policy = page.getByRole("checkbox", { name: /^workspace/ });
+  const name = page.getByLabel("Workspace name");
+  await template.check();
+  await policy.check();
+  await name.fill("stay");
+  connected = false;
+  await page.clock.runFor(5_100);
+  await expect(page.getByText("office is away. You can continue when it returns.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Begin interview" })).toBeDisabled();
+  await expect(template).toBeChecked();
+  await expect(policy).toBeChecked();
+  await expect(name).toHaveValue("stay");
+  connected = true;
+  await page.clock.runFor(5_100);
+  await expect(page.getByRole("button", { name: "Begin interview" })).toBeEnabled();
+  await expect(template).toBeChecked();
+  await expect(policy).toBeChecked();
+});
+
+test("changing the host keeps usable choices and explains each unavailable choice", async ({
+  page,
+}) => {
+  await severalHosts(page);
+  await page.route("**/api/templates", async (route) => {
+    const response = await route.fetch();
+    const { templates } = (await response.json()) as { templates: Template[] };
+    const kit = templates.find((item) => item.id === "sample-kit")!;
+    await route.fulfill({
+      json: {
+        templates: [
+          { ...kit, unusableOn: ["build"] },
+          { ...kit, id: "both", name: "Shared kit" },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/backup-repositories", async (route) => {
+    const response = await route.fetch();
+    const { backupRepositories } = (await response.json()) as {
+      backupRepositories: BackupRepository[];
+    };
+    const backup = backupRepositories[0]!;
+    await route.fulfill({
+      json: {
+        backupRepositories: [
+          { ...backup, unusableOn: ["build"] },
+          { ...backup, id: "both", name: "Shared backups" },
+        ],
+      },
+    });
+  });
+  await page.route("**/api/policies", async (route) => {
+    const response = await route.fetch();
+    const policies = (await response.json()) as Policies;
+    await route.fulfill({
+      json: {
+        ...policies,
+        policies: policies.policies.map((item) => ({
+          ...item,
+          notGrantedOn: item.name === "bob-ssh" ? ["build"] : [],
+        })),
+      },
+    });
+  });
+  await page.goto("/create");
+  const officeOption = page.getByRole("radio", { name: /office.*amd64/ });
+  const buildOption = page.getByRole("radio", { name: /build.*arm64/ });
+  await officeOption.check();
+  await page.getByRole("radio", { name: /Sample kit/i }).check();
+  await page.getByRole("radio", { name: /Example backups/i }).check();
+  await page.getByRole("checkbox", { name: /^workspace/ }).check();
+  await page.getByRole("checkbox", { name: /^bob-ssh/ }).check();
+  await page.getByLabel("Workspace name").fill("carry-me");
+  await buildOption.check();
+  await expect(page.getByText(/Sample kit \(template credential missing\)/)).toContainText(
+    "Example backups (backup repository credential missing)",
+  );
+  await expect(page.getByText(/bob-ssh \(outside the policy grant\)/)).toBeVisible();
+  await expect(page.getByText(/1 template is hidden/)).toBeVisible();
+  await expect(page.getByText(/1 backup repository is hidden/)).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /^workspace/ })).toBeChecked();
+  await page.getByRole("radio", { name: /Shared kit/ }).check();
+  await officeOption.check();
+  await expect(page.getByRole("radio", { name: /Shared kit/ })).toBeChecked();
+  await expect(page.getByRole("radio", { name: /Shared backups/ })).toBeChecked();
+  await expect(page.getByRole("radio", { name: /Sample kit/i })).not.toBeChecked();
+  await expect(page.getByLabel("Workspace name")).toHaveValue("carry-me");
+});
+
+test("the workspace register refreshes when an approved host reports new workspaces or reconnects", async ({
+  page,
+}) => {
+  let joining: Host = { ...build, workspaces: [] };
+  let returning: Host = { ...remote, updateNeeded: false };
+  await page.clock.install();
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({
+      json: {
+        ...data,
+        hosts: [office, joining, returning],
+      },
+    }),
+  );
+  await page.route("**/api/workspaces", async (route) => {
+    const response = await route.fetch();
+    const { workspaces } = (await response.json()) as { workspaces: Workspace[] };
+    const rows = workspaces.flatMap((workspace) =>
+      workspace.name === "sample-gamma"
+        ? joining.workspaces.length
+          ? [{ ...workspace, host: joining }]
+          : []
+        : workspace.name === "sample-beta"
+          ? [{ ...workspace, host: returning, state: returning.connected ? "stopped" : "running" }]
+          : [{ ...workspace, host: office }],
+    );
+    await route.fulfill({ json: { workspaces: rows } });
+  });
+  await page.goto("/");
+  const buildGroup = page.getByRole("region", { name: "build", exact: true });
+  await expect(buildGroup).toContainText("No workspaces on this host.");
+  joining = { ...build };
+  await page.clock.runFor(5_100);
+  await expect(buildGroup.getByRole("heading", { name: "sample-gamma" })).toBeVisible();
+  returning = { ...returning, connected: true };
+  await page.clock.runFor(5_100);
+  const row = page.getByRole("list", { name: "Workspaces on remote" }).getByRole("listitem");
+  await expect(row.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
+});
+
+test("the register explains no approved host and an empty alphabetical view", async ({ page }) => {
+  let hosts: Host[] = [];
+  await page.route("**/api/hosts", (route) => route.fulfill({ json: { ...data, hosts } }));
+  await page.route("**/api/workspaces", (route) => route.fulfill({ json: { workspaces: [] } }));
+  await page.goto("/");
+  await expect(page.getByText("No approved hosts.", { exact: false })).toBeVisible();
   await expect(
-    page.getByRole("group", { name: /^Template/ }).getByRole("radio", { name: /Sample kit/i }),
-  ).toHaveCount(0);
+    page.getByRole("link", { name: "Go to Hosts (2 waiting for approval)" }),
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Create the first workspace" })).toHaveCount(0);
+  hosts = [office, build];
+  await page.reload();
+  await page.getByRole("button", { name: "By name" }).click();
+  await expect(page.getByText("No workspaces on any host yet.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link", { name: "Create the first workspace" })).toBeVisible();
+});
+
+test("the register reports a failed host read, retries, and keeps the filter when opening a job", async ({
+  page,
+}) => {
+  await severalHosts(page);
+  await page.route("**/api/jobs", (route) =>
+    route.fulfill({
+      json: {
+        jobs: [
+          {
+            jobId: "recent-job",
+            host: "office",
+            workspace: "sample-alpha",
+            operation: "start",
+            state: "succeeded",
+            phase: "",
+            createdAt: "2026-12-28T09:00:00Z",
+            finishedAt: "2026-12-28T09:01:00Z",
+            lastEventId: 1,
+            error: null,
+            deadline: null,
+            limit: null,
+          } satisfies Job,
+        ],
+      },
+    }),
+  );
+  let fail = false;
+  await page.route("**/api/hosts", (route) =>
+    fail
+      ? route.fulfill({ status: 503, json: { error: { kind: "failed", message: "Unavailable" } } })
+      : route.fulfill({ json: data }),
+  );
+  await page.goto("/?host=build");
+  await expect(page.getByRole("combobox", { name: "Host" })).toHaveValue("build");
+  fail = true;
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("alert")).toHaveText(/Host details may be out of date/);
+  fail = false;
+  await page.getByRole("button", { name: "Retry hosts" }).click();
+  await expect(page.getByRole("button", { name: "Retry hosts" })).toHaveCount(0);
+  const recent = page.getByRole("region", { name: "Recent jobs" });
+  await expect(recent.getByRole("link").first()).toHaveAttribute("href", /[?&]host=build/);
+  await recent.getByRole("link").first().click();
+  await expect(page.getByRole("combobox", { name: "Host" })).toHaveValue("build");
+});
+
+test("a slow host response is still shown", async ({ page }) => {
+  const slow = holdReply();
+  await page.clock.install();
+  await page.route("**/api/hosts", async (route) => {
+    await slow.promise;
+    await route.fulfill({ json: data });
+  });
+  try {
+    await page.goto("/hosts");
+    await page.clock.runFor(11_000);
+    await expect(page.getByText("Reading hosts…")).toBeVisible();
+  } finally {
+    slow.release();
+  }
+  await expect(page.getByText("SHA256:sample-spare")).toBeVisible();
+});
+
+test("long host names wrap in the create form", async ({ page }) => {
+  const name = "a".repeat(121);
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({
+      json: {
+        ...data,
+        hosts: [office, { ...build, name }],
+      },
+    }),
+  );
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 840 });
+    await page.goto("/create");
+    await expect(page.getByText(name, { exact: true })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+  }
+});
+
+test("the alphabetical list marks a joining workspace and an away workspace that never reported", async ({
+  page,
+}) => {
+  const newcomer: Host = {
+    ...build,
+    takeover: {
+      state: "waiting",
+      offerId: "new-offer",
+      brings: { workspaces: [], templates: [], backupRepositories: [], policySettings: false },
+      nameTaken: [],
+      confirmed: false,
+      lacksCredentials: [],
+      problem: null,
+    },
+  };
+  const neverReported = { ...away, reportedAt: null };
+  await severalHosts(page);
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({
+      json: {
+        ...data,
+        hosts: [office, newcomer, neverReported],
+      },
+    }),
+  );
+  await page.route("**/api/workspaces", async (route) => {
+    const response = await route.fetch();
+    const { workspaces } = (await response.json()) as { workspaces: Workspace[] };
+    await route.fulfill({
+      json: {
+        workspaces: workspaces.map((workspace) => ({
+          ...workspace,
+          host:
+            workspace.name === "sample-gamma"
+              ? newcomer
+              : workspace.name === "sample-broken"
+                ? neverReported
+                : office,
+        })),
+      },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "By name" }).click();
+  const rows = page.getByRole("list", { name: "Workspaces", exact: true }).getByRole("listitem");
+  const joining = rows.filter({ hasText: "sample-gamma" });
+  await expect(joining.getByText("Waiting to join", { exact: true })).toBeVisible();
+  await expect(joining.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+  const noReport = rows.filter({ hasText: "sample-broken" });
+  await expect(noReport.getByText("No report yet", { exact: true })).toBeVisible();
+  await expect(noReport.getByText(/Last report:/)).toHaveCount(0);
 });
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -279,7 +631,6 @@ for (const colorScheme of ["light", "dark"] as const) {
       const finished = page
         .getByRole("region", { name: "Approved" })
         .getByRole("listitem", { name: "build" });
-      await finished.getByText(/What came with this host/).click();
       const commit = finished.getByRole("button", { name: "Commit sample-alpha" });
       await expect(commit).toBeDisabled();
       await expect(finished.getByText("Waiting for build to report once more.")).toBeVisible();
@@ -298,6 +649,119 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(finished.getByRole("button", { name: "Delete this copy" })).toBeDisabled();
       await expectNoHorizontalScroll(page);
       await finished.screenshot({ path: `evidence/screenshots/remove-copy-${suffix}.png` });
+    });
+  }
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  for (const width of [1360, 390]) {
+    test(`credentials and policy states at ${width}px in ${colorScheme}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme });
+      const capture = async (stem: string) => {
+        await expectNoHorizontalScroll(page);
+        await shot(page, `${stem}-${width}-${colorScheme}`);
+      };
+      let hosts = data.hosts;
+      let grant: "full" | "none" = "full";
+      let scope = ["build"];
+      let unavailable = ["office"];
+      await page.route("**/api/hosts", (route) => route.fulfill({ json: { ...data, hosts } }));
+      await page.route("**/api/credentials", (route) =>
+        route.fulfill({
+          json: {
+            githubApps: [],
+            sshKeys: [],
+            unavailableOn: unavailable,
+          },
+        }),
+      );
+      await page.route("**/api/templates", async (route) => {
+        const response = await route.fetch();
+        const { templates } = (await response.json()) as { templates: Template[] };
+        await route.fulfill({
+          json: {
+            templates: templates.map((template, index) =>
+              index === 0 ? { ...template, unusableOn: ["build", "office"] } : template,
+            ),
+          },
+        });
+      });
+      await page.route("**/api/backup-repositories", async (route) => {
+        const response = await route.fetch();
+        const { backupRepositories } = (await response.json()) as {
+          backupRepositories: BackupRepository[];
+        };
+        const backup = backupRepositories[0]!;
+        await route.fulfill({
+          json: {
+            backupRepositories: [
+              { ...backup, unusableOn: ["build", "office"] },
+              { ...backup, id: "studio-backups", name: "Studio backups", unusableOn: [] },
+            ],
+          },
+        });
+      });
+      await page.route("**/api/policies", async (route) => {
+        const response = await route.fetch();
+        const policies = (await response.json()) as Policies;
+        await route.fulfill({
+          json: {
+            ...policies,
+            grant: grant === "none" ? null : policies.grant,
+            unavailableOn: unavailable,
+            policies: policies.policies.map((policy, index) =>
+              index === 0 ? { ...policy, notGrantedOn: scope } : policy,
+            ),
+          },
+        });
+      });
+      await page.goto("/templates");
+      await expect(page.getByText("Missing credential on build.")).toBeVisible();
+      await expect(page.getByText("Did not answer the credential check: office.")).toBeVisible();
+      await capture("templates-credentials");
+      await page.goto("/backup-repositories");
+      await expect(page.getByText("Missing credential on build.")).toBeVisible();
+      await expect(page.getByText("Did not answer the credential check: office.")).toBeVisible();
+      await capture("backups-credentials");
+      await page.goto("/create?host=build");
+      await expect(page.getByText(/1 template is hidden/)).toBeVisible();
+      await expect(page.getByText(/1 backup repository is hidden/)).toBeVisible();
+      await capture("create-host-selected");
+      await page.goto("/create?host=office");
+      await expect(page.getByText("office did not answer the credential check.")).toBeVisible();
+      await expect(page.getByRole("radio", { name: /Sample kit/ })).toBeVisible();
+      await capture("create-host-unanswered");
+      await page.goto("/create?host=away");
+      await expect(page.getByText("away is away. You can continue when it returns.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Begin interview" })).toBeDisabled();
+      await capture("create-host-away");
+      await page.goto("/policies");
+      await expect(page.getByText("Did not answer the policy check: office.")).toBeVisible();
+      await expect(page.getByText("Outside grant on build.", { exact: true })).toBeVisible();
+      await capture("policies-unanswered");
+      grant = "none";
+      unavailable = [];
+      scope = [];
+      hosts = [away, remote];
+      await page.reload();
+      await expect(page.getByText(/All hosts are away/)).toBeVisible();
+      await capture("policies-hosts-away");
+      hosts = [office];
+      await page.reload();
+      const instruction = page.getByText("provisioning.wyrwood", { exact: true });
+      await expect(instruction).toBeVisible();
+      await expect(instruction.locator("..")).toHaveText(
+        "Configure provisioning.wyrwood to manage policies.",
+      );
+      await expect(page.getByRole("button", { name: "Reload policies" })).toHaveCount(0);
+      await capture("policies-no-grant");
+      hosts = [office, build, away];
+      await page.reload();
+      await expect(instruction.locator("..")).toHaveText(
+        "Configure provisioning.wyrwood on office, build to manage policies.",
+      );
+      await capture("policies-no-grant-several");
     });
   }
 }

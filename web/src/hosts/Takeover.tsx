@@ -1,10 +1,11 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, confirmTakeover, startJob } from "../api/client.ts";
-import type { Host, Takeover, TakeoverContents, TakenName } from "../api/types.ts";
+import type { Host, Job, Takeover, TakeoverContents, TakenName } from "../api/types.ts";
 import { navigate, paths } from "../router.ts";
 import { Link } from "../ui/Link.tsx";
 import { hostErrorMessage } from "./hostErrors.ts";
 import { ReportTime, hostCanWork } from "./HostStatus.tsx";
+import type { HostAction } from "../screens/Hosts.tsx";
 
 type Waiting = Extract<Takeover, { state: "waiting" }>;
 type Done = Extract<Takeover, { state: "done" }>;
@@ -31,54 +32,71 @@ function Contents({ contents, policyText }: { contents: TakeoverContents; policy
 export function TakeoverWaiting({
   host,
   takeover,
-  refresh,
+  perform,
+  working,
 }: {
   host: Host;
   takeover: Waiting;
-  refresh: () => Promise<void>;
+  perform: (action: HostAction) => Promise<boolean>;
+  working: string | null;
 }) {
-  const [submitting, setSubmitting] = useState(false);
-  const [failure, setFailure] = useState("");
-  const inFlight = useRef(false);
   const nameTaken = takeover.nameTaken;
+  const [seen, setSeen] = useState(() => nameTaken.map(({ name }) => name));
+  const added = nameTaken.filter(({ name }) => !seen.includes(name));
   const needsConfirmation = nameTaken.length > 0 && !takeover.confirmed;
+  const id = `takeover:${takeover.offerId}`;
 
-  async function confirm() {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setSubmitting(true);
-    setFailure("");
-    try {
-      await confirmTakeover(
-        host.name,
-        takeover.offerId,
-        nameTaken.map((taken) => taken.name),
-      );
-    } catch (e) {
-      setFailure(e instanceof ApiError ? (hostErrorMessage(e.kind) ?? e.message) : String(e));
-    } finally {
-      await refresh();
-      inFlight.current = false;
-      setSubmitting(false);
-    }
+  function confirm() {
+    if (added.length) return;
+    void perform({
+      id,
+      run: () =>
+        confirmTakeover(
+          host.name,
+          takeover.offerId,
+          nameTaken.map((taken) => taken.name),
+        ),
+      success: `Names confirmed for ${host.name}. Waiting for this host to join.`,
+      confirmed: { host: host.name, offerId: takeover.offerId },
+    });
   }
 
   return (
     <div className="notice notice-warn takeover">
       <h4>This host was a Menagerie of its own</h4>
       <p>It is waiting to join. Its workspaces keep running and backing up as before.</p>
+      <p>
+        <strong>What this host brings</strong>
+      </p>
       <Contents contents={takeover.brings} policyText="This host brings its policy settings." />
       {nameTaken.length ? (
         <>
-          <p>These folders stay on {host.name}. Their backups stop when the takeover finishes.</p>
+          <p>
+            <strong>Folders whose backups will stop</strong>
+          </p>
           <ul>
-            {nameTaken.map(({ name, host }) => (
+            {nameTaken.map(({ name, host: keeping }) => (
               <li key={name}>
-                After the takeover, run Commit once on <span className="mono">{name}</span> on{" "}
-                {host} so that its backup is its own again.
+                {!seen.includes(name) ? <strong>Newly taken. </strong> : null}
+                <span className="mono">{name}</span> on {host.name} stays there and stops backing up
+                when the takeover finishes. The workspace on {keeping} keeps the name.
               </li>
             ))}
           </ul>
+          <p>
+            After the takeover, this host’s card will offer Commit on each workspace that kept its
+            name. Run it so each workspace has its own backup again.
+          </p>
+          <div role="status" aria-atomic="true">
+            {added.length ? (
+              <p>More names are taken. Read the marked folders before confirming.</p>
+            ) : null}
+          </div>
+          {added.length ? (
+            <button type="button" onClick={() => setSeen(nameTaken.map(({ name }) => name))}>
+              I’ve read the updated list
+            </button>
+          ) : null}
         </>
       ) : null}
       {takeover.lacksCredentials.length ? (
@@ -100,22 +118,20 @@ export function TakeoverWaiting({
         </>
       ) : null}
       {takeover.problem ? (
-        <p>Waiting to check this host's credentials. {takeover.problem}</p>
+        <div>
+          <p>Waiting to check this host's credentials.</p>
+          <p>{takeover.problem.charAt(0).toUpperCase() + takeover.problem.slice(1)}</p>
+        </div>
       ) : null}
       {!host.connected ? <p>The takeover can finish when this host connects again.</p> : null}
-      {failure ? (
-        <p role="alert" className="form-error">
-          {failure}
-        </p>
-      ) : null}
       {needsConfirmation ? (
         <button
           type="button"
           className="primary"
-          disabled={submitting}
-          onClick={() => void confirm()}
+          disabled={working !== null || added.length > 0}
+          onClick={confirm}
         >
-          {submitting ? "Confirming…" : "Take over the rest"}
+          {working === id ? "Confirming…" : "Take over the rest"}
         </button>
       ) : (
         <p role="status">
@@ -128,26 +144,20 @@ export function TakeoverWaiting({
   );
 }
 
-function reportedAfter(host: Host, report: Done) {
-  // The host sends its first inventory after backups of the taken names stop.
-  if (host.reportedAt === null) return false;
-  const delta = Date.parse(host.reportedAt) - Date.parse(report.at);
+function laterThan(at: string, since: string) {
+  const delta = Date.parse(at) - Date.parse(since);
   // Go sends nanosecond precision, while Date.parse drops digits after milliseconds.
   const fraction = (timestamp: string) =>
     (timestamp.match(/\.\d{3}(\d+)/)?.[1] ?? "").padEnd(6, "0");
-  return delta > 0 || (delta === 0 && fraction(host.reportedAt) > fraction(report.at));
+  return delta > 0 || (delta === 0 && fraction(at) > fraction(since));
 }
 
-export function TakeoverReport({
-  host,
-  takeover,
-  hosts,
-}: {
-  host: Host;
-  takeover: Done;
-  hosts: Host[];
-}) {
-  const reported = reportedAfter(host, takeover);
+function reportedAfter(host: Host, report: Done) {
+  // The host sends its first inventory after backups of the taken names stop.
+  return host.reportedAt !== null && laterThan(host.reportedAt, report.at);
+}
+
+export function TakeoverReport({ takeover }: { takeover: Done }) {
   return (
     <details className="takeover-report">
       <summary>
@@ -173,26 +183,14 @@ export function TakeoverReport({
           <>
             <h4>Workspaces that kept their names</h4>
             <p>
-              Run Commit once on each workspace below so its backup branch holds the files from the
-              host that kept the name.
+              A Commit on each workspace below restores the backup to the workspace that kept the
+              name. Any Commit still needed is offered on this host’s card.
             </p>
-            {!reported ? (
-              <p role="status">
-                {host.connected
-                  ? `Waiting for ${host.name} to report once more.`
-                  : `Waiting for ${host.name} to connect and report again.`}
-              </p>
-            ) : null}
-            <ul className="takeover-commits">
-              {takeover.nameTaken.map((taken) => (
-                <CommitWorkspace
-                  key={taken.name}
-                  taken={taken}
-                  holder={hosts.find(
-                    (host) => host.name === taken.host && host.workspaces.includes(taken.name),
-                  )}
-                  reported={reported}
-                />
+            <ul>
+              {takeover.nameTaken.map(({ name, host }) => (
+                <li key={name}>
+                  <span className="mono">{name}</span> on {host}
+                </li>
               ))}
             </ul>
           </>
@@ -211,28 +209,167 @@ export function TakeoverReport({
   );
 }
 
+interface RememberedCommits {
+  reportedAt: string | null;
+  handled: string[];
+  started: { name: string; jobId: string }[];
+}
+
+const prefix = "menagerie.takeover.";
+const visitCommits = new Map<string, RememberedCommits>();
+
+function loadCommits(key: string): RememberedCommits {
+  const inMemory = visitCommits.get(key);
+  if (inMemory) return inMemory;
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved) return JSON.parse(saved) as RememberedCommits;
+  } catch {
+    // Keep the per-visit state when the browser does not provide storage.
+  }
+  return { reportedAt: null, handled: [], started: [] };
+}
+
+function saveCommits(key: string, value: RememberedCommits) {
+  visitCommits.set(key, value);
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // The in-memory state still applies for this visit.
+  }
+}
+
+export function pruneTakeoverFollowups(hosts: Host[]) {
+  const active = new Set(
+    hosts.flatMap((host) => (host.takeover ? [prefix + host.takeover.offerId] : [])),
+  );
+  for (const key of visitCommits.keys()) {
+    if (!active.has(key)) visitCommits.delete(key);
+  }
+  try {
+    for (let index = localStorage.length - 1; index >= 0; index--) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(prefix) && !active.has(key)) localStorage.removeItem(key);
+    }
+  } catch {
+    // There is no persisted state to prune when storage is unavailable.
+  }
+}
+
+export function TakeoverFollowup({
+  host,
+  takeover,
+  hosts,
+  jobs,
+}: {
+  host: Host;
+  takeover: Done;
+  hosts: Host[];
+  jobs: Job[];
+}) {
+  const key = prefix + takeover.offerId;
+  const [remembered, setRemembered] = useState(() => loadCommits(key));
+  const reported = reportedAfter(host, takeover);
+  // Keep the first report we see for this offer. A later inventory cannot undo a successful Commit.
+  const reportedAt = remembered.reportedAt ?? (reported ? host.reportedAt : null);
+  const handled = new Set(remembered.handled);
+  for (const taken of takeover.nameTaken) {
+    if (
+      jobs.some(
+        (job) =>
+          job.operation === "commit" &&
+          job.state === "succeeded" &&
+          job.host === taken.host &&
+          job.workspace === taken.name &&
+          (remembered.started.some(
+            (entry) => entry.name === taken.name && entry.jobId === job.jobId,
+          ) ||
+            (reportedAt !== null && laterThan(job.createdAt, reportedAt))),
+      )
+    )
+      handled.add(taken.name);
+  }
+  if (reportedAt !== remembered.reportedAt || handled.size !== remembered.handled.length) {
+    setRemembered({ ...remembered, reportedAt, handled: [...handled] });
+  }
+  useEffect(() => {
+    saveCommits(key, remembered);
+  }, [key, remembered]);
+
+  const names = new Set([...host.nameTaken, ...takeover.nameTaken.map(({ name }) => name)]);
+  return [...names].map((name) => {
+    const taken = takeover.nameTaken.find((entry) => entry.name === name);
+    const holder = hosts.find((candidate) => candidate.workspaces.includes(name));
+    const followup =
+      taken && !handled.has(name) ? (
+        <CommitWorkspace
+          taken={taken}
+          joining={host}
+          holder={holder?.name === taken.host ? holder : undefined}
+          reported={reported}
+          dismiss={() => setRemembered({ ...remembered, handled: [...handled, name] })}
+          onStarted={(jobId) =>
+            saveCommits(key, {
+              ...remembered,
+              started: [
+                ...remembered.started.filter((entry) => entry.name !== name),
+                { name, jobId },
+              ],
+            })
+          }
+        />
+      ) : null;
+    return host.nameTaken.includes(name) ? (
+      <RemoveCopy key={name} name={name} host={host} holder={holder}>
+        {followup}
+      </RemoveCopy>
+    ) : followup ? (
+      <div className="notice notice-warn takeover" key={name}>
+        {followup}
+      </div>
+    ) : null;
+  });
+}
+
 function CommitWorkspace({
   taken,
+  joining,
   holder,
   reported,
+  dismiss,
+  onStarted,
 }: {
   taken: TakenName;
+  joining: Host;
   holder?: Host;
   reported: boolean;
+  dismiss: () => void;
+  onStarted: (jobId: string) => void;
 }) {
   const { working, error, run } = useHostJob();
   return (
-    <li>
+    <div className="takeover">
+      <p>
+        Run Commit on <span className="mono">{taken.name}</span> on {taken.host} so its backup holds
+        its own files again after {joining.name} joins.
+      </p>
+      {!reported ? (
+        <p role="status">
+          {joining.connected
+            ? `Waiting for ${joining.name} to report once more.`
+            : `Waiting for ${joining.name} to connect and report again.`}
+        </p>
+      ) : null}
       <div className="form-actions">
-        <span>
-          <span className="mono">{taken.name}</span> on {taken.host}
-        </span>
         <button
           type="button"
           disabled={!reported || !holder || !hostCanWork(holder) || working}
-          onClick={() => void run({ operation: "commit", workspace: taken.name })}
+          onClick={() => void run({ operation: "commit", workspace: taken.name }, onStarted)}
         >
           {working ? "Starting…" : `Commit ${taken.name}`}
+        </button>
+        <button type="button" className="ghost" onClick={dismiss}>
+          Dismiss reminder
         </button>
       </div>
       {reported && !holder ? <p>This workspace is no longer on {taken.host}.</p> : null}
@@ -240,17 +377,29 @@ function CommitWorkspace({
         <p>Commit is available when {taken.host} is ready.</p>
       ) : null}
       <JobError error={error} />
-    </li>
+    </div>
   );
 }
 
-export function RemoveCopy({ name, host, holder }: { name: string; host: Host; holder?: Host }) {
+export function RemoveCopy({
+  name,
+  host,
+  holder,
+  children,
+}: {
+  name: string;
+  host: Host;
+  holder?: Host;
+  children?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [typedName, setTypedName] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const { working, error, run } = useHostJob();
-  const finishedJoining = host.takeover?.state !== "done" || reportedAfter(host, host.takeover);
+  const finishedJoining =
+    host.takeover === null ||
+    (host.takeover.state === "done" && reportedAfter(host, host.takeover));
   const ready = hostCanWork(host) && finishedJoining;
   const remove = (event: FormEvent) => {
     event.preventDefault();
@@ -267,6 +416,7 @@ export function RemoveCopy({ name, host, holder }: { name: string; host: Host; h
           : "stops backing up when this host finishes joining."}
         {holder ? ` The workspace with that name is on ${holder.name}.` : null}
       </p>
+      {children}
       <button
         type="button"
         ref={trigger}
@@ -331,13 +481,14 @@ function useHostJob() {
   const [error, setError] = useState<ApiError | null>(null);
   const inFlight = useRef(false);
 
-  async function run(job: Parameters<typeof startJob>[0]) {
+  async function run(job: Parameters<typeof startJob>[0], onStarted?: (jobId: string) => void) {
     if (inFlight.current) return;
     inFlight.current = true;
     setWorking(true);
     setError(null);
     try {
       const started = await startJob(job);
+      onStarted?.(started.jobId);
       navigate(paths.list(started.jobId));
     } catch (e) {
       setError(e instanceof ApiError ? e : new ApiError(0, null, String(e)));

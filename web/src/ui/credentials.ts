@@ -1,41 +1,55 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, listCredentials, readTemplateAddress } from "../api/client.ts";
 import type { Credentials } from "../api/types.ts";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
-/** Refresh the hosts' credentials before reading which registrations they can use. */
-export function useCredentialCatalog<T>(list: () => Promise<T[]>) {
-  const [items, setItems] = useState<T[] | null>(null);
+/** Show the catalog at once and only trust host restrictions from a read after the credential check. */
+export function useCredentialCatalog<T>(list: () => Promise<T>) {
+  const [items, setItems] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [credentials, setCredentials] = useState<Credentials | null>(null);
   const [credentialsError, setCredentialsError] = useState<string | null>(null);
-  const load = useCallback(
-    () =>
-      listCredentials()
-        .then(
-          (value) => {
-            setCredentials(value);
-            setCredentialsError(null);
-          },
-          (e: unknown) => {
-            setCredentials(null);
-            setCredentialsError(message(e));
-          },
-        )
-        .then(list)
-        .then(
-          (value) => {
-            setItems(value);
-            setError(null);
-          },
-          (e: unknown) => setError(message(e)),
-        ),
-    [list],
-  );
+  const generation = useRef(0);
+  const invalidate = useCallback(() => ++generation.current, []);
+  const load = useCallback(() => {
+    const current = invalidate();
+    let verified = false;
+    const initial = list().then(
+      (value) => {
+        if (current !== generation.current || verified) return;
+        setItems(value);
+        setCredentials(null);
+        setError(null);
+      },
+      (e: unknown) => {
+        if (current === generation.current && !verified) setError(message(e));
+      },
+    );
+    const refresh = listCredentials()
+      .then(async (checked) => {
+        if (current !== generation.current) return;
+        const value = await list();
+        if (current !== generation.current) return;
+        verified = true;
+        setItems(value);
+        setCredentials(checked);
+        setCredentialsError(null);
+        setError(null);
+      })
+      .catch((e: unknown) => {
+        if (current !== generation.current) return;
+        setCredentials(null);
+        setCredentialsError(message(e));
+      });
+    return Promise.all([initial, refresh]);
+  }, [list, invalidate]);
   useEffect(() => {
     void load();
-  }, [load]);
+    return () => {
+      invalidate();
+    };
+  }, [load, invalidate]);
   return { items, setItems, error, credentials, credentialsError, load };
 }
 

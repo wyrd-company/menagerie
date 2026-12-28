@@ -361,7 +361,8 @@ it("reads credentials before showing missing credentials and names hosts that di
   expect(await screen.findByText("Missing credential on away.")).toBeVisible();
   expect(screen.getByText("Did not answer the credential check: unanswered.")).toBeVisible();
   expect(screen.queryByText("Missing credential on away, unanswered.")).not.toBeInTheDocument();
-  expect(calls.slice(0, 2).map((call) => call.path)).toEqual([
+  expect(calls.slice(0, 3).map((call) => call.path)).toEqual([
+    "/api/backup-repositories",
     "/api/credentials",
     "/api/backup-repositories",
   ]);

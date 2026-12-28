@@ -1,0 +1,7 @@
+# Use the paths inside the Menagerie container.
+workspace-root: /path/to/workspaces
+wyrwood-directory: /run/wyrwood
+controller:
+  # Use the controller address and SSH port the host can reach.
+  address: ssh://controller.example:8022
+  host-key: CONTROLLER_FINGERPRINT
