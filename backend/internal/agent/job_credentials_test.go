@@ -26,7 +26,10 @@ func (s *jobKeySource) Keys(context.Context) ([]gitcreds.Key, error) {
 }
 
 func TestJobChecksCredentialsOnlyForCurrentAssignmentsWithAFreeSlot(t *testing.T) {
-	const correctedJob = "0000000000000000000000000000000c"
+	const (
+		correctedJob = "0000000000000000000000000000000c"
+		competingJob = "0000000000000000000000000000000d"
+	)
 	source := &jobKeySource{}
 	commit := func(id, repository, key string) agentprotocol.StartJob {
 		p := start(id, agentprotocol.OperationCommit, "alpha")
@@ -35,10 +38,20 @@ func TestJobChecksCredentialsOnlyForCurrentAssignmentsWithAFreeSlot(t *testing.T
 		p.Parameters = agentprotocol.CommitParameters{Message: "message"}
 		return p
 	}
+	var preparations atomic.Int32
 	inBubble(t, func(r *rig) agent.Operations {
 		return agent.Operations{
 			agentprotocol.OperationStop: r.waiting,
-			agentprotocol.OperationCommit: func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+			agentprotocol.OperationCommit: func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+				if command.JobID == correctedJob && preparations.Add(1) == 1 {
+					// One job finishes between the credential check and the slot acquisition.
+					job, err := r.jobs.StartAs(competingJob, "alpha", agentprotocol.OperationStop,
+						func(context.Context, *jobs.Run) error { return nil })
+					if err != nil {
+						return nil, err
+					}
+					<-job.Done()
+				}
 				return func(context.Context, *jobs.Run) error { return nil }, nil
 			},
 		}
@@ -69,10 +82,10 @@ func TestJobChecksCredentialsOnlyForCurrentAssignmentsWithAFreeSlot(t *testing.T
 		}
 		current := commit(correctedJob, "current", "current-key")
 		first, err := ask(r, s, current)
-		if err != nil || source.lists.Load() != 1 {
-			r.Fatalf("corrected command answered %v after %d key listings", err, source.lists.Load())
+		if err != nil || source.lists.Load() != 1 || preparations.Load() != 2 {
+			r.Fatalf("corrected command answered %v after %d key listings and %d preparations", err, source.lists.Load(), preparations.Load())
 		}
-		if again, err := ask(r, r.again(), current); again != first || err != nil || source.lists.Load() != 1 || len(r.jobs.All()) != 2 {
+		if again, err := ask(r, r.again(), current); again != first || err != nil || source.lists.Load() != 1 || len(r.jobs.All()) != 3 {
 			r.Fatalf("replayed start answered %s, %v after %d key listings and %d jobs", again, err, source.lists.Load(), len(r.jobs.All()))
 		}
 	}, func(r *rig) {
