@@ -76,8 +76,11 @@ MUTANTS = [
     ("not-that-it-timed-out", "backend/internal/jobs/limits.go", "j.timedOut == nil && j.stopped == nil && ", "j.timedOut == nil && ", "TestAJobThatIsStoppedDoesNotTimeOut"),
     # A transfer to a Git host ends with its context.
     ("a-transfer-is-bound", "backend/internal/backup/push.go", "\t\tt.proxy, t.release = options, ", "\t\t_ = options\n\t\tt.release = ", "TestEachTransferEndsWithItsContext"),
-    ("its-connection-is-closed", "backend/internal/backup/gitclient/bound.go", "\t\t_ = conn.Close()\n\t})\n", "\t})\n", "TestABoundConnectionSendsNothingAfterItsContext"),
-    ("nothing-is-sent-later", "backend/internal/backup/gitclient/bound.go", "\t\t\t_ = tcp.SetLinger(0)\n", "\t\t\t_ = tcp\n", "TestABoundConnectionSendsNothingAfterItsContext"),
+    ("its-connection-is-closed", "backend/internal/backup/gitclient/bound.go", "context.AfterFunc(d.ctx, func() { _ = c.drop() })", "context.AfterFunc(d.ctx, func() {})", "TestABoundConnectionSendsNothingAfterItsContext"),
+    ("nothing-is-sent-later", "backend/internal/backup/gitclient/bound.go", "\t\t_ = tcp.SetLinger(0)\n", "\t\t_ = tcp\n", "TestABoundConnectionSendsNothingAfterItsContext"),
+    ("also-when-the-transport-closes-first", "backend/internal/backup/gitclient/bound.go", "c.of.given.Err() != nil || c.of.ctx.Err() != nil", "false", "TestABoundConnectionSendsNothingAfterItsContext"),
+    ("and-before-the-transfer-knows", "backend/internal/backup/gitclient/bound.go", "c.of.given.Err() != nil || ", "", "TestABoundConnectionSendsNothingAfterItsContext"),
+    ("nothing-of-a-transfer-stays-open", "backend/internal/backup/gitclient/bound.go", "bound.Delete(name); end() }", "bound.Delete(name); _ = end }", "TestABoundConnectionSendsNothingAfterItsContext"),
     ("a-failure-is-no-answer", OFFERS, "\t\tcase <-time.After(offerAgain):\n", "\t\tcase <-time.After(offerAgain):\n\t\t\treturn false\n", MADE),
     ("an-answer-that-is-not-stored-is-none", OFFERS, "\t\t}); err != nil {\n\t\t\treturn false\n\t\t}\n\t\ta.settled", "\t\t}); false && err != nil {\n\t\t\treturn false\n\t\t}\n\t\ta.settled", MADE),
     # The controller takes it once.
