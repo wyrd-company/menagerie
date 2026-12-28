@@ -59,7 +59,7 @@ vars:
   # own owners and checks.
   REPOSITORY_YAML: >-
     taskfile.yml backend/taskfile.yml template-service/taskfile.yml web/taskfile.yml
-    deploy/compose.yml deploy/config.yml .github/*.yml .github/workflows/*.yml
+    deploy/compose.yml deploy/config.yml deploy/*/*.yml .github/*.yml .github/workflows/*.yml
     .github/actions/*/action.yml .github/actions/*/*/action.yml
     .config/lefthook.yml .ryl.yml
 
@@ -99,7 +99,7 @@ tasks:
       - task: docs:check
       - actionlint .github/workflows/*.yml
       - shellcheck .github/actions/intentional-release/*.sh .github/actions/intentional-release/*/*.sh
-      - shellcheck scripts/*.sh web/test/integrated/run.sh web/test/integrated/acceptance.sh docs/demo/record.sh
+      - shellcheck scripts/*.sh web/test/integrated/run.sh web/test/integrated/acceptance.sh docs/demo/*.sh
       - shellcheck -s sh image/rootfs/etc/s6-overlay/scripts/* image/rootfs/etc/s6-overlay/s6-rc.d/*/finish image/rootfs/etc/s6-overlay/s6-rc.d/*/run image/rootfs/usr/local/bin/*
       - ryl check --config-file .ryl.yml {{.REPOSITORY_YAML}}
       - rumdl check .
@@ -294,6 +294,18 @@ tasks:
     cmds:
       - scripts/hosts-rig.sh down '{{.SCRATCH}}/hosts'
       - rm -rf '{{.SCRATCH}}/hosts'
+
+  demo:hosts:
+    desc: Record the Hosts guide images and workflow animation against a fresh live rig
+    deps: [web:install]
+    vars:
+      STATE:
+        sh: mkdir -p "{{.SCRATCH}}" && mktemp -d "{{.SCRATCH}}/demo-hosts.XXXXXX"
+    env: *hosts-services
+    cmds:
+      - defer: scripts/hosts-rig.sh down '{{.STATE}}'
+      - scripts/hosts-rig.sh up '{{.STATE}}'
+      - docs/demo/record-hosts.sh '{{.STATE}}'
 
   demo:
     desc: Record docs/user/assets/demo.gif and the documentation's screenshots against a fresh acceptance fixture (needs ffmpeg, gifsicle and ImageMagick)

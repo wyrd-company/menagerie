@@ -1,6 +1,6 @@
 # Menagerie configuration for the deployment example in compose.yml. The
 # container reads it at /etc/menagerie/config.yml. The full reference is
-# docs/specifications/configuration.yml.
+# docs/user/reference/configuration.md.
 
 # The keys decide what this process is: oidc makes it the controller, which
 # managers sign in to, and workspace-root the agent of this host. With both, as
@@ -22,23 +22,7 @@ oidc:
   client-id: menagerie
   redirect-url: https://menagerie.example.test/auth/callback
 
-# Agents on other hosts connect here, once a manager has approved each one's
-# key. Publish the port in compose.yml, and never on the public internet.
-# agents:
-#   listen: :8022
-
-# An agent alone, on another host, has no oidc and names its controller
-# instead. host-key is in the controller's log. Give each host a fixed name:
-# without one it is the name of the Docker host, and a host whose name changes
-# has to be approved again, as another host.
-# controller:
-#   address: ssh://menagerie.example.test:8022
-#   host-key: SHA256:<the controller's host key>
-#   name: build-host
-
-# Templates are registered in the interface, under Templates. A templates
-# list from an earlier release is imported once at the first start and then
-# no longer read; remove it once that start has run.
+# To add hosts, see docs/user/add-hosts.md.
 
 # The image of the throwaway containers that run initializeCommand and the
 # hooks of templates registered without their own runner image. Without it,

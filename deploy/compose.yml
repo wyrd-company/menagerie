@@ -4,7 +4,7 @@ name: menagerie
 
 services:
   menagerie:
-    image: ${MENAGERIE_IMAGE:-ghcr.io/wyrd-company/menagerie:0.6.2}
+    image: ${MENAGERIE_IMAGE:-ghcr.io/wyrd-company/menagerie:0.6.3}
     # Wyrwood binds the container by this name and names its consumer
     # directory after it.
     container_name: menagerie
@@ -48,6 +48,8 @@ services:
         target: /run/wyrwood
         bind:
           create_host_path: false
+      # For custom SSH Git hosts, mount your verified host keys.
+      # - ./known_hosts:/etc/ssh/ssh_known_hosts:ro
       - ./config.yml:/etc/menagerie/config.yml:ro
       # - ./ca-bundle.pem:/etc/menagerie/ca-bundle.pem:ro
       # Toha's template cache and state; it survives recreating the container.

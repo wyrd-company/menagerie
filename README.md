@@ -6,8 +6,7 @@
 [![CI](https://github.com/wyrd-company/menagerie/actions/workflows/ci.yml/badge.svg)](https://github.com/wyrd-company/menagerie/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/wyrd-company/menagerie)](LICENSE)
 
-Menagerie manages workspaces and fleets of development containers through a
-web UI.
+Menagerie manages workspaces and their development containers through one web interface. A controller can manage several workspace hosts, each with its own agent. On a single host, one container runs both roles.
 
 A workspace is a folder created from a [Toha](https://github.com/wyrd-company/toha)
 template, together with the devcontainer it defines. Managers sign in with
@@ -37,17 +36,14 @@ Menagerie is one container image for Linux hosts with Docker Engine, on
 
 | Method | Command |
 | --- | --- |
-| Container image | `docker pull ghcr.io/wyrd-company/menagerie:0.6.2` |
+| Container image | `docker pull ghcr.io/wyrd-company/menagerie:0.6.3` |
 | From source | `task build:image` (tags `menagerie:dev`) |
 
-[Installation](docs/user/install.md) covers the host, the identity provider and
-the Wyrwood binding.
+For one host, follow [Install and upgrade Menagerie](docs/user/install.md). For several hosts, [run a controller and add workspace hosts](docs/user/add-hosts.md).
 
 ## Quickstart
 
-Copy [`deploy/`](deploy) and set the paths and names in `config.yml`. Create
-the consumer directory and the container, bind the container `menagerie` to a
-Wyrwood policy, then start it:
+This quickstart uses both roles on one host. Copy [`deploy/`](deploy), set the paths and names, then create the consumer directory and container. Bind the container `menagerie` to a Wyrwood policy and start it:
 
 ```sh
 sudo install -d -o wyrwood -g wyrwood -m 0700 /run/wyrwood/containers/menagerie

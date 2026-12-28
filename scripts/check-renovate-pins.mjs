@@ -58,7 +58,11 @@ const required = [
   ["ghcr.io/wyrd-company/menagerie", "README.md"],
   ["ghcr.io/wyrd-company/menagerie", "docs/user/docs.yml"],
   ["ghcr.io/wyrd-company/menagerie", "docs/user/examples/compose.yml"],
+  ["ghcr.io/wyrd-company/menagerie", "docs/user/examples/agent/compose.yml"],
+  ["ghcr.io/wyrd-company/menagerie", "docs/user/examples/controller/compose.yml"],
   ["ghcr.io/wyrd-company/menagerie", "deploy/compose.yml"],
+  ["ghcr.io/wyrd-company/menagerie", "deploy/agent/compose.yml"],
+  ["ghcr.io/wyrd-company/menagerie", "deploy/controller/compose.yml"],
 ];
 for (const [depName, file] of required) {
   if (!found.some((f) => f.depName === depName && f.file === file)) {
