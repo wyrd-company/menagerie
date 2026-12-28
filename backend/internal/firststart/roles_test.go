@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
@@ -68,6 +69,12 @@ func (h *host) controllerAlone() (*store.Store, error) {
 }
 
 func (h *host) agentAlone() (*agentstore.Store, error) {
+	held, _, err := h.becomesAgent()
+	return held, err
+}
+
+// becomesAgent starts an agent alone, with what it hands over.
+func (h *host) becomesAgent() (*agentstore.Store, *agent.HandOver, error) {
 	return RunAgent(h.t.Context(), h.options(""))
 }
 
@@ -148,16 +155,18 @@ func TestARoleAloneStartsByWhatTheOtherLeft(t *testing.T) {
 		})
 		t.Run(row[0]+"/an agent alone", func(t *testing.T) {
 			h := begin(t)
-			was := h.files()
-			held, err := h.agentAlone()
-			if row[2] == "stops" {
-				stops(t, h, was, err, "backup repositories", "both roles as before")
-				return
-			}
+			held, offer, err := h.becomesAgent()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer held.Close()
+			if hands := offer != nil; hands != (row[2] == "hands it over") {
+				t.Errorf("it hands something over: %t, and %s", hands, row[2])
+			}
+			if offer != nil {
+				// What becomes of it is TestATakeoverCompletes.
+				return
+			}
 			if name, err := held.Name(t.Context()); err != nil || name != "crane" {
 				t.Errorf("the agent's data are of %q, %v", name, err)
 			}

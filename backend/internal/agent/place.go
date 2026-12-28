@@ -20,7 +20,7 @@ import (
 // step.
 func Places(data *agentstore.Store, root *workspace.Root) func(ctx context.Context, name, operation string) (jobs.Place, error) {
 	return func(ctx context.Context, name, operation string) (jobs.Place, error) {
-		place, err := data.Place(ctx, root, name, operation == agentprotocol.OperationDelete)
+		place, err := data.Place(ctx, root, name, operation == agentprotocol.OperationDelete || operation == agentprotocol.OperationRemoveCopy)
 		if err != nil {
 			return nil, err
 		}

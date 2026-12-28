@@ -284,6 +284,10 @@ const killAt = "MENAGERIE_TEST_KILL_AT"
 
 // TestMain runs a start in a process that is killed at a step, when it is asked to.
 func TestMain(m *testing.M) {
+	if raw := os.Getenv(joiningEnv); raw != "" {
+		fmt.Fprintln(os.Stderr, "the agent was not killed:", joins(raw))
+		os.Exit(3)
+	}
 	step := os.Getenv(killAt)
 	if step == "" {
 		os.Exit(m.Run())

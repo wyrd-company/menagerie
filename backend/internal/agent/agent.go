@@ -82,6 +82,17 @@
 // controller makes it another workspace. An ID that the host has not heard of is taken: the
 // controller, or this host, has lost its data.
 //
+// # What an install hands over
+//
+// An install that became the agent of another controller offers it what managers had
+// registered there. The hello names the offer, and the agent makes it in each session until the
+// controller has answered. Until then it works from the assignments that its start made of the
+// same data, so its commits and backups go on, also before its key is approved. It sends no
+// inventory and no report of a workspace, because nothing here is to be found by the controller
+// before it was handed over. The events of its jobs it sends. With the answer it stores that the
+// offer is settled, and from then on it is an agent as any other. A workspace whose name another
+// host has loses its assignment in that step: nothing here commits it any more.
+//
 // # What the controller decides
 //
 // The agent stores the assignments of the controller as they come, without a
@@ -139,6 +150,9 @@ type Options struct {
 	// Operations are what a start-job can name.
 	Operations Operations
 	Interviews Interviews
+	// HandOver is what this install had registered and its controller has not settled yet, nil
+	// for none.
+	HandOver *HandOver
 	// Logf, when not nil, gets one line for each change of the connection and
 	// for each job whose events cannot be sent.
 	Logf func(format string, args ...any)
@@ -160,6 +174,8 @@ type Agent struct {
 	answers    map[string]*answer
 	// cancelled are the jobs a cancel-job ended.
 	cancelled map[string]bool
+	// handOver is that of the Options until it is settled.
+	handOver *HandOver
 
 	looks *looks
 }
@@ -171,7 +187,7 @@ func New(ctx context.Context, opts Options) *Agent {
 		opts.Logf = func(string, ...any) {}
 	}
 	a := &Agent{ctx: ctx, opts: opts, process: agentprotocol.NewID(), requests: agentsession.Requests{},
-		commands: map[string]*command{}, answers: map[string]*answer{}, cancelled: map[string]bool{}}
+		commands: map[string]*command{}, answers: map[string]*answer{}, cancelled: map[string]bool{}, handOver: opts.HandOver}
 	// Each kind of request gets its function here.
 	agentsession.Answers(a.requests, a.pairingToken)
 	agentsession.Answers(a.requests, a.policies)
@@ -212,7 +228,7 @@ func (a *Agent) Run(ctx context.Context, dial agentsession.Dial) {
 }
 
 func (a *Agent) hello() agentprotocol.Hello {
-	hello := agentprotocol.Hello{At: time.Now(), Host: a.describe(), ProcessID: a.process}
+	hello := agentprotocol.Hello{At: time.Now(), Host: a.describe(), ProcessID: a.process, Takeover: a.offers()}
 	// The controller numbers its assignments above the ones that are stored here.
 	_ = retry.Until(a.ctx, a.logged("reading which assignments the host has"), func(ctx context.Context) (err error) {
 		if hello.AssignmentRevision, err = a.opts.Data.Revision(ctx); err != nil {

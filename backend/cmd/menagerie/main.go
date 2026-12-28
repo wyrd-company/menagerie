@@ -204,7 +204,7 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 	defer on.docker.Close()
-	held, err := firststart.RunAgent(ctx, dataOptions(cfg, on))
+	held, handOver, err := firststart.RunAgent(ctx, dataOptions(cfg, on))
 	if err != nil {
 		return err
 	}
@@ -222,6 +222,7 @@ func runAgent(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
+	own.options.HandOver = handOver
 	defer dialController(ctx, own.options, dial.Dial)()
 	log.Printf("menagerie: this is the agent of the host %s, whose controller is at %s", name, dial.Address)
 	select {
@@ -412,7 +413,7 @@ func dataOptions(cfg *config.Config, on onHost) firststart.Options {
 		return options
 	}
 	if cfg.WorkspaceRepository != "" && !cfg.IsController() {
-		log.Print("menagerie: the configuration's workspace-repository key is not read by an agent alone: the controller says where each workspace backs up to")
+		log.Print("menagerie: the configuration's workspace-repository key is not read by an agent alone, but once for the data of an earlier release: the controller says where each workspace backs up to")
 	} else if cfg.WorkspaceRepository != "" {
 		log.Print("menagerie: the configuration's workspace-repository key is no longer read: backup repositories are registered in the interface; the first start of a single host imports it once, and a later edit imports nothing")
 	}

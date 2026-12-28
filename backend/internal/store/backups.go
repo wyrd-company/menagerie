@@ -100,10 +100,10 @@ func (t *Tx) BackupRepository(id string) (BackupRepository, error) {
 	return r, nil
 }
 
-// RegisterBackupRepository records r, whose ID is empty, under
-// BackupRepositoryID of its name with -2, -3 and on added while that id is
-// taken, by a registration or by one that was removed, so an id never
-// names two repositories. A URL that is registered is a *BackupRepositoryExistsError.
+// RegisterBackupRepository records r under BackupRepositoryID of its name with -2,
+// -3 and on added while that id is taken, by a registration or by one that was
+// removed, so an id never names two repositories. One that comes from another
+// Menagerie with its id has that one while it is free. A URL that is registered is a *BackupRepositoryExistsError.
 func (t *Tx) RegisterBackupRepository(r BackupRepository) (BackupRepository, error) {
 	var existing, existingName string
 	err := t.tx.QueryRowContext(t.ctx, `SELECT id, name FROM backup_repositories WHERE url = ? AND removed_at IS NULL`, r.URL).Scan(&existing, &existingName)
@@ -114,8 +114,10 @@ func (t *Tx) RegisterBackupRepository(r BackupRepository) (BackupRepository, err
 		return BackupRepository{}, fmt.Errorf("Menagerie's data: %w", err)
 	}
 	base := BackupRepositoryID(r.Name)
-	r.ID = base
-	for n := 2; ; n++ {
+	if r.ID == "" {
+		r.ID = base
+	}
+	for n := 1; ; n++ {
 		var taken int
 		if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FROM backup_repositories WHERE id = ?`, r.ID).Scan(&taken); err != nil {
 			return BackupRepository{}, fmt.Errorf("Menagerie's data: %w", err)
@@ -123,7 +125,9 @@ func (t *Tx) RegisterBackupRepository(r BackupRepository) (BackupRepository, err
 		if taken == 0 {
 			break
 		}
-		r.ID = fmt.Sprintf("%s-%d", base, n)
+		if r.ID = base; n > 1 {
+			r.ID = fmt.Sprintf("%s-%d", base, n)
+		}
 	}
 	if _, err := t.exec(`INSERT INTO backup_repositories (id, name, url, credential_app, credential_key) VALUES (?, ?, ?, ?, ?)`, r.ID, r.Name, r.URL, nullable(r.Credential.App), nullable(r.Credential.Key)); err != nil {
 		return BackupRepository{}, err

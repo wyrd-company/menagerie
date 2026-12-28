@@ -176,8 +176,9 @@ var migrations = []string{
 	// cannot be used; each workspace's ID, which no
 	// later workspace of its name has, its host, the applied record its applied version
 	// was read from, and the agent's process that its create was for; what each host last
-	// reported of a workspace; and what became of the jobs that asked for another
-	// backup repository. A host's name is changed in one place. It runs with foreign
+	// reported of a workspace; what became of the jobs that asked for another
+	// backup repository; and what became of what a host offered that was an install of its
+	// own. A host's name is changed in one place. It runs with foreign
 	// keys off, because it replaces a table that others refer to.
 	`CREATE TABLE hosts (
 		name TEXT PRIMARY KEY CHECK (name != ''),
@@ -245,6 +246,11 @@ var migrations = []string{
 		workspace TEXT NOT NULL CHECK (workspace != ''),
 		refusal TEXT,
 		PRIMARY KEY (host, job)
+	);
+	CREATE TABLE takeovers (
+		host TEXT PRIMARY KEY REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+		offer TEXT NOT NULL CHECK (offer != ''),
+		document TEXT NOT NULL
 	);
 	ALTER TABLE job_alerts RENAME TO undivided_alerts;
 	CREATE TABLE job_alerts (

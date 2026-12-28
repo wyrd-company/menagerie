@@ -144,6 +144,7 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 	opts.Data.Watch(c.changed)
 	// Each kind of request gets its function here.
 	agentsession.Answers(c.requests, c.recordBackupRepository)
+	agentsession.Answers(c.requests, c.takeOver)
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
 		Version: opts.Version, HostKey: opts.HostKey, Approved: c.approved, ProtocolDiffers: c.protocolDiffers,
 		Handler: agentsession.Handler{
@@ -244,8 +245,12 @@ func (c *Controller) starting(s *agentsession.Session) {
 	if c.beginning != nil {
 		c.beginning()
 	}
-	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{})}
+	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{}), joined: make(chan struct{}), stirred: make(chan struct{}, 1)}
 	p.isAssigned = sync.OnceFunc(func() { close(p.assigned) })
+	p.joins = sync.OnceFunc(func() { close(p.joined) })
+	if hello.Takeover == nil {
+		p.joins()
+	}
 	for _, job := range hello.Jobs {
 		p.named[job.JobID] = job.LastEventID
 	}
@@ -258,8 +263,15 @@ func (c *Controller) starting(s *agentsession.Session) {
 	}
 	c.mu.Unlock()
 	c.reports.said(host, s.Key(), &report{
-		what:   "recording what host " + host + " is",
-		record: func(tx *store.Tx) error { return tx.Describe(host, described(hello.Host)) },
+		what: "recording what host " + host + " is",
+		record: func(tx *store.Tx) error {
+			if hello.Takeover == nil {
+				if err := tx.EndTakeover(host); err != nil {
+					return err
+				}
+			}
+			return tx.Describe(host, described(hello.Host))
+		},
 	})
 	for _, job := range c.those(func(job *Job) bool { return job.host == host && job.process != p.process }) {
 		c.happen(job, happened{h: restarts})
@@ -275,17 +287,24 @@ func (c *Controller) starting(s *agentsession.Session) {
 }
 
 // started sends the host's assignments, asks for the events the copies lack, and starts
-// what waited for the host.
+// what waited for the host. While the host has something that is to be taken over, it has no
+// assignments yet, and only the events come.
 func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	c.mu.Lock()
 	close(c.arrived)
 	c.arrived = make(chan struct{})
 	p := c.hosts[s.Host()]
 	c.mu.Unlock()
-	// When this fails, keepAssigned tries it again, and says why.
-	_ = c.assign(ctx, s)
-	p.isAssigned()
-	c.spawn(func() { c.keepAssigned(ctx, s, p.assigner) })
+	assign := func() {
+		// When this fails, keepAssigned tries it again, and says why.
+		_ = c.assign(ctx, s)
+		p.isAssigned()
+		c.spawn(func() { c.keepAssigned(ctx, s, p.assigner) })
+	}
+	joined := p.hasJoined()
+	if joined {
+		assign()
+	}
 	// The hosts are shown with the credentials that they offer. Whoever needs them asks again.
 	c.spawn(func() { _, _ = c.readCredentials(ctx, s) })
 	for _, named := range s.Hello().Jobs {
@@ -307,6 +326,14 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	if err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Key(), s.Hello().ProcessID); err != nil && ctx.Err() == nil {
 		c.opts.Logf("menagerie: forgetting the records of the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
+	if !joined {
+		select {
+		case <-p.joined:
+			assign()
+		case <-ctx.Done():
+			return
+		}
+	}
 	c.policies.tryOn(ctx, s.Host())
 }
 
@@ -323,7 +350,10 @@ func (c *Controller) received(ctx context.Context, s *agentsession.Session, repo
 		}
 		c.tell(ctx, s.Host(), s.Hello().ProcessID, m.JobID, m.Workspace, x)
 	default:
-		c.reports.received(s, report)
+		// Before that nothing is found on the host, whatever it says. Its inventory comes after.
+		if p := c.on(s.Host()); p != nil && p.hasJoined() {
+			c.reports.received(s, report)
+		}
 	}
 }
 
@@ -346,10 +376,11 @@ func (c *Controller) ended(s *agentsession.Session, _ error) {
 // job. An agent speaks for its own host alone: not of a job of another or on
 // another's workspace, nor of one of an earlier process. The job is nil then. A name
 // that no host has can be that of a workspace its job deleted. What an agent says in a
-// session that ends, which ctx is of, before the data was read comes again in the next.
+// session that ends, which ctx is of, before the data was read comes again in the next. The
+// removal of a copy is a job on what a host has under the name of another's workspace.
 func (c *Controller) tell(ctx context.Context, host, process, id, workspace string, x happened) *Job {
 	for {
-		job := c.find(ctx, host, process, id, workspace)
+		job := c.find(ctx, host, process, id, workspace, x.operation)
 		if job == nil || c.happen(job, x) {
 			return job
 		}
@@ -358,9 +389,9 @@ func (c *Controller) tell(ctx context.Context, host, process, id, workspace stri
 
 // find is the job of a process of host's agent with this ID, which is a new one
 // that nothing is known of when the controller has none.
-func (c *Controller) find(ctx context.Context, host, process, id, workspace string) *Job {
+func (c *Controller) find(ctx context.Context, host, process, id, workspace, operation string) *Job {
 	job, listed := c.job(id)
-	if !listed && c.holds(ctx, host, workspace) {
+	if !listed && (operation == agentprotocol.OperationRemoveCopy || c.holds(ctx, host, workspace)) {
 		job = c.enter(host, process, id, workspace)
 	}
 	if job == nil || job.host != host || job.process != process {

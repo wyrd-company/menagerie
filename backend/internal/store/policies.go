@@ -232,25 +232,8 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 		if e := CheckAllowed(added, allowed); e != nil {
 			return e
 		}
-		changed := map[string]bool{}
-		for _, p := range next.Required {
-			names, e := t.names(`SELECT name FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p)
-			if e != nil {
-				return e
-			}
-			for _, name := range names {
-				changed[name] = true
-			}
-			// A revision changes only when the selection changes, once per settings
-			// save even when several required policies are added.
-			if _, e := t.exec(`INSERT INTO workspace_policies (workspace, policy) SELECT name, ? FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p, p); e != nil {
-				return e
-			}
-		}
-		for name := range changed {
-			if _, e := t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); e != nil {
-				return e
-			}
+		if e := t.require(next.Required); e != nil {
+			return e
 		}
 		next.Revision++
 		raw, e := json.Marshal(next)
@@ -262,4 +245,29 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 		return e
 	})
 	return saved, err
+}
+
+// require has policies join every selection that lacks them.
+func (t *Tx) require(policies []string) error {
+	changed := map[string]bool{}
+	for _, p := range policies {
+		names, err := t.names(`SELECT name FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			changed[name] = true
+		}
+		// A revision changes only when the selection changes, once per settings
+		// save even when several required policies are added.
+		if _, err := t.exec(`INSERT INTO workspace_policies (workspace, policy) SELECT name, ? FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p, p); err != nil {
+			return err
+		}
+	}
+	for name := range changed {
+		if _, err := t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
