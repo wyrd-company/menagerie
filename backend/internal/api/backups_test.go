@@ -195,7 +195,7 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	}
 	f.hostOptions.Credentials = nil
 	f.connectLocal(t)
-	if _, data = f.do(t, "GET", "/api/credentials", ""); strings.TrimSpace(string(data)) != `{"githubApps":[],"sshKeys":[],"sshAgent":null}` {
+	if _, data = f.do(t, "GET", "/api/credentials", ""); strings.TrimSpace(string(data)) != `{"githubApps":[],"sshKeys":[],"sshAgent":null,"unavailableOn":[]}` {
 		t.Fatalf("no source: %s", data)
 	}
 }

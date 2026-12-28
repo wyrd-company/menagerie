@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -152,6 +153,36 @@ func TestAnUnansweredHostDoesNotRefuseAsAMissingKey(t *testing.T) {
 		rec := httptest.NewRecorder()
 		New(Options{Hosts: c}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/credentials", nil))
 		assertRefusal(t, rec.Code, rec.Body.Bytes(), 503, "host-unavailable", "", message)
+	})
+}
+
+func TestCredentialListNamesHostsThatMissTheReplyDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := hostController(t, &fixture{server: &Server{}}, nil)
+		release := make(chan struct{})
+		defer close(release)
+		for _, host := range []string{"z-host", "a-host"} {
+			connectHost(t, c, host, agent.HostRequests{Credentials: credentialLookup{readKeys: once(func(context.Context) ([]gitcreds.Key, error) {
+				<-release
+				return nil, nil
+			})}}, nil, nil, nil)
+		}
+		connectHost(t, c, "b-host", agent.HostRequests{Credentials: offeredCredentials{keys: []gitcreds.Key{{Name: "ready", PublicKey: sampleTemplateKey}}}}, nil, nil, nil)
+
+		start := time.Now()
+		result := policyCall(New(Options{Hosts: c}), http.MethodGet, "/api/credentials", "")
+		list := decode[struct {
+			SSHKeys []struct {
+				Name  string
+				Hosts []string
+			}
+			UnavailableOn []string
+		}](t, result.Body.Bytes())
+		if result.Code != 200 || time.Since(start) != gitcreds.DefaultListWait+time.Second ||
+			len(list.SSHKeys) != 1 || list.SSHKeys[0].Name != "ready" || !slices.Equal(list.SSHKeys[0].Hosts, []string{"b-host"}) ||
+			!slices.Equal(list.UnavailableOn, []string{"a-host", "z-host"}) {
+			t.Fatalf("GET credentials took %s and returned %d %s", time.Since(start), result.Code, result.Body)
+		}
 	})
 }
 

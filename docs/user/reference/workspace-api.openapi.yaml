@@ -562,12 +562,13 @@ paths:
           description: >-
             The connected hosts' configured GitHub Apps and SSH key choices,
             without provisioning's operator keys. Each choice names the hosts
-            that offer it.
+            that offer it. `unavailableOn` names connected hosts whose replies
+            could not be used.
           content:
             application/json:
               schema:
                 type: object
-                required: [githubApps, sshKeys, sshAgent]
+                required: [githubApps, sshKeys, sshAgent, unavailableOn]
                 additionalProperties: false
                 properties:
                   githubApps:
@@ -611,6 +612,11 @@ paths:
                     oneOf:
                       - type: "null"
                       - type: string
+                  unavailableOn:
+                    type: array
+                    description: In name order, hosts that were connected when asked but whose credential reply timed out or could no longer be used. See GET /api/hosts for hosts already away.
+                    items:
+                      type: string
         "500":
           $ref: "#/components/responses/Error"
         "503":

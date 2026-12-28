@@ -178,8 +178,8 @@ func (s *Server) setBackupCredential(w http.ResponseWriter, r *http.Request) {
 }
 
 // listCredentials answers the credentials a backup repository can name:
-// the configured GitHub Apps, and the keys the SSH agent offers, or why it
-// listed none.
+// the configured GitHub Apps and the keys the SSH agent offers, or why it
+// listed none. Hosts whose replies are missing are listed separately.
 func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 	type app struct {
 		agentprotocol.GitHubAppChoice
@@ -190,23 +190,22 @@ func (s *Server) listCredentials(w http.ResponseWriter, r *http.Request) {
 		Hosts []string `json:"hosts"`
 	}
 	out := struct {
-		GitHubApps []app   `json:"githubApps"`
-		SSHKeys    []key   `json:"sshKeys"`
-		SSHAgent   *string `json:"sshAgent"`
-	}{GitHubApps: []app{}, SSHKeys: []key{}}
+		GitHubApps    []app    `json:"githubApps"`
+		SSHKeys       []key    `json:"sshKeys"`
+		SSHAgent      *string  `json:"sshAgent"`
+		UnavailableOn []string `json:"unavailableOn"`
+	}{GitHubApps: []app{}, SSHKeys: []key{}, UnavailableOn: []string{}}
 	apps, keys := map[[2]string]int{}, map[string]int{}
 	var failure error
 	answered := false
 	for _, answer := range hostAnswers(s.opts.Hosts.Hosts(), func(host string) (controller.HostReply[agentprotocol.CredentialsResult], error) {
 		return s.opts.Hosts.Credentials(r.Context(), host)
 	}) {
-		if answer.err != nil {
-			if failure == nil && !errors.Is(answer.err, controller.ErrOffline) {
+		if answer.err != nil || !answer.result.Current(s.opts.Hosts) {
+			out.UnavailableOn = append(out.UnavailableOn, answer.host)
+			if failure == nil && answer.err != nil && !errors.Is(answer.err, controller.ErrOffline) {
 				failure = answer.err
 			}
-			continue
-		}
-		if !answer.result.Current(s.opts.Hosts) {
 			continue
 		}
 		answered = true

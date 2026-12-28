@@ -40,6 +40,7 @@ export const fixtureCredentials = {
     },
   ],
   sshAgent: null as string | null,
+  unavailableOn: [],
 };
 
 /** A registered template, the versions its repository has and those its checks found. */

@@ -434,7 +434,7 @@ Responses:
 
 | Status | Description | Content type | Schema |
 | --- | --- | --- | --- |
-| `200` | The connected hosts' configured GitHub Apps and SSH key choices, without provisioning's operator keys. Each choice names the hosts that offer it. | `application/json` | object |
+| `200` | The connected hosts' configured GitHub Apps and SSH key choices, without provisioning's operator keys. Each choice names the hosts that offer it. `unavailableOn` names connected hosts whose replies could not be used. | `application/json` | object |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `503` | No host answered successfully and a connected host did not answer in time. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 

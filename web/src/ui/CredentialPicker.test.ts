@@ -7,6 +7,7 @@ it("says when a repository's App or key is no longer there", () => {
     githubApps: [{ name: "a", server: "https://git.example.test", hosts: ["local"] }],
     sshKeys: [],
     sshAgent: null,
+    unavailableOn: [],
   };
   const url = "https://git.example.test/o/r";
   expect(describeCredential({ githubApp: "a" }, url, credentials)).toBe("GitHub App a");
@@ -27,6 +28,7 @@ it("matches a saved App's name in any case, as the service does", () => {
     githubApps: [{ name: "team-a", server: "https://git.example.test", hosts: ["local"] }],
     sshKeys: [],
     sshAgent: null,
+    unavailableOn: [],
   };
   const url = "https://git.example.test/o/r";
   expect(describeCredential({ githubApp: "Team-A" }, url, credentials)).toBe("GitHub App team-a");
@@ -43,6 +45,7 @@ it("says when a saved App no longer serves the repository, and keeps it chosen",
     ],
     sshKeys: [],
     sshAgent: null,
+    unavailableOn: [],
   };
   const url = "https://git.example.test/o/r";
   expect(describeCredential({ githubApp: "team-a" }, url, credentials)).toBe(
@@ -65,6 +68,7 @@ it("does not swap a saved key the agent no longer offers for its only key", () =
       },
     ],
     sshAgent: null,
+    unavailableOn: [],
   };
   expect(effectiveChoice("git@h:o/r", credentials, { sshKey: "ssh-ed25519 AAAA" })).toBeNull();
   expect(effectiveChoice("git@h:o/r", credentials, null)).toEqual({ sshKey: "ssh-ed25519 BBBB" });

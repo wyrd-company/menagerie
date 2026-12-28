@@ -26,6 +26,7 @@ const credentials: Credentials = {
     },
   ],
   sshAgent: null,
+  unavailableOn: [],
 };
 const used: BackupRepository = {
   id: "example-backups",
@@ -235,7 +236,12 @@ it("offers credentials for the URL forms the service accepts", async () => {
 });
 
 it("says why the agent offers no key", async () => {
-  stubApi([], { githubApps: [], sshKeys: [], sshAgent: "the SSH agent could not be reached" });
+  stubApi([], {
+    githubApps: [],
+    sshKeys: [],
+    sshAgent: "the SSH agent could not be reached",
+    unavailableOn: [],
+  });
   render(<BackupRepositoriesScreen />);
   await userEvent.click(
     (await screen.findAllByRole("button", { name: "Register repository" }))[0]!,

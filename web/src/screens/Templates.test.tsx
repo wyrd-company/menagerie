@@ -122,6 +122,7 @@ const credentials = () =>
       },
     ],
     sshAgent: null,
+    unavailableOn: [],
   });
 
 describe("a template's credential", () => {

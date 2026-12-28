@@ -104,11 +104,12 @@ func TestCredentialListMergesAnswersWhileAnotherHostIsLost(t *testing.T) {
 	list := decode[struct {
 		GitHubApps, SSHKeys []offer
 		SSHAgent            *string
+		UnavailableOn       []string
 	}](t, body)
 	want := []string{"b-host", "c-host"}
 	if resp.StatusCode != 200 || len(list.GitHubApps) != 1 || list.GitHubApps[0].Name != "Same-App" || !slices.Equal(list.GitHubApps[0].Hosts, want) ||
 		len(list.SSHKeys) != 1 || list.SSHKeys[0].Name != "shared" || !slices.Equal(list.SSHKeys[0].Hosts, want) || list.SSHAgent != nil ||
-		slices.Contains(c.Hosts(), "a-host") {
+		!slices.Equal(list.UnavailableOn, []string{"a-host"}) || slices.Contains(c.Hosts(), "a-host") {
 		t.Fatalf("merged answers: %d %s, connected hosts %v", resp.StatusCode, body, c.Hosts())
 	}
 }
@@ -333,7 +334,15 @@ func TestCredentialListDropsAnEarlierAnswerWhenItsSessionEnds(t *testing.T) {
 	stop()
 	close(release)
 	result := <-done
-	if result.Code != 200 || strings.Contains(result.Body.String(), "a-host") || !strings.Contains(result.Body.String(), `"name":"ready"`) {
+	list := decode[struct {
+		SSHKeys []struct {
+			Name  string
+			Hosts []string
+		}
+		UnavailableOn []string
+	}](t, result.Body.Bytes())
+	if result.Code != 200 || len(list.SSHKeys) != 1 || list.SSHKeys[0].Name != "ready" ||
+		!slices.Equal(list.SSHKeys[0].Hosts, []string{"z-host"}) || !slices.Equal(list.UnavailableOn, []string{"a-host"}) {
 		t.Fatalf("the list retained an answer from the lost session: %d %s", result.Code, result.Body)
 	}
 }

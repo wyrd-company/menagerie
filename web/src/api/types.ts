@@ -93,6 +93,7 @@ export interface Credentials {
   sshKeys: SSHKeyChoice[];
   /** Null when the agent listed its keys, else why it listed none. */
   sshAgent: string | null;
+  unavailableOn: string[];
 }
 
 /** A registered template. */
