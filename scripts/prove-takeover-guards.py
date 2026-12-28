@@ -83,6 +83,7 @@ MUTANTS = [
     ("it-gets-no-assignments", SESSIONS, "\tif joined {\n\t\tassign()\n\t}\n", "\tassign()\n", ALONE),
     ("nothing-is-found-there", SESSIONS, "p != nil && p.hasJoined() {\n\t\t\tc.reports", "p != nil {\n\t\t\tc.reports", ALONE),
     ("no-command-goes-there", COMMANDS, "p != nil && !p.hasJoined() {", "false && p != nil && !p.hasJoined() {", ALONE),
+    ("nor-a-pairing-token", CONTROLLER + "/hostrequests.go", "p != nil && !p.hasJoined() {", "false && p != nil && !p.hasJoined() {", ALONE),
     ("policies-that-wait-stay", SESSIONS, "\t\tcase <-p.joined:\n\t\t\tassign()\n", "\t\tcase <-p.joined:\n\t\t\t_ = assign\n", ALONE),
     ("nobody-waits-for-policies-there", COMMANDS, "\t\t\trefusal = ErrOffline\n", "\t\t\t<-p.assigned\n\t\t\trefusal = ErrOffline\n", ALONE),
     ("its-next-inventory-is-the-first", TAKES, "\t\t\t\tc.reports.forget(host)\n", "", "TestPoliciesThatJoinAreAppliedAlsoTheSecondTime"),

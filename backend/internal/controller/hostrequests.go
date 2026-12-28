@@ -16,11 +16,15 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
-// PairingToken asks the workspace's host to mint a token once.
+// PairingToken asks the workspace's host to mint a token once. A host whose offer waits is not
+// asked, as for a job.
 func (c *Controller) PairingToken(ctx context.Context, name string) (agentprotocol.PairingTokenResult, error) {
 	host, err := c.WorkspaceHost(ctx, name)
 	if err != nil {
 		return agentprotocol.PairingTokenResult{}, err
+	}
+	if p := c.on(host); p != nil && !p.hasJoined() {
+		return agentprotocol.PairingTokenResult{}, waits(host)
 	}
 	return Ask(ctx, c, host, agentprotocol.PairingToken{Workspace: name})
 }

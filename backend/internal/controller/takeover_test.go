@@ -673,15 +673,22 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 		// The host has a workspace here already, whose policies wait for it.
 		r.on("site-b", "known")
 		o := r.joins("site-b", agentprotocol.TakeOver{Workspaces: []agentprotocol.OfferedWorkspace{offered("alpha"), offered("beta")}})
-		refused := func(command controller.Command) {
+		asks := func(what string, ask func(context.Context) error) {
 			r.Helper()
 			// One that is sent waits for its answer.
 			ctx, stop := context.WithTimeout(r.Context(), time.Minute)
 			defer stop()
 			var refusal *agentprotocol.Error
-			if _, err := r.hosts.Start(ctx, command); !errors.As(err, &refusal) || refusal.Kind != controller.KindTakeoverWaiting {
-				r.Errorf("a %s of %s gives %v", command.Operation, command.Workspace, err)
+			if err := ask(ctx); !errors.As(err, &refusal) || refusal.Kind != controller.KindTakeoverWaiting {
+				r.Errorf("a %s gives %v", what, err)
 			}
+		}
+		refused := func(command controller.Command) {
+			r.Helper()
+			asks(command.Operation+" of "+command.Workspace, func(ctx context.Context) error {
+				_, err := r.hosts.Start(ctx, command)
+				return err
+			})
 		}
 		prepared := false
 		refused(controller.Command{Workspace: "fresh", Operation: agentprotocol.OperationCreate, Host: "site-b", Prepare: func(*store.Tx, store.Create) (agentprotocol.Parameters, error) {
@@ -689,6 +696,10 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 			return agentprotocol.NoParameters{}, nil
 		}})
 		refused(controller.Command{Workspace: "known", Operation: agentprotocol.OperationStart})
+		asks("pairing token of known", func(ctx context.Context) error {
+			_, err := r.hosts.PairingToken(ctx, "known")
+			return err
+		})
 		if prepared {
 			r.Error("something is stored for a command that nobody sends")
 		}

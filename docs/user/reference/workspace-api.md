@@ -1054,7 +1054,7 @@ Type: object.
 
 ### `WaitingTakeover` schema
 
-An offer of which nothing is taken yet. The workspaces of the host run and are backed up as before, and a job for the host is refused as `takeover-waiting`. It waits while `nameTaken` has names that no manager has confirmed, while `lacksCredentials` has something, and while there is a `problem`.
+An offer of which nothing is taken yet. The workspaces of the host run and are backed up as before, and a job or a pairing token for the host is refused as `takeover-waiting`. It waits while `nameTaken` has names that no manager has confirmed, while `lacksCredentials` has something, and while there is a `problem`.
 
 Type: object.
 

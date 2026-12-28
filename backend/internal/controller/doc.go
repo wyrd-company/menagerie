@@ -499,8 +499,10 @@
 // settled the host has not joined. It is sent no assignments, because the first ones would take
 // the backup repository of every workspace that this controller does not know, and the agent
 // goes on with its own. What it reports is not recorded, so none of its workspaces is found here
-// as a discovery before it is taken with its data. Nothing that a manager asks of it is sent, and
-// policies stay queued. The events of its jobs are taken as those of any host.
+// as a discovery before it is taken with its data. No job and no pairing token that a manager asks
+// for is asked of it, and policies stay queued. It still is asked for what only reads: the
+// credentials that it offers, the policies that it can grant, and the check of an address, a
+// template or a backup repository, for which any connected host may be chosen.
 //
 // The offer is taken whole, in the transaction that stores the report of it, or it waits: for a
 // manager when a workspace of another host has the name of one that it brings, and for the
