@@ -135,9 +135,10 @@ description: >-
   policies. A missing or invalid group choice is 422 `policy-choice-required`,
   naming the group; a policy outside the grant is 422 `policy-outside-grant`;
   policies without `provisioning.wyrwood` are 409 `provisioning-unavailable`;
-  an unreadable grant is 503 `wyrwood-unavailable`. With host provisioning a
+  an unreadable grant is 503 `wyrwood-unavailable`. When the
+  host of the create has `provisioning.wyrwood` a
   workspace name is 1 to 63 lowercase letters, digits, `_` or `-`, starting
-  with a letter or digit, else 400 `invalid-workspace-name`. No policy is not
+  with a letter or digit, else 400 `invalid-workspace-name`, also while its Wyrwood does not answer. No policy is not
   a create refusal. A template upgrade preserves the stored selection.
 
 

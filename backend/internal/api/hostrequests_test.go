@@ -896,6 +896,68 @@ func TestACreateIsForTheHostThatItNames(t *testing.T) {
 	refuses("fifth", `,"host":"z-host"`, 503, "host-offline", "the host is not connected")
 }
 
+// TestAHostsOwnWyrwoodDecidesForIt has a controller whose own host has no Wyrwood, one other host
+// with one and one without. What a create may be called, and what a manager is told to configure,
+// follow from the host that is asked for, and never from the controller's.
+func TestAHostsOwnWyrwoodDecidesForIt(t *testing.T) {
+	f := newFixture(t, nil)
+	f.register(t)
+	runs := func() agent.Operations {
+		return agent.Operations{agentprotocol.OperationCreate: func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+			return func(context.Context, *jobs.Run) error { return nil }, nil
+		}}
+	}
+	f.operations[agentprotocol.OperationCreate] = runs()[agentprotocol.OperationCreate]
+	c := f.server.opts.Hosts
+	var managers []*jobs.Manager
+	connect := func(name string, policies agent.PolicySource) {
+		t.Helper()
+		manager := jobs.NewManager(context.Background(), jobs.Options{})
+		managers = append(managers, manager)
+		connectAgent(t, c, name, agent.Options{HostRequests: agent.HostRequests{Policies: policies}, Jobs: manager, Operations: runs()}, nil, nil)
+	}
+	create := func(name, host, policies string, status int, kind, message string) {
+		t.Helper()
+		resp, body := f.do(t, http.MethodPost, "/api/jobs", fmt.Sprintf(`{"operation":"create","workspace":%q,"templateId":"sample","host":%q,"policies":%s}`, name, host, policies))
+		if status == http.StatusAccepted {
+			if resp.StatusCode != status {
+				t.Errorf("the create of %s on %s: %d %s", name, host, resp.StatusCode, body)
+			}
+			return
+		}
+		assertRefusal(t, resp.StatusCode, body, status, kind, "", message)
+	}
+	settings := func(message string) {
+		t.Helper()
+		resp, body := f.do(t, http.MethodPut, "/api/policies/settings", `{"required":[],"groups":[],"revision":0}`)
+		assertRefusal(t, resp.StatusCode, body, 409, "provisioning-unavailable", "", message)
+	}
+	const name = "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit."
+
+	connect("plain", nil)
+	settings("Configure provisioning.wyrwood on one of the hosts local, plain before changing policy settings.")
+	connect("bound", &policyFixture{policies: []operator.Policy{{Name: "one"}}})
+	create("Upper", "bound", `["one"]`, 400, "invalid-workspace-name", name)
+	create("Upper", "bound", `[]`, 400, "invalid-workspace-name", name)
+	create("upper", "bound", `["one"]`, 202, "", "")
+	create("Upper", "plain", `["one"]`, 409, "provisioning-unavailable", "Configure provisioning.wyrwood on host plain before choosing workspace policies.")
+	create("Upper", "local", `["one"]`, 409, "provisioning-unavailable", "Configure provisioning.wyrwood before choosing workspace policies.")
+	create("Upper", "plain", `[]`, 202, "", "")
+	create("Lower", "local", `[]`, 202, "", "")
+	if err := f.data.Update(t.Context(), func(tx *store.Tx) error {
+		return errors.Join(tx.AddWorkspace("there", "plain"), tx.SetReport("plain", "there", store.Report{State: store.StateStopped}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := f.do(t, http.MethodPut, "/api/workspaces/there/policies", `{"policies":[],"revision":0}`)
+	assertRefusal(t, resp.StatusCode, body, 409, "provisioning-unavailable", "", "Configure provisioning.wyrwood on host plain before changing workspace policies.")
+
+	f.settle(t)
+	for _, manager := range managers {
+		controllertest.Settle(t, c, manager)
+	}
+}
+
 // A controller to which no host belongs yet, as one without an agent of its own, has nowhere to
 // create a workspace.
 func TestACreateNeedsAnApprovedHost(t *testing.T) {

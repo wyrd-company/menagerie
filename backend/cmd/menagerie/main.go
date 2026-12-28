@@ -357,7 +357,7 @@ func composeController(cfg *config.Config, decided *store.Store) (options contro
 // until ctx ends. failed receives why something else of the process stopped, nil for nothing.
 func serveManagers(ctx context.Context, cfg *config.Config, decided *store.Store, hosts *controller.Controller, failed <-chan error) error {
 	versions := &registry.Registry{Data: decided, Hosts: hosts}
-	handler, err := signedIn(newServer(cfg, decided, hosts, versions), cfg.OIDC)
+	handler, err := signedIn(newServer(decided, hosts, versions), cfg.OIDC)
 	if err != nil {
 		return err
 	}
@@ -644,15 +644,15 @@ func hostOperations(cfg *config.Config, root *workspace.Root, held *agentstore.S
 }
 
 // newServer composes the workspace API, whose jobs and host requests go to hosts,
-// and the web UI embedded at build time.
-func newServer(cfg *config.Config, data *store.Store, hosts *controller.Controller, versions *registry.Registry) *api.Server {
+// and the web UI embedded at build time. It gets nothing of the configuration: that is of this
+// process, and what the API says of a host is for the host to say.
+func newServer(data *store.Store, hosts *controller.Controller, versions *registry.Registry) *api.Server {
 	return api.New(api.Options{
-		Provisioned: cfg.Provisioning != nil,
-		Data:        data,
-		Hosts:       hosts,
-		Registry:    versions,
-		Backups:     &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
-		UI:          web.FS,
+		Data:     data,
+		Hosts:    hosts,
+		Registry: versions,
+		Backups:  &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
+		UI:       web.FS,
 	})
 }
 

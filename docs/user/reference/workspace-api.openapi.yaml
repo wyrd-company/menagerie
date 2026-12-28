@@ -1368,7 +1368,8 @@ components:
           description: >-
             Create only: the name of the approved host on which the workspace is
             created. Absent, it is the only approved host, and the create is
-            refused as invalid-request when none or several are approved. A name
+            refused as invalid-request when none or several are approved. An
+            empty text counts as absent. A name
             that no approved host has is unknown-host, and a host that is not
             connected host-offline, both before any job.
         policies:

@@ -31,8 +31,6 @@ type Options struct {
 	// Hosts runs every job, on the host of its workspace, has the jobs of every
 	// host, and answers what else needs a host.
 	Hosts *controller.Controller
-	// Provisioned says that a create needs a name that Wyrwood and Xolotl take.
-	Provisioned bool
 	// Registry registers and changes templates.
 	Registry Registry
 	// Backups registers backup repositories. Nil registers none.

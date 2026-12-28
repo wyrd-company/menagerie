@@ -81,13 +81,13 @@ func (s *Server) savePolicySettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send required, groups and a non-negative revision in one JSON document."})
 		return
 	}
-	grant, policies, _, err := s.readPolicies(r.Context())
+	grant, policies, hosts, err := s.readPolicies(r.Context())
 	if err != nil {
 		writeHostError(w, err)
 		return
 	}
 	if grant == nil {
-		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing policy settings."})
+		s.writeRequestError(w, s.withoutWyrwood(r.Context(), "changing policy settings", hosts...))
 		return
 	}
 	allowed := make([]string, 0, len(policies))
