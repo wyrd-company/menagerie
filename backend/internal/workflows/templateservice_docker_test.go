@@ -23,6 +23,8 @@ import (
 	"github.com/docker/docker/api/types/image"
 	dockerclient "github.com/docker/docker/client"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
@@ -81,8 +83,10 @@ func TestCreateAndUpgradeRunTheDevcontainer(t *testing.T) {
 	containers := testContainers(t, client)
 	rt := devcontainer.New(client, devcontainer.Options{Containers: containers, RunnerImage: func(context.Context) (string, error) { return initializeImage, nil }})
 	pull(t, client, initializeImage, hookImage)
-	steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(rt), Data: testData(t)})
-	a := newAcceptWith(t, steps, acceptOptions{containers: containers, image: hookImage})
+	own := controllertest.AgentData(t)
+	steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(rt), Data: own})
+	a := newAcceptWith(t, steps, acceptOptions{containers: containers, image: hookImage, own: own,
+		runtimeOf: func(assignment agentprotocol.Assignment) Runtime { return steps.For(assignment) }})
 	// Remove only the containers labelled for this test's workspaces.
 	t.Cleanup(func() {
 		list, _ := client.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", "devcontainer.local_folder"))})

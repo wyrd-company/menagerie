@@ -54,18 +54,18 @@ func (r *Root) Path() string { return r.path }
 // under the root whose names ValidName accepts. Symbolic links and files are
 // not workspaces.
 func (r *Root) Names() ([]string, error) {
-	entries, err := os.ReadDir(r.path)
-	if err != nil {
-		return nil, fmt.Errorf("read workspace root: %w", err)
-	}
-	var names []string
+	seen, err := r.See()
+	return seen.Names, err
+}
+
+func names(entries []os.DirEntry) (names []string) {
 	for _, e := range entries {
 		if e.IsDir() && ValidName(e.Name()) == nil {
 			names = append(names, e.Name())
 		}
 	}
 	sort.Strings(names)
-	return names, nil
+	return names
 }
 
 // FolderPath returns the absolute folder path for a workspace name without

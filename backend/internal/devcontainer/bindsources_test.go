@@ -26,7 +26,11 @@ type bufferProgress struct {
 	phases []string
 }
 
-func (p *bufferProgress) Phase(name string)      { p.phases = append(p.phases, name) }
+func (p *bufferProgress) Phase(name string) error {
+	p.phases = append(p.phases, name)
+	return nil
+}
+func (p *bufferProgress) Here() error            { return nil }
 func (p *bufferProgress) Log(_ string) io.Writer { return &p.Buffer }
 
 // definitionFixture writes a workspace with the definition body under a new

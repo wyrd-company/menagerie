@@ -16,7 +16,11 @@ SOURCE = ROOT / "backend/internal/store/policies.go"
 TESTS = "TestPolicySettings"
 MUTANTS = [
     ("stale-settings", "if old.Revision != next.Revision {", "if false {"),
-    ("outside-grant", "if len(outside) > 0 {", "if false {"),
+    (
+        "outside-grant",
+        "if e := CheckAllowed(added, allowed); e != nil {",
+        "if e := CheckAllowed(added, allowed); false && e != nil {",
+    ),
     (
         "required-propagation",
         "SELECT name, ? FROM workspaces WHERE NOT EXISTS",

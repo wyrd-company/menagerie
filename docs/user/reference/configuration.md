@@ -12,20 +12,25 @@ Download the schema: [configuration.schema.json](configuration.schema.json) (JSO
 
 ## Sources and precedence
 
-Both the workspace service and the template service read one strict YAML document. Unknown keys, an empty document, and multi-document YAML files are rejected at start-up. Menagerie does not read configuration settings from per-setting environment variables or admin policy layers.
+The workspace service and, beside an agent, the template service read one strict YAML document. Unknown keys, an empty document, and multi-document YAML files are rejected at start-up. Menagerie does not read configuration settings from per-setting environment variables or admin policy layers.
 
 | Surface | Name | Role | Default |
 | --- | --- | --- | --- |
 | CLI flag | `-config <path>` | Path to the YAML configuration file read by the workspace and template services. | `/etc/menagerie/config.yml` |
 | Container environment | `MENAGERIE_HEALTH_URL` | URL checked by the container health check when `listen` changes. | `http://127.0.0.1:8080/healthz` |
 | Container environment | `MENAGERIE_TEMPLATE_SOCKET` | Socket path checked by the container health check when `template-service.socket` changes. | `/run/menagerie/template.sock` |
+| Container environment | `MENAGERIE_HOOK_RUNNER_SOCKET` | Socket path checked by the health check of an agent without `oidc`, which has no HTTP listener, when `template-service.hook-runner-socket` changes. | `/run/menagerie/hook-runner.sock` |
 | Container environment | `SSH_AUTH_SOCK` | Wyrwood SSH agent socket used by Toha's SSH Git transport. | `/run/wyrwood/ssh-agent.sock` |
 | Container environment | `SSL_CERT_FILE` | Optional certificate authority bundle for private Git servers. | Image CA bundle |
 | Workspace container environment | `MENAGERIE_WORKSPACE_SOCKET` | Unix socket path read by `workspace-commit` inside a workspace devcontainer. | `/run/menagerie/workspace.sock` |
 
 ## Top-level constraints
 
-- Required top-level keys: `workspace-root`, `wyrwood-directory`, `oidc`.
+- The keys decide the roles of the process, and at least one of these is required. `oidc`: The controller, which serves the interface and the API. `workspace-root`: The agent of its host, which does the work on the workspaces there. With both, one process has both roles.
+- Only with `oidc`: `listen`, `agents`, `template-versions`, `alerts`.
+- Only with `workspace-root`: `wyrwood-directory`, `template-service`, `runner-image`, `registry-credentials`, `local-env`, `job-limits`, `workspace-socket`, `auto-commit`, `github-apps`, `github-app`, `provisioning`, `workspace-repository`, `controller`.
+- `workspace-root` requires `wyrwood-directory`.
+- `controller` is required without `oidc`, and refused beside it. An agent alone names the controller it belongs to.
 - Unknown top-level keys are rejected (`additionalProperties: false`).
 - Mutual exclusion: `github-app` and `github-apps` cannot both be present. github-app and github-apps are two forms of one setting: a configuration has one or the other, not both.
 
@@ -34,10 +39,16 @@ Both the workspace service and the template service read one strict YAML documen
 | Key | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `listen` | string |  | `:8080` | No | HTTP listen address of the workspace service. |
-| `workspace-root` | string | Matches `^/.` |  | Yes | Absolute folder whose direct child folders are the workspaces, unless their names start with a dot. Same path in the container and on the host; not the filesystem root. |
+| `agents` | object |  |  | No | Lets agents on other hosts connect. Absent, no other host can. |
+| `agents.listen` | string | Matches `:[0-9]{1,5}$`; Examples: `:8022` |  | Yes | Address and port of the SSH listener for agents. An agent works only once a manager has approved its key. Do not expose the port to the public internet. |
+| `controller` | object |  |  | No | The controller that an agent without `oidc` belongs to. The agent dials it, and a manager approves the agent's key there once. |
+| `controller.address` | string | Matches `^ssh://[^/?#@]+$`; Examples: `ssh://menagerie.example.test:8022` |  | Yes | Where the controller waits for agents, the address of its `agents.listen` as this host reaches it: ssh://host[:port], with port 22 when absent. |
+| `controller.host-key` | string | Matches `^SHA256:[A-Za-z0-9+/]{43}$` |  | Yes | SHA256 fingerprint of the controller's host key, as the controller's log and GET /api/hosts give it. The agent sends nothing to a controller with another key. |
+| `controller.name` | string | Matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; Examples: `build-host` |  | No | The host's name at the controller. Set it, so that the name never changes: absent, it is the name Docker Engine gives its host, and a host whose name changes waits for an approval again, as another host. |
+| `workspace-root` | string | Matches `^/.` |  | No | Makes the process the agent of its host. Absolute folder whose direct child folders are the workspaces, unless their names start with a dot. Same path in the container and on the host; not the filesystem root. |
 | `workspace-repository` | string | Length >= 1 |  | No | **Deprecated.** The backup repository of earlier releases, read only by the workspace service's first-start import, which registers it once in Menagerie's data and gives it to every existing workspace; backup repositories are registered in the interface. |
-| `wyrwood-directory` | string | Matches `^/` |  | Yes | Absolute Wyrwood consumer directory holding the SSH agent socket. |
-| `oidc` | object |  |  | Yes | Identity provider and Menagerie's public OIDC client. The client has no secret: it uses the authorization code flow with PKCE S256. |
+| `wyrwood-directory` | string | Matches `^/` |  | No | Required with workspace-root. Absolute Wyrwood consumer directory holding the SSH agent socket. |
+| `oidc` | object |  |  | No | Makes the process the controller. Identity provider and Menagerie's public OIDC client. The client has no secret: it uses the authorization code flow with PKCE S256. |
 | `oidc.issuer` | string | Matches `^https?://[^/]` |  | Yes | OIDC issuer URL; discovery reads {issuer}/.well-known/openid-configuration. |
 | `oidc.client-id` | string | Length >= 1 |  | Yes | Id of the public client registered for Menagerie. |
 | `oidc.redirect-url` | string | Matches `^https?://[^/?#@]+/auth/callback$` |  | Yes | Redirect URI registered for the client: the origin browsers use for Menagerie followed by /auth/callback. With https every cookie is Secure. |

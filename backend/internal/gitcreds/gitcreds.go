@@ -24,9 +24,10 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/credential"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // Key is an SSH key the agent offers for Git: its name, the agent's comment
@@ -189,10 +190,18 @@ func NormalKey(publicKey string) (string, bool) {
 	return authorized(parsed), true
 }
 
+// Assigned is the credential an agent is told of as c, nil for none.
+func Assigned(c *agentprotocol.Credential) credential.Credential {
+	if c == nil {
+		return credential.Credential{}
+	}
+	return credential.Credential{App: c.GitHubApp, Key: c.SSHKey}
+}
+
 // NormalCredential is c with its key in the form a credential records, or
 // a *FitError for one that names an App and a key, or a key that is not a
 // public key.
-func NormalCredential(c store.Credential) (store.Credential, error) {
+func NormalCredential(c credential.Credential) (credential.Credential, error) {
 	if c.App != "" && c.Key != "" {
 		return c, &FitError{Message: "a credential is a GitHub App or an SSH key, not both"}
 	}
@@ -210,7 +219,7 @@ func NormalCredential(c store.Credential) (store.Credential, error) {
 // host refused: " with GitHub App {name}", or " with SSH key
 // {fingerprint}". The zero credential, chosen by URL, is "". Neither names
 // a secret.
-func Phrase(c store.Credential) string {
+func Phrase(c credential.Credential) string {
 	switch {
 	case c.App != "":
 		return " with GitHub App " + c.App
@@ -226,7 +235,7 @@ func Phrase(c store.Credential) string {
 // SSH URL takes an SSH key that is not the excluded key; an https URL that
 // an App's server holds takes an App that serves it; any other https URL
 // takes none. The URL is one ValidURL accepts. A *FitError refuses it.
-func (s *Source) Fit(ctx context.Context, url string, c store.Credential) error {
+func (s *Source) Fit(ctx context.Context, url string, c credential.Credential) error {
 	endpoint, err := transport.NewEndpoint(url)
 	if err != nil {
 		return &FitError{Message: "the URL is not a valid Git URL"}
@@ -278,7 +287,7 @@ func (s *Source) Fit(ctx context.Context, url string, c store.Credential) error 
 // repository's does not. An SSH key, and the zero credential, need no
 // such check: an SSH host always asks for a key. c fits url (Fit). A
 // *FitError refuses it, naming the App and GitHub's fixed reason.
-func (s *Source) Authenticate(ctx context.Context, url string, c store.Credential) error {
+func (s *Source) Authenticate(ctx context.Context, url string, c credential.Credential) error {
 	if c.App == "" {
 		return nil
 	}
@@ -307,7 +316,7 @@ func (s *Source) Authenticate(ctx context.Context, url string, c store.Credentia
 // Auth is the authentication of every transfer with c: only the App it
 // names, only the key it names, or for the zero credential the earlier
 // rule chosen by URL.
-func (s *Source) Auth(c store.Credential) backup.Auth {
+func (s *Source) Auth(c credential.Credential) backup.Auth {
 	switch {
 	case c.Key != "":
 		return backup.AgentKeyAuthRefusing(s.Socket, c.Key, s.refuse, s.KnownHosts...)

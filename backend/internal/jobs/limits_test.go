@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -111,44 +112,9 @@ func (c *fakeClock) Advance(d time.Duration) {
 	}
 }
 
-type recordedAlerts struct {
-	mu          sync.Mutex
-	failed      []Snapshot
-	longRunning []Snapshot
-	// order holds the event of each alert, as the alerts package names it.
-	order []string
-}
-
-func (a *recordedAlerts) JobFailed(s Snapshot) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.failed = append(a.failed, s)
-	a.order = append(a.order, "job-failed")
-}
-
-func (a *recordedAlerts) JobLongRunning(s Snapshot) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.longRunning = append(a.longRunning, s)
-	a.order = append(a.order, "job-long-running")
-}
-
-func (a *recordedAlerts) events() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]string(nil), a.order...)
-}
-
-func (a *recordedAlerts) counts() (int, int) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return len(a.failed), len(a.longRunning)
-}
-
-func limitedManager(ctx context.Context, clock *fakeClock, opts Options) (*Manager, *recordedAlerts) {
-	alerts := &recordedAlerts{}
-	opts.Alerts, opts.Now, opts.AfterFunc = alerts, clock.Now, clock.AfterFunc
-	return NewManager(ctx, opts), alerts
+func limitedManager(ctx context.Context, clock *fakeClock, opts Options) *Manager {
+	opts.Now, opts.AfterFunc = clock.Now, clock.AfterFunc
+	return NewManager(ctx, opts)
 }
 
 // steps lets a test drive a runner: the runner calls serve, which runs on
@@ -206,7 +172,7 @@ func waitPhase(t *testing.T, job *Job, phase string) {
 
 func TestPhaseLimitCancelsTheJobAndFreesTheWorkspace(t *testing.T) {
 	clock := newFakeClock()
-	m, alerts := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 2 * time.Hour, Phases: map[string]time.Duration{"build": 45 * time.Minute}}})
+	m := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 2 * time.Hour, Phases: map[string]time.Duration{"build": 45 * time.Minute}}})
 	var cause error
 	job, err := m.Start("alpha", "rebuild", func(ctx context.Context, run *Run) error {
 		run.Phase("build")
@@ -247,9 +213,6 @@ func TestPhaseLimitCancelsTheJobAndFreesTheWorkspace(t *testing.T) {
 	if !logged {
 		t.Fatal("no log line at the cancel")
 	}
-	if failed, _ := alerts.counts(); failed != 1 || alerts.failed[0].Error.Kind != KindTimedOut {
-		t.Fatalf("failed alerts %+v", alerts.failed)
-	}
 	next, err := m.Start("alpha", "start", func(context.Context, *Run) error { return nil })
 	if err != nil {
 		t.Fatalf("workspace not freed: %v", err)
@@ -259,7 +222,7 @@ func TestPhaseLimitCancelsTheJobAndFreesTheWorkspace(t *testing.T) {
 
 func TestJobLimitNamesThePhaseAndFollowsTheOperation(t *testing.T) {
 	clock := newFakeClock()
-	m, _ := limitedManager(context.Background(), clock, Options{Limits: Limits{
+	m := limitedManager(context.Background(), clock, Options{Limits: Limits{
 		Default:    2 * time.Hour,
 		Operations: map[string]time.Duration{"rebuild": time.Hour},
 	}})
@@ -293,9 +256,8 @@ func TestJobLimitNamesThePhaseAndFollowsTheOperation(t *testing.T) {
 // Menagerie's work and never the manager answering an interview.
 func TestWaitingPausesEveryLimit(t *testing.T) {
 	clock := newFakeClock()
-	m, alerts := limitedManager(context.Background(), clock, Options{
-		Limits:      Limits{Default: 10 * time.Minute, Phases: map[string]time.Duration{"interview": 8 * time.Minute}},
-		LongRunning: 9 * time.Minute,
+	m := limitedManager(context.Background(), clock, Options{
+		Limits: Limits{Default: 10 * time.Minute, Phases: map[string]time.Duration{"interview": 8 * time.Minute}},
 	})
 	steps := make(steps)
 	job, _ := m.Start("alpha", "create", steps.serve)
@@ -318,9 +280,6 @@ func TestWaitingPausesEveryLimit(t *testing.T) {
 	if s := job.Snapshot(); s.State != WaitingForAnswers {
 		t.Fatalf("waiting job ended: %+v %+v", s, s.Error)
 	}
-	if _, lr := alerts.counts(); lr != 0 {
-		t.Fatal("long-running alert while waiting")
-	}
 	// The answer resumes the interview phase: its limit starts again, the
 	// job limit keeps the four minutes already run.
 	steps.do(func(run *Run) { run.Phase("interview") })
@@ -328,9 +287,6 @@ func TestWaitingPausesEveryLimit(t *testing.T) {
 		t.Fatalf("resumed deadline %v", s.Deadline)
 	}
 	clock.Advance(5 * time.Minute)
-	if _, lr := alerts.counts(); lr != 1 {
-		t.Fatalf("long-running alerts %d after nine running minutes", lr)
-	}
 	if s := job.Snapshot(); s.State != Running {
 		t.Fatalf("ended after nine running minutes: %+v %+v", s, s.Error)
 	}
@@ -339,14 +295,11 @@ func TestWaitingPausesEveryLimit(t *testing.T) {
 	if snap.Error == nil || snap.Error.Message != "the job passed its 10m limit in the interview phase" {
 		t.Fatalf("%+v %+v", snap, snap.Error)
 	}
-	if _, lr := alerts.counts(); lr != 1 {
-		t.Fatalf("long-running alerts %d", lr)
-	}
 }
 
 func TestPhaseLimitCountsFromEachEntry(t *testing.T) {
 	clock := newFakeClock()
-	m, _ := limitedManager(context.Background(), clock, Options{Limits: Limits{Phases: map[string]time.Duration{"interview": 10 * time.Minute}}})
+	m := limitedManager(context.Background(), clock, Options{Limits: Limits{Phases: map[string]time.Duration{"interview": 10 * time.Minute}}})
 	steps := make(steps)
 	job, _ := m.Start("alpha", "upgrade", steps.serve)
 	enter := func() { steps.do(func(run *Run) { run.Phase("interview") }) }
@@ -371,7 +324,7 @@ func TestPhaseLimitCountsFromEachEntry(t *testing.T) {
 func TestALateTickChangesNothing(t *testing.T) {
 	clock := newFakeClock()
 	clock.lateStop = true
-	m, _ := limitedManager(context.Background(), clock, Options{Limits: Limits{Phases: map[string]time.Duration{"build": 10 * time.Minute}}})
+	m := limitedManager(context.Background(), clock, Options{Limits: Limits{Phases: map[string]time.Duration{"build": 10 * time.Minute}}})
 	steps := make(steps)
 	job, _ := m.Start("alpha", "start", steps.serve)
 	steps.do(func(run *Run) { run.Phase("build") })
@@ -402,7 +355,7 @@ func TestATimeoutAtTheEndWins(t *testing.T) {
 	for name, fire := range map[string]bool{"timer runs in the window": true, "timer not yet run": false} {
 		t.Run(name, func(t *testing.T) {
 			clock := newFakeClock()
-			m, alerts := limitedManager(context.Background(), clock, Options{Limits: Limits{Phases: map[string]time.Duration{"build": time.Minute}}})
+			m := limitedManager(context.Background(), clock, Options{Limits: Limits{Phases: map[string]time.Duration{"build": time.Minute}}})
 			job, _ := m.Start("alpha", "start", func(_ context.Context, run *Run) error {
 				run.Phase("build")
 				clock.Pass(2 * time.Minute)
@@ -414,9 +367,6 @@ func TestATimeoutAtTheEndWins(t *testing.T) {
 			snap := awaitEnd(t, job)
 			if snap.State != Failed || snap.Error == nil || snap.Error.Message != "the build phase passed its 1m limit" {
 				t.Fatalf("%+v %+v", snap, snap.Error)
-			}
-			if failed, _ := alerts.counts(); failed != 1 {
-				t.Fatalf("%d failed alerts", failed)
 			}
 		})
 	}
@@ -451,7 +401,7 @@ func TestAPassedLimitSurvivesTheChange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := newFakeClock()
 			clock.lateStop = true
-			m, _ := limitedManager(context.Background(), clock, Options{Limits: tc.limits})
+			m := limitedManager(context.Background(), clock, Options{Limits: tc.limits})
 			steps := make(steps)
 			job, _ := m.Start("alpha", "create", steps.serve)
 			first := "build"
@@ -470,98 +420,9 @@ func TestAPassedLimitSurvivesTheChange(t *testing.T) {
 	}
 }
 
-// TestAPassedThresholdIsAlertedAtTheEnd ends a job, or starts it waiting,
-// after its running time passed the long-running threshold but before the
-// threshold's timer runs. The threshold passed while the job ran, so the
-// alert is sent once, and before a failure's.
-func TestAPassedThresholdIsAlertedAtTheEnd(t *testing.T) {
-	cases := map[string]struct {
-		end  func(*Run) error
-		want []string
-	}{
-		"succeeded": {func(*Run) error { return nil }, []string{"job-long-running"}},
-		"failed":    {func(*Run) error { return errors.New("boom") }, []string{"job-long-running", "job-failed"}},
-		"waiting": {func(run *Run) error {
-			_ = run.SetState(WaitingForAnswers)
-			return ErrEnded
-		}, []string{"job-long-running"}},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			clock := newFakeClock()
-			clock.lateStop = true
-			m, alerts := limitedManager(context.Background(), clock, Options{LongRunning: time.Minute})
-			job, _ := m.Start("alpha", "start", func(_ context.Context, run *Run) error {
-				run.Phase("build")
-				clock.Pass(2 * time.Minute)
-				return tc.end(run)
-			})
-			awaitEnd(t, job)
-			clock.Advance(0)
-			if got := alerts.events(); !slices.Equal(got, tc.want) {
-				t.Fatalf("alerts %q, want %q", got, tc.want)
-			}
-			if alerts.longRunning[0].State != Running || alerts.longRunning[0].Phase != "build" {
-				t.Fatalf("long-running snapshot %+v", alerts.longRunning[0])
-			}
-		})
-	}
-}
-
-// lockCheckedAlerts records whether the job's lock was held at each alert.
-type lockCheckedAlerts struct {
-	recordedAlerts
-	job      *Job
-	unlocked []string
-}
-
-func (a *lockCheckedAlerts) check(event string) {
-	if a.job.mu.TryLock() {
-		a.job.mu.Unlock()
-		a.unlocked = append(a.unlocked, event)
-	}
-}
-
-func (a *lockCheckedAlerts) JobFailed(s Snapshot) {
-	a.check("job-failed")
-	a.recordedAlerts.JobFailed(s)
-}
-
-func (a *lockCheckedAlerts) JobLongRunning(s Snapshot) {
-	a.check("job-long-running")
-	a.recordedAlerts.JobLongRunning(s)
-}
-
-// TestAlertsAreRaisedUnderTheJobLock raises a warning from the threshold's
-// timer and a failure from the end. Each is raised under the lock that
-// orders the job's changes, so no failure can be raised between a timer's
-// claim of the warning and its raising, and the warning comes first.
-func TestAlertsAreRaisedUnderTheJobLock(t *testing.T) {
-	clock := newFakeClock()
-	alerts := &lockCheckedAlerts{}
-	m := NewManager(context.Background(), Options{LongRunning: time.Minute, Alerts: alerts, Now: clock.Now, AfterFunc: clock.AfterFunc})
-	fail := make(chan struct{})
-	job, _ := m.Start("alpha", "start", func(_ context.Context, r *Run) error {
-		r.Phase("build")
-		<-fail
-		return errors.New("boom")
-	})
-	alerts.job = job
-	waitPhase(t, job, "build")
-	clock.Advance(time.Minute)
-	close(fail)
-	awaitEnd(t, job)
-	if got := alerts.events(); !slices.Equal(got, []string{"job-long-running", "job-failed"}) {
-		t.Fatalf("alerts %q", got)
-	}
-	if len(alerts.unlocked) != 0 {
-		t.Fatalf("raised without the job lock: %q", alerts.unlocked)
-	}
-}
-
 func TestTimedOutRunnerHoldsTheSlotUntilItReturns(t *testing.T) {
 	clock := newFakeClock()
-	m, _ := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: time.Minute}})
+	m := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: time.Minute}})
 	release := make(chan struct{})
 	job, _ := m.Start("alpha", "start", func(_ context.Context, run *Run) error {
 		run.Phase("up")
@@ -587,7 +448,7 @@ func TestTimedOutRunnerHoldsTheSlotUntilItReturns(t *testing.T) {
 func TestShutdownIsNotATimeout(t *testing.T) {
 	clock := newFakeClock()
 	ctx, cancel := context.WithCancel(context.Background())
-	m, _ := limitedManager(ctx, clock, Options{Limits: Limits{Default: time.Minute}})
+	m := limitedManager(ctx, clock, Options{Limits: Limits{Default: time.Minute}})
 	release := make(chan struct{})
 	job, _ := m.Start("alpha", "start", func(ctx context.Context, run *Run) error {
 		run.Phase("up")
@@ -603,28 +464,9 @@ func TestShutdownIsNotATimeout(t *testing.T) {
 	}
 }
 
-func TestOnlyFailedJobsAlert(t *testing.T) {
-	clock := newFakeClock()
-	m, alerts := limitedManager(context.Background(), clock, Options{LongRunning: time.Hour})
-	for i, runner := range []Runner{
-		func(context.Context, *Run) error { return nil },
-		func(context.Context, *Run) error { return ErrEnded },
-		func(context.Context, *Run) error { return errors.New("boom") },
-	} {
-		job, _ := m.Start("alpha", "start", runner)
-		if snap := awaitEnd(t, job); i == 2 && snap.State != Failed {
-			t.Fatalf("%+v", snap)
-		}
-	}
-	clock.Advance(2 * time.Hour)
-	if failed, lr := alerts.counts(); failed != 1 || lr != 0 || alerts.failed[0].Error.Message != "boom" {
-		t.Fatalf("failed %+v long-running %d", alerts.failed, lr)
-	}
-}
-
 func TestNoLimitMeansNoDeadline(t *testing.T) {
 	clock := newFakeClock()
-	m, _ := limitedManager(context.Background(), clock, Options{})
+	m := limitedManager(context.Background(), clock, Options{})
 	release := make(chan struct{})
 	job, _ := m.Start("alpha", "start", func(_ context.Context, run *Run) error {
 		run.Phase("build")
@@ -697,8 +539,7 @@ func TestPhasesAreThePublishedPhases(t *testing.T) {
 
 // A final step's effect and the job's outcome agree: a limit that passed
 // before the step times the job out and the step never runs; one that
-// passes as a step finishes that succeeds, or before the runner returns,
-// times nothing out.
+// passes while the step runs, or before the runner returns, times nothing out.
 func TestAFinalStepDecidesTheOutcome(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -713,7 +554,7 @@ func TestAFinalStepDecidesTheOutcome(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clock := newFakeClock()
-			m, _ := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 10 * time.Minute}})
+			m := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 10 * time.Minute}})
 			ran := false
 			job, err := m.Start("alpha", "move-backup", func(ctx context.Context, run *Run) error {
 				run.Phase("switch")
@@ -750,28 +591,70 @@ func TestAFinalStepDecidesTheOutcome(t *testing.T) {
 	}
 }
 
-// A limit keeps counting while a final step runs, so a step that waits on
-// the job's context, as a transaction waits for its connection, is
-// cancelled at the limit and the job times out.
-func TestAFinalStepThatWaitsIsCancelledAtTheLimit(t *testing.T) {
-	clock := newFakeClock()
-	m, _ := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 10 * time.Minute}})
-	waiting := make(chan struct{})
-	job, err := m.Start("alpha", "move-backup", func(ctx context.Context, run *Run) error {
-		run.Phase("switch")
-		return run.Final(func() error {
-			close(waiting)
-			<-ctx.Done()
-			return ctx.Err()
+// No limit counts while a final step waits for its answer: the step decides the
+// outcome, whenever it comes. The job shows no deadline meanwhile.
+func TestAFinalStepThatWaitsOutlivesTheLimit(t *testing.T) {
+	refused := errors.New("the controller refused it")
+	for answer, want := range map[error]State{nil: Succeeded, refused: Failed} {
+		clock := newFakeClock()
+		m := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 10 * time.Minute, Phases: map[string]time.Duration{"switch": time.Minute}}})
+		waiting, answered := make(chan struct{}), make(chan struct{})
+		job, err := m.Start("alpha", "move-backup", func(ctx context.Context, run *Run) error {
+			run.Phase("switch")
+			return run.Final(func() error {
+				close(waiting)
+				select {
+				case <-answered:
+					return answer
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-waiting
+		if snap := job.Snapshot(); snap.Deadline != nil || snap.Limit != nil {
+			t.Errorf("the job waits with the deadline %v of %+v", snap.Deadline, snap.Limit)
+		}
+		var last StateData
+		events, _, _ := job.EventsAfter(0)
+		if err := json.Unmarshal(events[len(events)-1].Data, &last); err != nil || last.Deadline != nil || last.Phase != "switch" {
+			t.Errorf("who watches the job was told %+v, %v", last, err)
+		}
+		clock.Advance(20 * time.Minute)
+		close(answered)
+		if snap := awaitEnd(t, job); snap.State != want || snap.Error != nil && snap.Error.Message != refused.Error() {
+			t.Fatalf("answered %v: %+v %+v", answer, snap, snap.Error)
+		}
+	}
+}
+
+// A job keeps its workspace's slot until what is called at its end returned, and how it
+// ends is decided before that.
+func TestAJobKeepsItsSlotWhileItsEndIsReported(t *testing.T) {
+	clock := newFakeClock()
+	m := limitedManager(context.Background(), clock, Options{Limits: Limits{Default: 10 * time.Minute}})
+	ending, reported := make(chan string), make(chan struct{})
+	m.Watch(func(*Job) {}, func(workspace string) {
+		ending <- workspace
+		<-reported
 	})
+	job, err := m.Start("alpha", "start", func(context.Context, *Run) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-waiting
+	if got := <-ending; got != "alpha" {
+		t.Fatalf("the end of a job on %s", got)
+	}
 	clock.Advance(20 * time.Minute)
-	snap := awaitEnd(t, job)
-	if snap.State != Failed || snap.Error == nil || snap.Error.Kind != KindTimedOut {
-		t.Fatalf("%+v %+v", snap, snap.Error)
+	var busy *BusyError
+	if _, err := m.Start("alpha", "stop", func(context.Context, *Run) error { return nil }); !errors.As(err, &busy) || m.Ended("alpha") != 0 || job.Snapshot().State != Running {
+		t.Fatalf("while the end is reported: %v, %d ended, %+v", err, m.Ended("alpha"), job.Snapshot())
+	}
+	close(reported)
+	if snap := awaitEnd(t, job); snap.State != Succeeded || m.Ended("alpha") != 1 {
+		t.Fatalf("%+v %+v, %d ended", snap, snap.Error, m.Ended("alpha"))
 	}
 }

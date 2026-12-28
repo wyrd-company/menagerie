@@ -16,7 +16,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 	"github.com/wyrd-company/menagerie/web"
@@ -121,7 +120,7 @@ func TestServerServesCreateAndUpgrade(t *testing.T) {
 		WorkspaceRoot:   dir,
 		TemplateService: config.TemplateService{Socket: filepath.Join(dir, "absent.sock")},
 	}
-	server := httptest.NewServer(newServer(cfg, root, sampleData(t), gitCredentials(cfg, nil), devcontainer.New(nil, devcontainer.Options{}), provisioning.Clients{}, jobs.NewManager(context.Background(), jobs.Options{}), nil, nil, nil))
+	server := httptest.NewServer(composeServer(t, composition{cfg: cfg, root: root, data: sampleData(t), runtime: devcontainer.New(nil, devcontainer.Options{}), jobs: jobs.NewManager(context.Background(), jobs.Options{})}))
 	defer server.Close()
 	for _, tc := range []struct{ path, body, kind string }{
 		{"/api/jobs", `{"operation":"create","workspace":"a..b","templateId":"sample"}`, "invalid-workspace-name"},
@@ -178,7 +177,7 @@ func TestServerTakesInterviewAnswers(t *testing.T) {
 		WorkspaceRoot:   dir,
 		TemplateService: config.TemplateService{Socket: socket},
 	}
-	server := httptest.NewServer(newServer(cfg, root, sampleData(t), gitCredentials(cfg, nil), devcontainer.New(nil, devcontainer.Options{}), provisioning.Clients{}, manager, nil, nil, nil))
+	server := httptest.NewServer(composeServer(t, composition{cfg: cfg, root: root, data: sampleData(t), runtime: devcontainer.New(nil, devcontainer.Options{}), jobs: manager}))
 	defer server.Close()
 	resp, err := http.Post(server.URL+"/api/jobs", "application/json", strings.NewReader(`{"operation":"create","workspace":"alpha","templateId":"sample"}`))
 	if err != nil {
@@ -227,7 +226,7 @@ func TestServerServesTheEmbeddedUI(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{WorkspaceRoot: dir, TemplateService: config.TemplateService{Socket: filepath.Join(dir, "absent.sock")}}
-	server := httptest.NewServer(newServer(cfg, root, sampleData(t), gitCredentials(cfg, nil), devcontainer.New(nil, devcontainer.Options{}), provisioning.Clients{}, jobs.NewManager(context.Background(), jobs.Options{}), nil, nil, nil))
+	server := httptest.NewServer(composeServer(t, composition{cfg: cfg, root: root, data: sampleData(t), runtime: devcontainer.New(nil, devcontainer.Options{}), jobs: jobs.NewManager(context.Background(), jobs.Options{})}))
 	defer server.Close()
 	for path, want := range map[string]string{
 		"/":                         "ui-index",
@@ -247,14 +246,13 @@ func TestServerServesTheEmbeddedUI(t *testing.T) {
 	}
 }
 
-// testData is Menagerie's data in a folder of the test's own.
 // sampleData is Menagerie's data with the template sample registered.
 func sampleData(t *testing.T) *store.Store {
 	t.Helper()
 	data := testData(t)
 	_, err := data.RegisterTemplate(context.Background(), store.Template{ID: "sample", Name: "Sample",
 		Address: "https://git.example.invalid/example-org/sample", Source: "https://git.example.invalid/example-org/sample",
-		CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}, nil)
+		CurrentVersion: "1.0.0", CurrentTag: "1.0.0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +264,7 @@ func sampleData(t *testing.T) *store.Store {
 	return data
 }
 
+// testData is the controller's data in a folder of the test's own.
 func testData(t *testing.T) *store.Store {
 	t.Helper()
 	data, err := store.Open(filepath.Join(t.TempDir(), "state", "menagerie.db"))

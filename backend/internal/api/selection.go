@@ -7,6 +7,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,19 +15,13 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 
-	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
-	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
-
-const OperationApplyPolicies = "apply-policies"
-
-// PolicyApplication imports and applies a workspace's stored policy selection.
-type PolicyApplication interface {
-	EnsureImported(context.Context, string) error
-	ApplyPolicies(context.Context, string, devcontainer.Progress) error
-}
 
 func selectionError(err error) *RequestError {
 	var policy *store.PolicyError
@@ -36,6 +31,9 @@ func selectionError(err error) *RequestError {
 			status = 409
 		}
 		return &RequestError{status, policy.Kind, policy.Message}
+	}
+	if errors.Is(err, store.ErrRetired) {
+		return &RequestError{http.StatusServiceUnavailable, KindHostOffline, err.Error()}
 	}
 	return &RequestError{500, "internal-error", err.Error()}
 }
@@ -51,47 +49,54 @@ func validPolicies(names []string) bool {
 	return true
 }
 
-func (s *Server) createPolicies(ctx context.Context, req JobRequest) error {
+// provisionedName is the form of a workspace's name that Wyrwood and Xolotl take too.
+var provisionedName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
+// createPolicies checks the policies a create chooses against the grant of the host it
+// is for, and returns those it could choose.
+func (s *Server) createPolicies(ctx context.Context, req JobRequest) ([]string, error) {
 	if !validPolicies(req.Policies) {
-		return &RequestError{400, "invalid-request", "Policies must be a list of unique Wyrwood policy names."}
+		return nil, &RequestError{400, "invalid-request", "Policies must be a list of unique Wyrwood policy names."}
 	}
 	settings, _, err := s.opts.Data.Policies(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	selected := slices.Concat(req.Policies, settings.Required)
-	if s.opts.Provisioned && (len(req.Workspace) == 0 || len(req.Workspace) > 63 || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`).MatchString(req.Workspace)) {
-		return &RequestError{400, "invalid-workspace-name", "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit."}
+	allowed, granted, err := s.grantedPolicies(ctx, req.Host)
+	// A host whose Wyrwood does not answer has one too.
+	var refused *agentprotocol.Error
+	if provisions := granted || errors.As(err, &refused) && refused.Kind == "wyrwood-unavailable"; provisions && !provisionedName.MatchString(req.Workspace) {
+		return nil, &RequestError{400, "invalid-workspace-name", "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit."}
 	}
-	if s.opts.Policies == nil {
-		if len(selected) > 0 {
-			return &RequestError{409, "provisioning-unavailable", "Configure provisioning.wyrwood before choosing workspace policies."}
-		}
-		if err = settings.ValidateChoices(selected, nil, true); err != nil {
-			return selectionError(err)
-		}
-		return nil
-	}
-	_, policies, err := s.opts.Policies.Policies(ctx)
 	if err != nil {
-		return &RequestError{503, "wyrwood-unavailable", err.Error()}
+		return nil, err
 	}
-	allowed := []string{}
-	for _, p := range policies {
-		allowed = append(allowed, p.Name)
+	if !granted && len(selected) > 0 {
+		return nil, s.withoutWyrwood(ctx, "choosing workspace policies", req.Host)
 	}
 	if err = store.CheckAllowed(selected, allowed); err != nil {
-		return selectionError(err)
+		return nil, selectionError(err)
 	}
 	if err = settings.ValidateChoices(selected, nil, true); err != nil {
-		return selectionError(err)
+		return nil, selectionError(err)
 	}
-	return nil
+	return allowed, nil
 }
 
 func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
-	folder, err := ExistingFolder(s.opts.Root, r.PathValue("name"))
-	if err != nil {
+	name := r.PathValue("name")
+	if err := workspace.ValidName(name); err != nil {
+		s.writeRequestError(w, refuse(http.StatusBadRequest, KindInvalidWorkspaceName, "%v", err))
+		return
+	}
+	if err := s.opts.Data.Update(r.Context(), func(tx *store.Tx) error {
+		host, err := tx.Host(name)
+		if err != nil {
+			return err
+		}
+		return cmp.Or(rootUsable(tx, host), hasFolder(tx, name))
+	}); err != nil {
 		s.writeRequestError(w, err)
 		return
 	}
@@ -101,42 +106,44 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody))
 	dec.DisallowUnknownFields()
-	if err = dec.Decode(&req); err != nil {
+	if err := dec.Decode(&req); err != nil {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: err.Error()})
 		return
 	}
-	if err = dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) || req.Policies == nil || req.Revision == nil || *req.Revision < 0 || !validPolicies(*req.Policies) {
+	if err := dec.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) || req.Policies == nil || req.Revision == nil || *req.Revision < 0 || !validPolicies(*req.Policies) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send unique policies and a non-negative revision in one JSON document."})
 		return
 	}
-	if s.opts.Policies == nil || s.opts.PolicyApplication == nil {
-		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
+	host, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)
+	if err != nil {
+		writeHostError(w, err)
 		return
 	}
-	if err = s.opts.Data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(r.PathValue("name")) }); err != nil {
+	allowed, granted, err := s.grantedPolicies(r.Context(), host)
+	if err != nil {
+		writeHostError(w, err)
+		return
+	}
+	if !granted {
+		s.writeRequestError(w, s.withoutWyrwood(r.Context(), "changing workspace policies", host))
+		return
+	}
+	// A selection that is still to be read from the workspace's binding cannot be
+	// changed. Its host reads it as soon as Wyrwood answers. An edit that was made
+	// before that is stale then.
+	if selection, err := s.opts.Data.Selection(r.Context(), name); err != nil {
 		s.writeRequestError(w, err)
 		return
-	}
-	// Import before any revision check, so a read before import cannot overwrite it.
-	if err = s.opts.PolicyApplication.EnsureImported(r.Context(), folder); err != nil {
-		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: err.Error()})
+	} else if !selection.Imported {
+		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: "The workspace's policy selection is still to be imported from Wyrwood. Try again."})
 		return
 	}
-	_, policies, err := s.opts.Policies.Policies(r.Context())
-	if err != nil {
-		writeError(w, 503, apiError{Kind: "wyrwood-unavailable", Message: err.Error()})
-		return
-	}
-	allowed := []string{}
-	for _, p := range policies {
-		allowed = append(allowed, p.Name)
-	}
-	current, err := s.opts.Data.SaveSelection(r.Context(), r.PathValue("name"), *req.Policies, *req.Revision, allowed)
+	current, err := s.opts.Data.SaveSelection(r.Context(), name, *req.Policies, *req.Revision, allowed)
 	if err != nil {
 		s.writeRequestError(w, selectionError(err))
 		return
 	}
-	job, err := s.queuePolicies(r.PathValue("name"))
+	job, err := s.applyPolicies(r.Context(), name)
 	if err != nil {
 		s.writeRequestError(w, err)
 		return
@@ -152,44 +159,44 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 	}{current.Revision, id})
 }
 
-func (s *Server) writeRequestError(w http.ResponseWriter, err error) {
-	var refusal *RequestError
-	if errors.As(err, &refusal) {
-		writeError(w, refusal.Status, apiError{Kind: refusal.Kind, Message: refusal.Message})
-		return
-	}
-	writeError(w, 500, apiError{Kind: "internal-error", Message: err.Error()})
-}
-
-func (s *Server) queuePolicies(name string) (*jobs.Job, error) {
-	if s.opts.PolicyApplication == nil {
-		return nil, nil
-	}
-	return s.opts.Jobs.Enqueue(name, OperationApplyPolicies, func(ctx context.Context, run *jobs.Run) error {
-		folder, err := ExistingFolder(s.opts.Root, name)
-		if err != nil {
+// withoutWyrwood refuses what needs provisioning.wyrwood on one of these hosts, none of which has
+// it. It is in the configuration of the host's agent, so the message says which host that is,
+// unless the one agent is in this process.
+func (s *Server) withoutWyrwood(ctx context.Context, before string, hosts ...string) error {
+	on := " on one of the hosts " + strings.Join(hosts, ", ")
+	if len(hosts) == 1 {
+		var is store.Host
+		if err := s.opts.Data.Update(ctx, func(tx *store.Tx) (err error) { is, _, err = tx.Enrolled(hosts[0]); return err }); err != nil {
 			return err
 		}
-		return s.opts.PolicyApplication.ApplyPolicies(ctx, folder, run)
-	})
-}
-
-// ApplyPending starts each imported workspace whose binding lacks its selection.
-// Failed attempts run once at start-up and are not repeated on a timer.
-func (s *Server) ApplyPending(ctx context.Context) error {
-	_, selections, err := s.opts.Data.Policies(ctx)
-	if err != nil {
-		return err
-	}
-	for name, selection := range selections {
-		if !selection.Imported || selection.AppliedRevision == nil || *selection.AppliedRevision != selection.Revision {
-			if _, err := ExistingFolder(s.opts.Root, name); err != nil {
-				continue
-			}
-			if _, err = s.queuePolicies(name); err != nil {
-				return err
-			}
+		if on = " on host " + is.Name; is.Own {
+			on = ""
 		}
 	}
-	return nil
+	return refuse(http.StatusConflict, "provisioning-unavailable", "Configure provisioning.wyrwood%s before %s.", on, before)
+}
+
+// grantedPolicies asks a host for the policies that its grant covers now. granted is false
+// for a host without Wyrwood.
+func (s *Server) grantedPolicies(ctx context.Context, host string) (names []string, granted bool, err error) {
+	result, err := controller.Ask(ctx, s.opts.Hosts, host, agentprotocol.Policies{})
+	if err != nil {
+		return nil, false, err
+	}
+	for _, p := range result.Policies {
+		names = append(names, p.Name)
+	}
+	return names, result.Grant != nil, nil
+}
+
+// applyPolicies has the workspace's host apply its selection, now or once the
+// workspace's job has ended. A workspace without a folder has nothing to apply it
+// to. No job is returned for these two.
+func (s *Server) applyPolicies(ctx context.Context, name string) (*controller.Job, error) {
+	job, err := s.opts.Hosts.ApplyPolicies(ctx, name)
+	var refused *agentprotocol.Error
+	if errors.As(err, &refused) && refused.Kind == KindWorkspaceNotFound || errors.Is(err, workspace.ErrNotFound) {
+		return nil, nil
+	}
+	return job, err
 }

@@ -37,13 +37,20 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agent"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
 	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
-	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
+	"github.com/wyrd-company/menagerie/backend/internal/backups"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -129,6 +136,7 @@ var leakKinds = map[string]string{
 // workflows composed as the workspace service composes them. origin is the
 // HTTPS host that serves the repositories under templates.
 type accept struct {
+	registry           *registry.Registry
 	root, repo, remote string
 	templates, origin  string
 	// socket is the template service's; dataPath is Menagerie's data and
@@ -140,6 +148,7 @@ type accept struct {
 	data                 *store.Store
 	host                 *backuptest.Host
 	manager              *jobs.Manager
+	hosts                *controller.Controller
 	http                 *httptest.Server
 	runtime              Runtime
 	flows                *Workflows
@@ -185,6 +194,10 @@ type acceptOptions struct {
 	credentials http.Handler
 	authorities []string
 	env         []string
+	// own is the agent's data, nil for new one, and runtimeOf the runtime of a job, nil for
+	// the same one for each.
+	own       *agentstore.Store
+	runtimeOf func(agentprotocol.Assignment) Runtime
 }
 
 // lockedText collects text from several goroutines.
@@ -251,7 +264,7 @@ func (a *accept) register(t *testing.T, id, address, version, ref string) {
 	// Its source is the repository's formal name, which names no user.
 	source := strings.Replace(address, "https://sample@", "https://", 1)
 	_, err := a.data.RegisterTemplate(context.Background(), store.Template{ID: id, Name: id, Address: address, Source: source,
-		CurrentVersion: version, CurrentTag: ref, CurrentCommit: commit}, nil)
+		CurrentVersion: version, CurrentTag: ref, CurrentCommit: commit})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +295,7 @@ func (a *accept) newVersion(t *testing.T, name string) {
 		t.Fatalf("workspace %s has no template: %v", name, err)
 	}
 	commit := gitCLI(t, a.repo, "rev-parse", "2.0.0^{commit}")
-	if _, err := a.data.AdvanceTemplate(ctx, id, "2.0.0", "2.0.0", commit, registry.Newer); err != nil && !errors.Is(err, store.ErrNotNewer) {
+	if _, err := a.data.AdvanceTemplate(ctx, id, "2.0.0", "2.0.0", commit, applied.Newer); err != nil && !errors.Is(err, store.ErrNotNewer) {
 		t.Fatal(err)
 	}
 }
@@ -406,7 +419,11 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a.manager = jobs.NewManager(ctx, jobs.Options{Limits: opts.limits})
+	own := opts.own
+	if own == nil {
+		own = controllertest.AgentData(t)
+	}
+	a.manager = jobs.NewManager(ctx, jobs.Options{Limits: opts.limits, Place: agent.Places(own, root)})
 	a.dataPath = filepath.Join(base, "state", "menagerie.db")
 	data, err := store.Open(a.dataPath)
 	if err != nil {
@@ -427,30 +444,49 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 		t.Fatal(err)
 	}
 	service := templates.New(socket)
+	runtimeOf, records := opts.runtimeOf, agent.NewRecords()
+	if runtimeOf == nil {
+		runtimeOf = func(agentprotocol.Assignment) Runtime { return runtime }
+	}
 	flows := New(Options{
 		Root:      root,
-		Data:      data,
+		Holds:     func(context.Context, string) (bool, error) { return false, nil },
+		Record:    records.BackupRepository,
 		Templates: service,
-		Remotes:   &backuprepos.Registry{Data: data, Credentials: &gitcreds.Source{Socket: a.host.AgentPath}},
-		Runtime:   runtime,
+		Remotes:   &backups.Repositories{Credentials: &gitcreds.Source{Socket: a.host.AgentPath}},
+		Runtime:   runtimeOf,
 		Hooks:     hooks,
 		RunnerImage: func(context.Context, string) (string, error) {
 			return opts.image, nil
 		},
 	})
 	a.flows = flows
-	a.http = httptest.NewServer(api.New(api.Options{Root: root, Data: data, Status: runtime, Jobs: a.manager, Operations: flows.Operations(), Interviews: flows,
-		Registry: &registry.Registry{Data: data, Templates: service, Root: root}, AppliedRecord: registry.Join}))
+	credentials := &gitcreds.Source{Socket: a.host.AgentPath}
+	a.hosts = controllertest.Connect(t, ctx, data, agent.Options{Data: own, Records: records, Jobs: a.manager, Operations: flows.Operations(), Interviews: flows, HostRequests: agent.HostRequests{
+		Root: root, Status: runtime, Credentials: credentials, Templates: templatecheck.Checks{Templates: service, Credentials: credentials},
+	}})
+	a.registry = &registry.Registry{Data: data, Hosts: a.hosts}
+	a.http = httptest.NewServer(api.New(api.Options{Data: data, Hosts: a.hosts, Registry: a.registry}))
 	t.Cleanup(a.http.Close)
 	t.Cleanup(a.manager.Wait)
 	t.Cleanup(cancel)
 	return a
 }
 
+// connectTemplateTestHost makes the real template service reachable through the
+// same agent request handlers used by Menagerie's in-process session.
+func connectTemplateTestHost(t *testing.T, data *store.Store, root *workspace.Root, service *templates.Client, credentials *gitcreds.Source) *controller.Controller {
+	t.Helper()
+	return controllertest.Connect(t, t.Context(), data, agent.Options{Jobs: jobs.NewManager(t.Context(), jobs.Options{}), HostRequests: agent.HostRequests{
+		Root: root, Credentials: credentials,
+		Templates: templatecheck.Checks{Templates: service, Credentials: credentials},
+	}})
+}
+
 // noCapturedValue checks a failed generation: its error names kind, and
 // neither the error nor any event, the job's log included, carries
 // capturedSecret.
-func noCapturedValue(t *testing.T, job *jobs.Job, kind string) {
+func noCapturedValue(t *testing.T, job *controller.Job, kind string) {
 	t.Helper()
 	all, _, _ := job.EventsAfter(0)
 	for _, e := range all {
@@ -516,7 +552,7 @@ func (a *accept) post(t *testing.T, path, body string) (int, string) {
 
 // drive runs an operation, answering each batch from answers, and returns
 // the ended job and the question ids each batch asked.
-func (a *accept) drive(t *testing.T, operation, name, template string, answers map[string]any) (*jobs.Job, [][]string) {
+func (a *accept) drive(t *testing.T, operation, name, template string, answers map[string]any) (*controller.Job, [][]string) {
 	t.Helper()
 	status, body := a.post(t, "/api/jobs", a.request(t, operation, name, template))
 	if status != http.StatusAccepted {
@@ -524,7 +560,7 @@ func (a *accept) drive(t *testing.T, operation, name, template string, answers m
 	}
 	var snap jobs.Snapshot
 	_ = json.Unmarshal([]byte(body), &snap)
-	job, _ := a.manager.Get(snap.JobID)
+	job, _ := a.hosts.Get(snap.JobID)
 	var asked [][]string
 	var cursor int64
 	for {
@@ -570,7 +606,7 @@ func (a *accept) drive(t *testing.T, operation, name, template string, answers m
 
 // nextInterview waits for the job's next interview event after cursor; ok
 // is false when the job ended without one.
-func nextInterview(job *jobs.Job, cursor int64) (jobs.Event, bool) {
+func nextInterview(job *controller.Job, cursor int64) (jobs.Event, bool) {
 	for {
 		events, ended, changed := job.EventsAfter(cursor)
 		for _, e := range events {
@@ -610,7 +646,7 @@ func (a *accept) history(t *testing.T, name string) []*object.Commit {
 	}
 }
 
-func evidence(t *testing.T, job *jobs.Job) {
+func evidence(t *testing.T, job *controller.Job) {
 	t.Helper()
 	all, _, _ := job.EventsAfter(0)
 	for _, e := range all {
@@ -860,7 +896,7 @@ func TestTemplateServiceFailuresAreVisibleJobs(t *testing.T) {
 		}
 		var snap jobs.Snapshot
 		_ = json.Unmarshal([]byte(body), &snap)
-		job, _ := a.manager.Get(snap.JobID)
+		job, _ := a.hosts.Get(snap.JobID)
 		waitWaiting(t, job, 0)
 		// The waiting create holds the slot, and its data in Menagerie's data
 		// refuses a second create of the name before any job.
@@ -944,7 +980,7 @@ func TestRegisterCreateTagAndUpgradeThroughTheTemplateService(t *testing.T) {
 	// The applied record names the repository by its formal name, without
 	// the served addresses' user name.
 	source := strings.Replace(kit, "https://sample@", "https://", 1)
-	if applied, err := registry.ReadApplied(folder); err != nil || applied.Ref != "1.0.0" || applied.Source != source {
+	if applied, err := applied.Read(folder); err != nil || applied.Ref != "1.0.0" || applied.Source != source {
 		t.Fatalf("applied %+v %v", applied, err)
 	}
 	v100 := gitCLI(t, filepath.Join(a.templates, "kit"), "rev-parse", "1.0.0")
@@ -993,7 +1029,7 @@ func TestRegisterCreateTagAndUpgradeThroughTheTemplateService(t *testing.T) {
 		t.Fatalf("asked %v", asked)
 	}
 	v110 := gitCLI(t, repo, "rev-parse", "v1.1.0")
-	if applied, err := registry.ReadApplied(folder); err != nil || applied.Ref != "v1.1.0" || applied.Commit != v110 {
+	if applied, err := applied.Read(folder); err != nil || applied.Ref != "v1.1.0" || applied.Commit != v110 {
 		t.Fatalf("applied %+v %v", applied, err)
 	}
 	if status, body := a.send(t, http.MethodGet, "/api/workspaces", ""); status != 200 ||

@@ -30,6 +30,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
+	dockerclient "github.com/docker/docker/client"
 	openbao "github.com/openbao/openbao/api/v2"
 )
 
@@ -48,7 +49,7 @@ const (
 	wyrwoodInterval = 250 * time.Millisecond
 )
 
-// wyrwoodSite is a running controller, OpenBao and approved agent.
+// wyrwoodSite is a running controller, OpenBao and the approved agent of one host.
 type wyrwoodSite struct {
 	t         *testing.T
 	p         *pocketID
@@ -60,6 +61,8 @@ type wyrwoodSite struct {
 	agent     *imageContainer
 	agentName string
 	operator  *http.Client
+	// hostKey is the fingerprint of the controller's host key.
+	hostKey string
 	// The controller's command line and log, so it can stop and start again.
 	controllerArgs []string
 	controllerLog  string
@@ -129,16 +132,16 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// startOpenBao starts an OpenBao dev server on loopback with the mounts the
-// controller is configured with.
-func startOpenBao(t *testing.T, dir string) (*openbao.Client, string) {
+// startOpenBao starts an OpenBao dev server at an address of this machine with the
+// mounts the controller is configured with.
+func startOpenBao(t *testing.T, dir, at string) (*openbao.Client, string) {
 	t.Helper()
 	bin := requireEnv(t, "MENAGERIE_BAO")
 	port := freePort(t)
-	addr := fmt.Sprintf("http://127.0.0.1:%d", port)
+	addr := fmt.Sprintf("http://%s:%d", at, port)
 	root := randomHex()
 	startProcess(t, filepath.Join(dir, "openbao.log"), bin, "server", "-dev",
-		"-dev-root-token-id="+root, fmt.Sprintf("-dev-listen-address=127.0.0.1:%d", port), "-dev-no-store-token")
+		"-dev-root-token-id="+root, fmt.Sprintf("-dev-listen-address=%s:%d", at, port), "-dev-no-store-token")
 	cfg := openbao.DefaultConfig()
 	cfg.Address = addr
 	client, err := openbao.NewClient(cfg)
@@ -219,15 +222,22 @@ type wyrwoodLayout struct {
 	Problem string
 }
 
-// startWyrwood starts OpenBao, the controller and the agent, signs an
+// startWyrwood starts OpenBao, the controller and the agent of the Engine of p, signs an
 // operator in and approves the agent.
 func startWyrwood(t *testing.T, p *pocketID) *wyrwoodSite {
 	t.Helper()
-	ctx := context.Background()
+	w := startWyrwoodController(t, p, "127.0.0.1")
+	return w.onHost(p.docker, "sample-host", w.bin)
+}
+
+// startWyrwoodController starts OpenBao and the controller, which agents reach at an address
+// of this machine, and signs an operator in.
+func startWyrwoodController(t *testing.T, p *pocketID, at string) *wyrwoodSite {
+	t.Helper()
 	bin := requireEnv(t, "MENAGERIE_WYRWOOD")
 	dir := t.TempDir()
 	w := &wyrwoodSite{t: t, p: p, bin: bin}
-	w.bao, w.baoAddr = startOpenBao(t, dir)
+	w.bao, w.baoAddr = startOpenBao(t, dir, at)
 
 	role, err := w.bao.Logical().Read("auth/approle/role/controller/role-id")
 	if err != nil {
@@ -249,7 +259,7 @@ func startWyrwood(t *testing.T, p *pocketID) *wyrwoodSite {
 	// The controller signs operators in through Pocket ID as a confidential client.
 	httpPort, sshPort := freePort(t), freePort(t)
 	w.site = fmt.Sprintf("http://localhost:%d", httpPort)
-	w.sshAddr = fmt.Sprintf("127.0.0.1:%d", sshPort)
+	w.sshAddr = fmt.Sprintf("%s:%d", at, sshPort)
 	operators := p.admin(http.MethodPost, "/user-groups", map[string]any{"friendlyName": "Wyrwood operators", "name": wyrwoodOperatorsGroup})
 	p.user("sample-operator", "Sample", "Operator", operators["id"].(string))
 	client := p.admin(http.MethodPost, "/clients", map[string]any{"name": "Wyrwood sample", "callbackURLs": []string{w.site + "/auth/callback"}, "isPublic": false, "pkceEnabled": false})
@@ -299,18 +309,29 @@ oidc:
 	if err != nil {
 		t.Fatalf("controller host-key: %v", err)
 	}
+	w.hostKey = strings.TrimSpace(string(fingerprint))
+	w.operator = signInBrowser()
+	w.signIn()
+	return w
+}
 
-	// The agent and its Engine proxy, in one container on the Engine host.
-	if _, err := p.docker.ImageInspect(ctx, wyrwoodAgentImage); err != nil {
-		rc, err := p.docker.ImagePull(ctx, wyrwoodAgentImage, image.PullOptions{})
+// onHost starts an agent and its Engine proxy, in one container on the host of an Engine, and
+// approves it. bin is the wyrwood executable's path there. It returns the site as it is for
+// that host.
+func (site *wyrwoodSite) onHost(docker *dockerclient.Client, name, bin string) *wyrwoodSite {
+	of := *site
+	w, t, ctx := &of, site.t, context.Background()
+	t.Helper()
+	if _, err := docker.ImageInspect(ctx, wyrwoodAgentImage); err != nil {
+		rc, err := docker.ImagePull(ctx, wyrwoodAgentImage, image.PullOptions{})
 		if err != nil {
 			t.Fatalf("pull %s: %v", wyrwoodAgentImage, err)
 		}
 		_, _ = bytes.NewBuffer(nil).ReadFrom(rc)
 		rc.Close()
 	}
-	w.agentName = "sample-host"
-	agent, err := p.docker.ContainerCreate(ctx,
+	w.agentName = name
+	agent, err := docker.ContainerCreate(ctx,
 		&container.Config{Image: wyrwoodAgentImage, Hostname: w.agentName, Cmd: []string{"sleep", "infinity"},
 			Labels: map[string]string{"menagerie-test": "wyrwood-agent"}},
 		&container.HostConfig{NetworkMode: "host", Binds: []string{
@@ -321,11 +342,11 @@ oidc:
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.agent = &imageContainer{t: t, docker: p.docker, id: agent.ID}
+	w.agent = &imageContainer{t: t, docker: docker, id: agent.ID}
 	t.Cleanup(func() {
-		_ = p.docker.ContainerRemove(context.Background(), agent.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
+		_ = docker.ContainerRemove(context.Background(), agent.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
 	})
-	if err := p.docker.ContainerStart(ctx, agent.ID, container.StartOptions{}); err != nil {
+	if err := docker.ContainerStart(ctx, agent.ID, container.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -344,15 +365,13 @@ engine:
   allow-recreate: false
 EOF`, w.sshAddr))
 	// The first login asks the controller for approval and reports pending.
-	out, code := w.agent.exec("", "wyrwood", "agent", "login", "ssh://"+w.sshAddr, "--accept-fingerprint", strings.TrimSpace(string(fingerprint)), "--output", "json")
+	out, code := w.agent.exec("", "wyrwood", "agent", "login", "ssh://"+w.sshAddr, "--accept-fingerprint", w.hostKey, "--output", "json")
 	var login struct{ Status string }
 	if err := json.Unmarshal([]byte(out), &login); err != nil || login.Status != "pending" {
 		t.Fatalf("agent login exited %d: %s", code, out)
 	}
 
-	// An operator signs in and approves the agent's key.
-	w.operator = signInBrowser()
-	w.signIn()
+	// The operator approves the agent's key.
 	var agents struct {
 		wyrwoodLayout
 		PendingKeys []struct{ Name, Fingerprint string }

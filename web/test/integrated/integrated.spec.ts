@@ -43,8 +43,13 @@ test.describe("as a manager", () => {
       folder: string;
     }[];
     expect(outsider.find((c) => c.folder === "/elsewhere/sample-outsider")?.state).toBe("running");
-    await page.getByRole("button", { name: "Refresh" }).click();
-    await expect(entry(page, "sample-folder").locator(".status")).toHaveText("No container");
+    // The host's agent finds a folder that was made by hand within seconds.
+    await expect(async () => {
+      await page.getByRole("button", { name: "Refresh" }).click();
+      await expect(entry(page, "sample-folder").locator(".status")).toHaveText("No container", {
+        timeout: 1000,
+      });
+    }).toPass();
     await expect(page.getByRole("heading", { name: "sample-outsider" })).toHaveCount(0);
     await shot(page, "02-list-folder");
   });

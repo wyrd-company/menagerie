@@ -193,21 +193,27 @@ function configurationPage(root) {
     "Complete schema reference for Menagerie's YAML configuration file, generated from the canonical JSON Schema definition.",
     `Download the schema: [${DEFINITIONS.configuration}](${DEFINITIONS.configuration}) (JSON Schema 2020-12). Download a valid sample configuration: [config.yml](../examples/config.yml).`,
     "## Sources and precedence",
-    "Both the workspace service and the template service read one strict YAML document. Unknown keys, an empty document, and multi-document YAML files are rejected at start-up. Menagerie does not read configuration settings from per-setting environment variables or admin policy layers.",
+    "The workspace service and, beside an agent, the template service read one strict YAML document. Unknown keys, an empty document, and multi-document YAML files are rejected at start-up. Menagerie does not read configuration settings from per-setting environment variables or admin policy layers.",
     table(
       ["Surface", "Name", "Role", "Default"],
       [
         ["CLI flag", code("-config <path>"), "Path to the YAML configuration file read by the workspace and template services.", code("/etc/menagerie/config.yml")],
         ["Container environment", code("MENAGERIE_HEALTH_URL"), "URL checked by the container health check when `listen` changes.", code("http://127.0.0.1:8080/healthz")],
         ["Container environment", code("MENAGERIE_TEMPLATE_SOCKET"), "Socket path checked by the container health check when `template-service.socket` changes.", code("/run/menagerie/template.sock")],
+        ["Container environment", code("MENAGERIE_HOOK_RUNNER_SOCKET"), "Socket path checked by the health check of an agent without `oidc`, which has no HTTP listener, when `template-service.hook-runner-socket` changes.", code("/run/menagerie/hook-runner.sock")],
         ["Container environment", code("SSH_AUTH_SOCK"), "Wyrwood SSH agent socket used by Toha's SSH Git transport.", code("/run/wyrwood/ssh-agent.sock")],
         ["Container environment", code("SSL_CERT_FILE"), "Optional certificate authority bundle for private Git servers.", "Image CA bundle"],
         ["Workspace container environment", code("MENAGERIE_WORKSPACE_SOCKET"), "Unix socket path read by `workspace-commit` inside a workspace devcontainer.", code("/run/menagerie/workspace.sock")],
       ],
     ),
   ];
+  const roles = schema.anyOf.map((role) => ({ key: role.required[0], description: role.description }));
+  const needing = (key) => Object.entries(schema.dependentRequired).filter(([, needs]) => needs.includes(key)).map(([name]) => code(name)).join(", ");
   const constraints = [
-    `- Required top-level keys: ${(schema.required ?? []).map((k) => code(k)).join(", ")}.`,
+    `- The keys decide the roles of the process, and at least one of these is required. ${roles.map((role) => `${code(role.key)}: ${prose(role.description)}`).join(" ")} With both, one process has both roles.`,
+    ...roles.map((role) => `- Only with ${code(role.key)}: ${needing(role.key)}.`),
+    ...Object.entries(schema.dependentRequired).filter(([name]) => roles.some((role) => role.key === name)).map(([name, needs]) => `- ${code(name)} requires ${needs.map((k) => code(k)).join(", ")}.`),
+    `- ${code(schema.else.required[0])} is required without ${code(schema.if.required[0])}, and refused beside it. ${prose(schema.else.description)}`,
   ];
   if (schema.additionalProperties === false) {
     constraints.push("- Unknown top-level keys are rejected (`additionalProperties: false`).");

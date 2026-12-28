@@ -30,11 +30,12 @@ export interface FixtureBackupRepository {
 
 /** The fixture's credentials: one App on git.example.test, and the agent's one Git key. */
 export const fixtureCredentials = {
-  githubApps: [{ name: "example-org", server: "https://git.example.test" }],
+  githubApps: [{ name: "example-org", server: "https://git.example.test", hosts: ["local"] }],
   sshKeys: [
     {
       name: "menagerie-ssh",
       fingerprint: "SHA256:fixtureMenagerieSshKeyFingerprint0000000000",
+      hosts: ["local"],
       publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureMenagerieSshPublicKey000000000000",
     },
   ],
