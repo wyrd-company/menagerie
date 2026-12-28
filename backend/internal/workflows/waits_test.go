@@ -971,7 +971,14 @@ func TestTheRootCanGoAtEachWait(t *testing.T) {
 						})
 						asked := job.run(w)
 						s := waitEnded(t, asked)
-						for _, further := range w.all()[min(i+1, len(w.all())):] {
+						// With the root back, the controller applies policies by itself at once. That
+						// job gets its turn only when this one has ended, and what follows is its own.
+						waited := w.all()
+						waited = waited[min(i+1, len(waited)):]
+						if next := slices.Index(waited, "its turn"); next >= 0 {
+							waited = waited[:next]
+						}
+						for _, further := range waited {
 							if changes[further] && !(further == wait && wait == repository) {
 								t.Errorf("after the root went, %s", further)
 							}
