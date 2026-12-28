@@ -310,11 +310,12 @@ type OperationLimits struct {
 	Delete        Duration `yaml:"delete"`
 	ApplyPolicies Duration `yaml:"apply-policies"`
 	MoveBackup    Duration `yaml:"move-backup"`
+	RemoveCopy    Duration `yaml:"remove-copy"`
 }
 
 // ByName maps each operation name to its limit, empty included.
 func (o OperationLimits) ByName() map[string]Duration {
-	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup}
+	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup, "remove-copy": o.RemoveCopy}
 }
 
 // Alerts names the webhook that receives job alerts.
