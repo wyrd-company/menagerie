@@ -163,6 +163,10 @@ export function TakeoverWaiting({
           className="primary"
           disabled={working !== null || added.length > 0}
           ref={confirmation}
+          onKeyDown={(event) => {
+            // Acknowledging the list can move focus here while Enter is still held.
+            if (event.key === "Enter" && event.repeat) event.preventDefault();
+          }}
           onClick={(event) => confirm(event.currentTarget)}
         >
           {working === id ? "Confirming…" : "Take over the rest"}

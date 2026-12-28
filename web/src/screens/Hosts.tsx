@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, approveHost, listJobs, rejectHost, removeHost } from "../api/client.ts";
 import type { Host, Hosts, Job, PendingHost } from "../api/types.ts";
 import { paths } from "../router.ts";
@@ -45,11 +45,13 @@ const noJobs: Job[] = [];
 export function HostsScreen({ data, error, refresh }: Props) {
   const [adding, setAdding] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
+  const [reviewKeys, setReviewKeys] = useState(false);
+  const reviewKeysReason = useId();
   const [outcome, setOutcome] = useState<{
     text: string;
     failed?: boolean;
+    staleKey?: boolean;
     trigger?: HTMLButtonElement;
-    reviewKeys?: boolean;
     confirmed?: HostAction["confirmed"];
   } | null>(null);
   const [jobs, setJobs] = useState(noJobs);
@@ -89,7 +91,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
   }, [outcome]);
 
   const perform: Perform = async (action) => {
-    if (active.current || (action.pendingKey && outcome?.reviewKeys)) return false;
+    if (active.current || (action.pendingKey && reviewKeys)) return false;
     active.current = true;
     setWorking(action.id);
     let next;
@@ -98,6 +100,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
       next = { text: action.success, confirmed: action.confirmed };
     } catch (e) {
       const staleKey = action.pendingKey && e instanceof ApiError && e.kind === "unknown-host";
+      if (staleKey) setReviewKeys(true);
       next = {
         text: staleKey
           ? `The key for ${action.pendingKey} is no longer waiting. If the host returns, compare its fingerprint again.`
@@ -105,7 +108,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
             ? (hostErrorMessage(e.kind) ?? e.message)
             : String(e),
         failed: true,
-        reviewKeys: !!staleKey,
+        staleKey: !!staleKey,
       };
     }
     setOutcome({ ...next, trigger: action.trigger });
@@ -165,21 +168,29 @@ export function HostsScreen({ data, error, refresh }: Props) {
         aria-atomic="true"
         className={outcome ? `notice ${outcome.failed ? "notice-bad" : ""}` : undefined}
       >
-        {result ? <p>{result}</p> : null}
+        {result ? <p id={outcome?.staleKey ? reviewKeysReason : undefined}>{result}</p> : null}
       </div>
-      {outcome?.reviewKeys ? (
-        <button
-          type="button"
-          disabled={working !== null}
-          onClick={(event) =>
-            setOutcome({
-              trigger: event.currentTarget,
-              text: "Pending keys can be reviewed again. Compare the fingerprint before approving.",
-            })
-          }
-        >
-          Review pending keys
-        </button>
+      {reviewKeys ? (
+        <>
+          {outcome?.staleKey ? null : (
+            <p id={reviewKeysReason}>
+              Approve and Reject are off because a pending key changed. Compare the keys again.
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={working !== null}
+            onClick={(event) => {
+              setReviewKeys(false);
+              setOutcome({
+                trigger: event.currentTarget,
+                text: "Pending keys can be reviewed again. Compare the fingerprint before approving.",
+              });
+            }}
+          >
+            Review pending keys
+          </button>
+        </>
       ) : null}
       {data?.pending.length ? (
         <section className="host-section" aria-labelledby="waiting-hosts">
@@ -192,7 +203,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
                 existing={data.hosts.find((host) => host.name === pending.name)}
                 perform={perform}
                 working={working}
-                reviewKeys={outcome?.reviewKeys ?? false}
+                reviewReason={reviewKeys ? reviewKeysReason : undefined}
               />
             ))}
           </ul>
@@ -340,13 +351,13 @@ function PendingEntry({
   existing,
   perform,
   working,
-  reviewKeys,
+  reviewReason,
 }: {
   pending: PendingHost;
   existing?: Host;
   perform: Perform;
   working: string | null;
-  reviewKeys: boolean;
+  reviewReason?: string;
 }) {
   const own = existing?.connected && existing.fingerprint === null;
   const id = (action: string) => `${action}:${pending.fingerprint}`;
@@ -399,14 +410,16 @@ function PendingEntry({
         <button
           type="button"
           className="primary"
-          disabled={working !== null || reviewKeys}
+          disabled={working !== null || reviewReason !== undefined}
+          aria-describedby={reviewReason}
           onClick={(event) => void decide("approve", event.currentTarget)}
         >
           {working === id("approve") ? "Approving…" : "Approve host"}
         </button>
         <button
           type="button"
-          disabled={working !== null || reviewKeys}
+          disabled={working !== null || reviewReason !== undefined}
+          aria-describedby={reviewReason}
           onClick={(event) => void decide("reject", event.currentTarget)}
         >
           {working === id("reject") ? "Rejecting…" : "Reject"}
