@@ -13,7 +13,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/openbao/openbao/api/v2 v2.7.1
 	github.com/wyrd-company/devcontainer-builder v0.5.0
-	github.com/wyrd-company/wyrwood v0.7.3
+	github.com/wyrd-company/wyrwood v0.7.4
 	golang.org/x/crypto v0.62.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
