@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
@@ -26,6 +28,9 @@ type JobRequest struct {
 	Operation  string   `json:"operation"`
 	Workspace  string   `json:"workspace"`
 	TemplateID string   `json:"templateId,omitempty"`
+	// Host names the approved host on which a create makes the workspace. It can be left
+	// out while there is one.
+	Host string `json:"host,omitempty"`
 	// BackupRepositoryID names the registered backup repository a create
 	// backs the workspace up to, or a move-backup moves its backups to.
 	BackupRepositoryID string `json:"backupRepositoryId,omitempty"`
@@ -315,12 +320,32 @@ func pinned(template store.Template) agentprotocol.PinnedVersion {
 	return out
 }
 
+// createHost is the approved host that a create is for: the one that it names, or, when it
+// names none, the only one.
+func (s *Server) createHost(ctx context.Context, name string) (string, error) {
+	var hosts []string
+	if err := s.opts.Data.Update(ctx, func(tx *store.Tx) (err error) { hosts, err = tx.Hosts(); return err }); err != nil {
+		return "", err
+	}
+	switch {
+	case name != "" && slices.Contains(hosts, name):
+		return name, nil
+	case name != "":
+		return "", refuse(http.StatusNotFound, KindUnknownHost, "no approved host is called %q", name)
+	case len(hosts) == 0:
+		return "", refuse(http.StatusBadRequest, KindInvalidRequest, "no host is approved yet, so no workspace can be created")
+	case len(hosts) > 1:
+		return "", refuse(http.StatusBadRequest, KindInvalidRequest, "host is required: name one of the approved hosts, %s", strings.Join(hosts, ", "))
+	}
+	return hosts[0], nil
+}
+
 // start checks a request and has the workspace's host run its job.
 func (s *Server) start(ctx context.Context, req jobRequest) (*controller.Job, error) {
 	if err := checkRequest(req.JobRequest); err != nil {
 		return nil, err
 	}
-	return s.opts.Hosts.Start(ctx, controller.Command{Workspace: req.Workspace, Operation: req.Operation,
+	return s.opts.Hosts.Start(ctx, controller.Command{Workspace: req.Workspace, Operation: req.Operation, Host: req.Host,
 		Prepare: func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
 			if err := rootUsable(tx, asked.Host); err != nil {
 				return nil, err

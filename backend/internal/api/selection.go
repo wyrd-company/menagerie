@@ -62,7 +62,7 @@ func (s *Server) createPolicies(ctx context.Context, req JobRequest) ([]string, 
 	if s.opts.Provisioned && (len(req.Workspace) == 0 || len(req.Workspace) > 63 || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`).MatchString(req.Workspace)) {
 		return nil, &RequestError{400, "invalid-workspace-name", "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit."}
 	}
-	allowed, granted, err := s.workspacePolicyNames(ctx, req.Workspace)
+	allowed, granted, err := s.grantedPolicies(ctx, req.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,12 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send unique policies and a non-negative revision in one JSON document."})
 		return
 	}
-	allowed, granted, err := s.workspacePolicyNames(r.Context(), name)
+	host, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)
+	if err != nil {
+		writeHostError(w, err)
+		return
+	}
+	allowed, granted, err := s.grantedPolicies(r.Context(), host)
 	if err != nil {
 		writeHostError(w, err)
 		return
@@ -148,14 +153,9 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 	}{current.Revision, id})
 }
 
-// workspacePolicyNames asks the host of a workspace, or of one that is to be created
-// there, for the policies that its grant covers now. granted is false for a host
-// without Wyrwood.
-func (s *Server) workspacePolicyNames(ctx context.Context, name string) (names []string, granted bool, err error) {
-	host, err := s.opts.Hosts.WorkspaceHost(ctx, name)
-	if err != nil {
-		return nil, false, err
-	}
+// grantedPolicies asks a host for the policies that its grant covers now. granted is false
+// for a host without Wyrwood.
+func (s *Server) grantedPolicies(ctx context.Context, host string) (names []string, granted bool, err error) {
 	result, err := controller.Ask(ctx, s.opts.Hosts, host, agentprotocol.Policies{})
 	if err != nil {
 		return nil, false, err

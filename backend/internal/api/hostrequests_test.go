@@ -813,11 +813,102 @@ func TestWorkspacePolicySelectionUsesItsOwnHostsGrant(t *testing.T) {
 	default:
 		t.Fatal("the policy edit did not start an apply job")
 	}
-	// The host of a create is not that of another workspace. While there are several, a
-	// request cannot say yet which it is for.
+}
+
+// TestACreateIsForTheHostThatItNames has two hosts with agents and one that is away. Each
+// request for a create is for the host that it names, whose grant decides its policies, and
+// one that names none is refused as long as there are several.
+func TestACreateIsForTheHostThatItNames(t *testing.T) {
+	f := newFixture(t, nil)
 	f.register(t)
-	resp, body = f.do(t, http.MethodPost, "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample","policies":["only-a"]}`)
-	assertRefusal(t, resp.StatusCode, body, 404, "workspace-not-found", "", "workspace not found: new")
+	release := make(chan struct{})
+	creates := func(on string) agent.Operations {
+		return agent.Operations{agentprotocol.OperationCreate: func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
+			return func(_ context.Context, run *jobs.Run) error {
+				fmt.Fprintf(run.Log(""), "%s on %s\n", command.Assignment.Workspace, on)
+				<-release
+				return nil
+			}, nil
+		}}
+	}
+	f.operations[agentprotocol.OperationCreate] = creates("local")[agentprotocol.OperationCreate]
+	f.usePolicies(t, &policyFixture{policies: []operator.Policy{{Name: "only-local"}}})
+	c := f.server.opts.Hosts
+
+	create := func(name, members string) (*http.Response, []byte) {
+		t.Helper()
+		return f.do(t, http.MethodPost, "/api/jobs", `{"operation":"create","workspace":"`+name+`","templateId":"sample"`+members+`}`)
+	}
+	// starts creates a workspace, and compares where that is and which agent has the job.
+	starts := func(name, members, on string) {
+		t.Helper()
+		resp, body := create(name, members)
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("the create of %s%s: %d %s", name, members, resp.StatusCode, body)
+		}
+		if host, err := f.data.Host(t.Context(), name); err != nil || host != on {
+			t.Errorf("%s is on %q, %v, not on %s", name, host, err, on)
+		}
+		job, ok := c.Get(decode[jobs.Snapshot](t, body).JobID)
+		if !ok || !await(func() bool {
+			events, _, _ := job.EventsAfter(0)
+			return slices.ContainsFunc(events, func(e jobs.Event) bool { return strings.Contains(string(e.Data), name+" on "+on) })
+		}) {
+			t.Errorf("the agent of %s does not have the job of %s", on, name)
+		}
+	}
+	refuses := func(name, members string, status int, kind, message string) {
+		t.Helper()
+		before := len(c.List())
+		resp, body := create(name, members)
+		assertRefusal(t, resp.StatusCode, body, status, kind, "", message)
+		if len(c.List()) != before {
+			t.Errorf("the refused create of %s%s has a job", name, members)
+		}
+	}
+
+	starts("first", "", "local")
+	starts("second", `,"host":"local"`, "local")
+	refuses("third", `,"host":"z-host"`, 404, "unknown-host", `no approved host is called "z-host"`)
+
+	other := jobs.NewManager(context.Background(), jobs.Options{})
+	stop, _ := connectAgent(t, c, "z-host", agent.Options{HostRequests: agent.HostRequests{Policies: &policyFixture{policies: []operator.Policy{{Name: "only-z"}}}}, Jobs: other, Operations: creates("z-host")}, nil, nil)
+	if err := f.data.AddHost(t.Context(), "away"); err != nil {
+		t.Fatal(err)
+	}
+	refuses("third", "", 400, "invalid-request", "host is required: name one of the approved hosts, away, local, z-host")
+	refuses("third", `,"host":"LOCAL"`, 404, "unknown-host", `no approved host is called "LOCAL"`)
+	refuses("third", `,"host":"away"`, 503, "host-offline", "the host is not connected")
+	refuses("third", `,"host":"z-host","policies":["only-local"]`, 422, "policy-outside-grant", "Policies outside the operator key's grant or missing in Wyrwood: only-local")
+	starts("third", `,"host":"z-host","policies":["only-z"]`, "z-host")
+	starts("fourth", `,"host":"local","policies":["only-local"]`, "local")
+	// A name is that of one workspace, on whichever host it is.
+	refuses("first", `,"host":"z-host"`, 409, "workspace-exists", "workspace first already exists on host local")
+	refuses("third", `,"host":"z-host"`, 409, "workspace-exists", "workspace third already exists in Menagerie's data: it is being created, or its folder is gone and it still holds a binding or a key, which its delete removes")
+
+	resp, body := f.do(t, http.MethodPost, "/api/jobs", `{"operation":"stop","workspace":"alpha","host":"local"}`)
+	assertRefusal(t, resp.StatusCode, body, 400, "invalid-request", "", "host is only accepted for create.")
+
+	close(release)
+	f.settle(t)
+	controllertest.Settle(t, c, other)
+	stop()
+	refuses("fifth", `,"host":"z-host"`, 503, "host-offline", "the host is not connected")
+}
+
+// A controller to which no host belongs yet, as one without an agent of its own, has nowhere to
+// create a workspace.
+func TestACreateNeedsAnApprovedHost(t *testing.T) {
+	f := &fixture{server: New(Options{})}
+	hostController(t, f, nil)
+	data, _ := dataOf.Load(f.server.opts.Hosts)
+	f.data = data.(*store.Store)
+	f.server.opts.Data = f.data
+	f.http = httptest.NewServer(f.server)
+	defer f.http.Close()
+	f.register(t)
+	resp, body := f.do(t, http.MethodPost, "/api/jobs", `{"operation":"create","workspace":"new","templateId":"sample"}`)
+	assertRefusal(t, resp.StatusCode, body, 400, "invalid-request", "", "no host is approved yet, so no workspace can be created")
 }
 
 // TestACreatesPoliciesAreThoseOfItsHostsGrant creates a workspace with what the grant of its

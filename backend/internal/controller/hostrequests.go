@@ -28,9 +28,8 @@ func (c *Controller) PairingToken(ctx context.Context, name string) (agentprotoc
 // Hosts returns the names of connected hosts in name order.
 func (c *Controller) Hosts() []string { return c.sessions.Hosts() }
 
-// WorkspaceHost gives the host that has a workspace. A name that none has is of one that
-// is to be created: on the only host, while there is one. workspace.ErrNotFound means
-// that there are several, so that a create has to name one.
+// WorkspaceHost gives the host that has a workspace. A name that none has is one for the only
+// host to say what it has of it, while there is one. With several it is workspace.ErrNotFound.
 func (c *Controller) WorkspaceHost(ctx context.Context, name string) (host string, err error) {
 	found, err := c.looks(name)
 	if err != nil {

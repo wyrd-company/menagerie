@@ -154,7 +154,7 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `workspace-root-unreadable` | The host cannot use its workspace root. See [The workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). |
 | `assignment-outdated` | The host has the workspace in another state than Menagerie's data. Nothing was run. The message says what differs. Wait until the workspace list shows the change, then retry. |
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
-| `unknown-host` | The key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. |
+| `unknown-host` | For an approval or a rejection: the key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. For a create: no approved host has the name in `host`. |
 | `host-in-use` | The host still has a workspace, or it is the host that Menagerie itself runs on, which is neither removed nor replaced. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |

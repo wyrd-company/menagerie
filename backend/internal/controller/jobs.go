@@ -38,8 +38,8 @@ var errOver = errors.New("the job has ended")
 type Command struct {
 	Workspace string
 	Operation string
-	// Host is where a create is to make the workspace, "" for the only host. The data
-	// say where any other workspace is.
+	// Host is where a create is to make the workspace. The data say where any other
+	// workspace is, for which it is "".
 	Host string
 	// Prepare checks the request against the data, records what has to stand
 	// before the host is asked, and returns the operation's parameters. What it
