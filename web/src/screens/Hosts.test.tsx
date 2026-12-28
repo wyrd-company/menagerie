@@ -81,6 +81,8 @@ const old = {
   takeover: null,
 } satisfies Hosts["hosts"][number];
 const keeping = { ...old, name: "keeping", workspaces: ["shared", "extra"] };
+const blockedReason =
+  "Approve and Reject are off because a pending key changed. Compare the keys again.";
 
 test("keeps a stale approval visible and protects the next key across the refresh", async () => {
   const user = userEvent.setup();
@@ -107,8 +109,14 @@ test("keeps a stale approval visible and protects the next key across the refres
   expect(screen.getByRole("status")).toHaveTextContent(
     /no longer waiting.*compare its fingerprint again/,
   );
+  expect(approve).toHaveAccessibleDescription(/no longer waiting/);
+  expect(screen.getByRole("button", { name: "Reject" })).toHaveAccessibleDescription(
+    /no longer waiting/,
+  );
+  expect(screen.queryByText(blockedReason)).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Review pending keys" }));
   expect(approve).toBeEnabled();
+  expect(approve).not.toHaveAttribute("aria-describedby");
   expect(screen.getByRole("status")).toHaveFocus();
 });
 
@@ -207,17 +215,15 @@ const finish = {
   kept: [{ kind: "template", name: "Kit", message: "This host called it Old kit." }],
 } satisfies NonNullable<Hosts["hosts"][number]["takeover"]>;
 
-test.each(["Keep host", "Dismiss reminder"])(
-  "%s keeps pending keys blocked until they are reviewed",
+test.each(["Keep host", "Dismiss reminder", "Remove host"])(
+  "%s keeps pending keys blocked with an explanation until they are reviewed",
   async (action) => {
     const user = userEvent.setup();
-    const call = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async (path) =>
-        path === "/api/jobs"
-          ? Response.json({ jobs: [] })
-          : Response.json({ error: { kind: "unknown-host", message: "Gone." } }, { status: 404 }),
-      );
+    const call = vi.spyOn(globalThis, "fetch").mockImplementation(async (path, init) => {
+      if (path === "/api/jobs") return Response.json({ jobs: [] });
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      return Response.json({ error: { kind: "unknown-host", message: "Gone." } }, { status: 404 });
+    });
     const hosts = [{ ...old, takeover: finish, reportedAt: "2026-12-28T09:00:04Z" }, keeping];
     const refresh = async () => {};
     const { rerender } = render(
@@ -232,20 +238,39 @@ test.each(["Keep host", "Dismiss reminder"])(
       />,
     );
 
-    if (action === "Keep host") {
+    if (action === "Dismiss reminder") {
+      await user.click(screen.getByRole("button", { name: action }));
+    } else {
       const host = screen.getByRole("listitem", { name: "old" });
       await user.click(within(host).getByRole("button", { name: "Remove host" }));
+      const confirmation = within(screen.getByRole("group", { name: "Remove old" }));
+      await user.click(confirmation.getByRole("button", { name: action }));
     }
-    await user.click(screen.getByRole("button", { name: action }));
+    if (action === "Remove host") {
+      rerender(
+        <HostsScreen
+          data={{ ...data, hosts: [keeping], pending: data.pending.slice(1) }}
+          error={null}
+          refresh={refresh}
+        />,
+      );
+      expect(screen.queryByRole("listitem", { name: "old" })).not.toBeInTheDocument();
+    }
     const approve = screen.getByRole("button", { name: "Approve host" });
     const reject = screen.getByRole("button", { name: "Reject" });
     expect(approve).toBeDisabled();
     expect(reject).toBeDisabled();
+    expect(screen.getByText(blockedReason)).toBeVisible();
+    expect(approve).toHaveAccessibleDescription(blockedReason);
+    expect(reject).toHaveAccessibleDescription(blockedReason);
     await user.click(approve);
     expect(call.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Review pending keys" }));
     expect(approve).toBeEnabled();
     expect(reject).toBeEnabled();
+    expect(screen.queryByText(blockedReason)).not.toBeInTheDocument();
+    expect(approve).not.toHaveAttribute("aria-describedby");
+    expect(reject).not.toHaveAttribute("aria-describedby");
   },
 );
 
