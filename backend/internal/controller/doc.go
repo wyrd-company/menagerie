@@ -262,7 +262,11 @@
 //
 // The name is that of nobody, of the host with this key, which is its host in the table, of
 // another host, which has another key, or of the own host: the one of the agent in the
-// controller's own process, which has no key and is known by a mark. A key can be approved
+// controller's own process, which has no key and is known by a mark. A process that had both
+// roles and is the controller alone now has no agent that could speak for that host. Its data
+// keep the mark, for a start with both roles again, and until then the host is another one in the
+// table, without a key: it can be removed, and a key that is approved for it takes the mark away
+// in the same transaction. A key can be approved
 // for one name and pending for another. The table says what becomes of the two. Each row is
 // decided in enroll, in the transaction that stores it, while nobody else decides anything of
 // a key or a host. A session ends once that is stored, so that whoever dials meanwhile is

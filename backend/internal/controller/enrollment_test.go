@@ -147,6 +147,56 @@ func TestWhatHappensToAKey(t *testing.T) {
 	}
 }
 
+// TestAHostLeftFromBothRolesIsAnyOther has the controller alone find the host that was its own
+// when its process had an agent too. Each row of another host is so for that one, by itself and
+// before each row that can follow.
+func TestAHostLeftFromBothRolesIsAnyOther(t *testing.T) {
+	t.Parallel()
+	rows, ran := keyTable(t), 0
+	left := func(t *testing.T, key string) *enrolling {
+		e := newEnrolling(t)
+		e.stop()
+		e.alone = true
+		e.start()
+		e.names()
+		if key == "pending" {
+			e.dials(e.this)
+		}
+		return e
+	}
+	for _, first := range rows {
+		if first.name != "another" {
+			continue
+		}
+		ran++
+		t.Run(strings.Join([]string{first.happens, first.key}, "/"), func(t *testing.T) {
+			t.Parallel()
+			e := left(t, first.key)
+			e.happens(first)
+			host, _ := e.list()
+			if approved := strings.Contains(first.happens, "approved") && first.gets == "done"; approved && (host == nil || host.Own || host.Key == "") {
+				t.Errorf("with a key of its own the host is %+v", host)
+			} else if !approved && host != nil && !host.Own {
+				t.Errorf("without one the host has lost its mark: %+v", host)
+			}
+		})
+		for _, second := range rows {
+			if second.name != first.thenName || second.key != first.thenKey {
+				continue
+			}
+			t.Run(strings.Join([]string{first.happens, first.key, second.happens}, "/"), func(t *testing.T) {
+				t.Parallel()
+				e := left(t, first.key)
+				e.happens(first)
+				e.happens(second)
+			})
+		}
+	}
+	if ran == 0 {
+		t.Error("the table has no row of another host")
+	}
+}
+
 // TestDecisionsAtOnceLeaveOneStanding has agents dial while managers approve, reject and
 // remove. Whatever comes first, no key is both pending and approved, none is there twice, and
 // who is let in has the key of the host.
@@ -254,6 +304,8 @@ type enrolling struct {
 	address     string
 	stop        func()
 	this, other *dialing
+	// alone says that the controller's process has no agent.
+	alone bool
 
 	mu     sync.Mutex
 	logged []string
@@ -342,7 +394,7 @@ func (e *enrolling) logf(format string, args ...any) {
 func (e *enrolling) start() {
 	e.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	hosts, err := controller.New(ctx, controller.Options{Version: "1.0.0", Data: e.data, HostKey: e.key, Logf: e.logf})
+	hosts, err := controller.New(ctx, controller.Options{Version: "1.0.0", Data: e.data, HostKey: e.key, Alone: e.alone, Logf: e.logf})
 	if err != nil {
 		e.Fatal(err)
 	}
@@ -514,7 +566,7 @@ func (e *enrolling) standing() [2]string {
 	name, key := "nobody", "unknown"
 	switch {
 	case host == nil:
-	case host.Own:
+	case host.Own && !e.alone:
 		name = "the own host"
 	case host.Key == e.this.fingerprint:
 		name, key = "its host", "approved"

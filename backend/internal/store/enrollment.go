@@ -19,8 +19,8 @@ import (
 // Host is what the data have of a host.
 type Host struct {
 	Name string
-	// Own says that it is the one of the agent in the controller's own process, which has
-	// no key.
+	// Own says that it is the one of the agent in the controller's own process, or was when
+	// the process still had one, and has no key.
 	Own bool
 	// Key is the fingerprint of the key that was approved for it, "" for its own host.
 	Key string
@@ -86,6 +86,13 @@ func (t *Tx) enrolled(which string, args ...any) (hosts []Host, err error) {
 // one that it had before is not its key any more. It fails for the controller's own host.
 func (t *Tx) SetKey(name, key string) error {
 	_, err := t.exec(`INSERT INTO hosts (name, key) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET key = excluded.key, protocol = NULL`, name, key)
+	return err
+}
+
+// EndOwn has the host of the agent in the controller's own process be one as any other. A
+// controller without an agent does so in the transaction that gives the host a key.
+func (t *Tx) EndOwn(name string) error {
+	_, err := t.exec(`UPDATE hosts SET own = 0 WHERE name = ?`, name)
 	return err
 }
 

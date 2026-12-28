@@ -47,6 +47,9 @@ type Options struct {
 	Version string
 	// HostKey is the key that agents on other hosts pin. Serve needs it.
 	HostKey ssh.Signer
+	// Alone says that this process has no agent. The own host that the data can still have, of
+	// when it had one, is then a host as any other.
+	Alone bool
 	// Data is what managers decided and what the hosts last reported. The controller
 	// watches it.
 	Data *store.Store
