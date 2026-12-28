@@ -88,7 +88,8 @@
 //
 // A process that has one role opens the database of that role. What it finds of the other one
 // is of a time when it had both, and stays as it is. The table says what becomes of a start by
-// what it finds, and a start that stops has changed nothing:
+// what it finds. A start that stops has changed nothing of what the data say. SQLite may have put
+// the log of a process that was killed into the database's file, as whenever one is opened:
 //
 //	menagerie.db  The controller alone  An agent alone
 //	missing       makes a new one       goes on
@@ -114,8 +115,13 @@
 // A controller alone leaves the host that was its own in its data, with the mark. As long as no
 // key was approved for that host, a start with both roles goes on as if nothing had happened.
 // Once one was, the host has an agent of its own, and a start with both roles stops: the
-// workspaces are that host's, so the agent here would commit and back up none of them. This
-// process's host is the one that agent.db names, or Docker Engine when that names none.
+// workspaces are that host's, so the agent here would commit and back up none of them. The data
+// keep that it was the own host, until it is removed. It also stops for an approved host that has
+// the name of this one, which is the one in agent.db, or that of Docker Engine without it.
+//
+// A menagerie.db that a controller alone makes has the mark of the import of the configuration's
+// workspace-repository. There is nothing of an earlier release that it could take over, and what a
+// later start with both roles would import into is by then what other hosts have.
 package firststart
 
 import (

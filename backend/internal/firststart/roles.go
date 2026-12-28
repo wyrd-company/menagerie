@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
@@ -26,7 +27,9 @@ func RunController(ctx context.Context, o Options) (*store.Store, error) {
 	case stage == store.NotDivided:
 		return nil, fmt.Errorf("%s is the database of an earlier release, which also has what this host's workspaces hold, and nothing was changed: start this release once with workspace-root and the agent's other keys as before, which gives the agent a database of its own", o.Controller)
 	}
-	decided, err := store.Open(o.Controller)
+	// A database that is made here is of a controller, which has nothing on its host to take over.
+	// Without the mark a later start with both roles would import into what is other hosts' by then.
+	decided, err := store.Open(o.Controller, backuprepos.ImportID)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +91,9 @@ const nameWait = 5 * time.Second
 
 // stillOwn refuses a start with both roles when the host of this process got an agent of its
 // own since the process was the controller alone. That host has the workspaces, and the agent
-// here would find all of them taken: it would neither commit nor back up any.
+// here would find all of them taken: it would neither commit nor back up any. The controller's
+// data say which host that is, whatever it is called by now. A host that was never the own one can
+// be this one too, which only its name says.
 func (o Options) stillOwn(ctx context.Context) error {
 	if stage, err := store.StageOf(o.Controller); err != nil || stage != store.IsDivided {
 		return err
@@ -101,8 +106,17 @@ func (o Options) stillOwn(ctx context.Context) error {
 	if closed := decided.Close(); err == nil {
 		err = closed
 	}
-	if err != nil || len(hosts) == 0 || slices.ContainsFunc(hosts, func(h store.Host) bool { return h.Own }) {
+	if err != nil {
 		return err
+	}
+	hasAgent := func(name string) error {
+		return fmt.Errorf("the host %s has an agent of its own, whose key a manager approved, and nothing was changed: start this process as the controller alone, without workspace-root and the agent's other keys, and the agent beside it", name)
+	}
+	if i := slices.IndexFunc(hosts, func(h store.Host) bool { return h.WasOwn }); i >= 0 {
+		return hasAgent(hosts[i].Name)
+	}
+	if len(hosts) == 0 || slices.ContainsFunc(hosts, func(h store.Host) bool { return h.Own }) {
+		return nil
 	}
 	name, err := agentstore.NameIn(o.Agent)
 	if err != nil {
@@ -116,7 +130,7 @@ func (o Options) stillOwn(ctx context.Context) error {
 		}
 	}
 	if slices.ContainsFunc(hosts, func(h store.Host) bool { return h.Name == name }) {
-		return fmt.Errorf("the host %s has an agent of its own, whose key a manager approved, and nothing was changed: start this process as the controller alone, without workspace-root and the agent's other keys, and the agent beside it", name)
+		return hasAgent(name)
 	}
 	return nil
 }

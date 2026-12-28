@@ -1,6 +1,7 @@
 package firststart
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
@@ -345,39 +347,203 @@ func (h *host) ids() (ids string) {
 	return ids
 }
 
+// refuses has a start with both roles stop with these texts and nothing changed.
+func (h *host) refuses(says ...string) {
+	h.t.Helper()
+	was := h.files()
+	if _, err := h.start(""); err == nil || !all(err.Error(), says) {
+		h.t.Errorf("the start came to %v, without %q", err, says)
+	}
+	compare(h.t, h.files(), was)
+}
+
 // TestBothRolesStopOnceTheHostHasItsOwnAgent approves an agent for the host that was the
-// process's own. A start with both roles would find each of its workspaces taken.
+// process's own. A start with both roles would find each of its workspaces taken. The
+// controller's data say which host it was, so nothing that happened to its name or to the
+// agent's data since lets the start through.
 func TestBothRolesStopOnceTheHostHasItsOwnAgent(t *testing.T) {
 	away := errors.New("Docker Engine does not answer")
 	for name, c := range map[string]struct {
-		// change is what happened to the host since.
-		change func(h *host)
-		says   []string
+		// before is what happened before the split, and change what did since.
+		before, change func(h *host)
+		called         string
 	}{
-		"its data are there":                      {func(*host) {}, []string{"the host crane has an agent of its own", "the controller alone"}},
-		"its data are there, and it is renamed":   {func(h *host) { h.docker.name = "heron" }, []string{"the host crane has an agent of its own"}},
-		"its data are there, and Docker is away":  {func(h *host) { h.docker.err = away }, []string{"the host crane has an agent of its own"}},
-		"its data went to its agent":              {func(h *host) { h.removeAgent() }, []string{"the host crane has an agent of its own", "the controller alone"}},
-		"its data went to it, and Docker is away": {func(h *host) { h.removeAgent(); h.docker.err = away }, []string{"does not say whether this host is one of the approved ones", away.Error()}},
-		"its data are damaged":                    {func(h *host) { h.removeAgent(); h.write(h.agent(), strings.Repeat("damaged", 1000)) }, []string{"the agent's data"}},
+		"its data are there":                      {},
+		"its data are there, and it is renamed":   {change: func(h *host) { h.docker.name = "heron" }},
+		"its data are there, and Docker is away":  {change: func(h *host) { h.docker.err = away }},
+		"its data went to its agent":              {change: func(h *host) { h.removeAgent() }},
+		"its data went to it, and it is renamed":  {change: func(h *host) { h.removeAgent(); h.docker.name = "heron" }},
+		"its data went to it, and Docker is away": {change: func(h *host) { h.removeAgent(); h.docker.err = away }},
+		"its data are damaged":                    {change: func(h *host) { h.removeAgent(); h.write(h.agent(), strings.Repeat("damaged", 1000)) }},
+		"its agent got another key":               {change: func(h *host) { h.split(h.approves("crane")); h.removeAgent(); h.docker.name = "heron" }},
+		// The service stopped between naming the host at the controller and in the agent's data.
+		"it was being renamed": {before: func(h *host) {
+			decided, err := store.Open(h.controller())
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			if has, err := decided.NameOwnHost(h.t.Context(), "heron"); err != nil || has != "heron" {
+				h.t.Fatalf("the host is %q, %v", has, err)
+			}
+			if err := decided.Close(); err != nil {
+				h.t.Fatal(err)
+			}
+		}, called: "heron"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := both(t)
-			h.split(h.approves("crane"))
-			c.change(h)
-			was := h.files()
-			if _, err := h.start(""); err == nil || !all(err.Error(), c.says) {
-				t.Errorf("the start came to %v, without %q", err, c.says)
+			h, called := both(t), cmp.Or(c.called, "crane")
+			if c.before != nil {
+				c.before(h)
 			}
-			compare(t, h.files(), was)
+			h.split(h.approves(called))
+			if c.change != nil {
+				c.change(h)
+			}
+			h.refuses("the host "+called+" has an agent of its own", "the controller alone", "nothing was changed")
 			// As the controller alone it goes on, and the host has its workspaces.
 			h.split(func(hosts *controller.Controller, _ string) {
 				all, _, err := hosts.Enrolled(t.Context())
-				if err != nil || len(all) != 1 || all[0].Own || all[0].Key == "" || len(all[0].Workspaces) == 0 {
+				if err != nil || len(all) != 1 || all[0].Own || !all[0].WasOwn || all[0].Key == "" || len(all[0].Workspaces) == 0 {
 					t.Errorf("the hosts are %+v, %v", all, err)
 				}
 			})
 		})
+	}
+}
+
+// TestBothRolesStopForAHostThatIsAnApprovedOne gives a process that was the controller alone from
+// the first an agent, on a host that has one with an approved key already. Only the name says so.
+func TestBothRolesStopForAHostThatIsAnApprovedOne(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(h *host)
+		says   []string
+	}{
+		"Docker names it":       {func(*host) {}, []string{"the host crane has an agent of its own", "the controller alone"}},
+		"the agent's data do":   {func(h *host) { h.names("crane"); h.docker.name = "heron" }, []string{"the host crane has an agent of its own"}},
+		"Docker is away":        {func(h *host) { h.docker.err = errors.New("no answer") }, []string{"does not say whether this host is one of the approved ones", "no answer"}},
+		"its data are damaged":  {func(h *host) { h.write(h.agent(), strings.Repeat("damaged", 1000)) }, []string{"the agent's data"}},
+		"it is none of them":    {func(h *host) { h.docker.name = "heron" }, nil},
+		"nor by its own data":   {func(h *host) { h.names("heron") }, nil},
+		"its data have no name": {func(h *host) { h.names("") }, []string{"the host crane has an agent of its own"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			h.docker.name = "crane"
+			h.split(h.approves("crane"))
+			c.change(h)
+			if c.says == nil {
+				h.started("")
+				return
+			}
+			h.refuses(c.says...)
+		})
+	}
+}
+
+// names has the agent's data call the host so.
+func (h *host) names(name string) {
+	h.t.Helper()
+	held, err := agentstore.Open(h.agent())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if name != "" {
+		err = held.SetName(h.t.Context(), name)
+	}
+	if err := errors.Join(err, held.Close()); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// TestAControllerThatGetsAnAgentTakesNothingOver has a process be the controller alone from the
+// first, enroll another host, and then get an agent, with the configuration that a single host of
+// an earlier release had. What the other host has stays as managers and its agent decided it,
+// whatever that host and its workspaces are called.
+func TestAControllerThatGetsAnAgentTakesNothingOver(t *testing.T) {
+	for _, other := range []string{"heron", store.LocalHost} {
+		t.Run("beside "+other, func(t *testing.T) {
+			h := newHost(t)
+			h.docker.name, h.repository = "crane", "https://git.example.test/backups.git"
+			// The same name on both hosts, with a container name bound on this one.
+			h.provisioned("alpha")
+			h.containers[h.folder("alpha")] = []string{"container-alpha"}
+			h.folders("beta")
+			h.split(h.approves(other))
+			decided, err := h.controllerAlone()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := decided.Update(t.Context(), func(tx *store.Tx) error {
+				return errors.Join(tx.AddWorkspace("alpha", other), tx.AddWorkspace("gamma", other))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := decided.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				d := h.started(sampleAgent)
+				if has, err := d.decided.NameOwnHost(t.Context(), "crane"); err != nil || has != "crane" {
+					t.Errorf("the host is %q, %v", has, err)
+				}
+				if err := d.decided.Update(t.Context(), func(tx *store.Tx) error {
+					if repositories, err := tx.BackupRepositories(); err != nil || len(repositories) != 0 {
+						t.Errorf("the repositories are %+v, %v", repositories, err)
+					}
+					for _, name := range []string{"alpha", "gamma"} {
+						if on, err := tx.Host(name); err != nil || on != other {
+							t.Errorf("%s is on %q, %v", name, on, err)
+						}
+						if _, has, err := tx.WorkspaceBackupRepository(name); err != nil || has {
+							t.Errorf("%s has got a backup repository: %t, %v", name, has, err)
+						}
+						if selection, err := tx.Selection(name); err != nil || !selection.Imported {
+							t.Errorf("the selection of %s is %+v, %v", name, selection, err)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := d.close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestAnImportThatBothRolesLeftOpenStays stops a start with both roles after it had made a new
+// database of the controller, and before the import. The controller alone does not take the import
+// for done, and the next start with both roles runs it.
+func TestAnImportThatBothRolesLeftOpenStays(t *testing.T) {
+	h := newHost(t)
+	h.docker.name, h.repository = "crane", "https://git.example.test/backups.git"
+	h.folders("alpha")
+	if err := h.started("").close(); err != nil {
+		t.Fatal(err)
+	}
+	h.removes(h.controller())
+	made, err := store.Open(h.controller())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := made.Close(); err != nil {
+		t.Fatal(err)
+	}
+	decided, err := h.controllerAlone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lacks, err := decided.Lacks(t.Context(), backuprepos.ImportID); err != nil || !lacks {
+		t.Errorf("the import is open: %t, %v", lacks, err)
+	}
+	if err := decided.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d := h.started("")
+	if repository, has, err := d.decided.WorkspaceBackupRepository(t.Context(), "alpha"); err != nil || !has || repository.URL != h.repository {
+		t.Errorf("alpha backs up to %+v, %v", repository, err)
 	}
 }
 

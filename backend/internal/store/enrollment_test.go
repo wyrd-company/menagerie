@@ -66,6 +66,25 @@ func TestAKeyTakesThePlaceOfAnother(t *testing.T) {
 	if err := s.Update(ctx, func(tx *Tx) error { return tx.SetKey("own", "SHA256:one") }); err == nil {
 		t.Error("the controller's own host has a key")
 	}
+	// Once it has an agent of its own it is as any other, and the data keep that it was the own one.
+	was := func(name string, want bool) {
+		t.Helper()
+		must(t, s.Update(ctx, func(tx *Tx) error {
+			if h, _, err := tx.Enrolled(name); err != nil || h.Own || h.WasOwn != want {
+				t.Errorf("%s is %+v, %v", name, h, err)
+			}
+			return nil
+		}))
+	}
+	for _, key := range []string{"SHA256:three", "SHA256:four"} {
+		for _, name := range []string{"own", "host-c"} {
+			must(t, s.Update(ctx, func(tx *Tx) error { return errors.Join(tx.EndOwn(name), tx.SetKey(name, key)) }))
+		}
+		was("own", true)
+		was("host-c", false)
+	}
+	must(t, s.Update(ctx, func(tx *Tx) error { return errors.Join(tx.RemoveHost("own"), tx.SetKey("own", "SHA256:five")) }))
+	was("own", false)
 }
 
 // What relies on the answer of an agent is stored only while the agent speaks for its host.
