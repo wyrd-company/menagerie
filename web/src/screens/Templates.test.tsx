@@ -78,6 +78,8 @@ function holdReplies() {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === "/api/credentials")
+        return Response.json({ githubApps: [], sshKeys: [], sshAgent: null, unavailableOn: [] });
       if ((init?.method ?? "GET") === "GET") return Response.json({ templates: [kit] });
       // An address's reading, which reaches no network, is never held.
       if (path === "/api/templates/addresses") return Response.json({ url: kit.address });
@@ -422,20 +424,22 @@ describe("the templates screen", () => {
   it("offers no template upgrade while no newer version is found", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        Response.json({
-          templates: [
-            { ...kit, newestVersion: "1.0.0", versions: found("0.9.0", "1.0.0") },
-            {
-              ...kit,
-              id: "never",
-              name: "Never checked",
-              newestVersion: null,
-              versions: [],
-              lastCheck: null,
-            },
-          ],
-        }),
+      vi.fn(async (path: string) =>
+        path === "/api/credentials"
+          ? credentials()
+          : Response.json({
+              templates: [
+                { ...kit, newestVersion: "1.0.0", versions: found("0.9.0", "1.0.0") },
+                {
+                  ...kit,
+                  id: "never",
+                  name: "Never checked",
+                  newestVersion: null,
+                  versions: [],
+                  lastCheck: null,
+                },
+              ],
+            }),
       ),
     );
     render(<TemplatesScreen />);
@@ -521,6 +525,7 @@ describe("the templates screen", () => {
         const method = init?.method ?? "GET";
         const body = (init?.body ? JSON.parse(String(init.body)) : null) as Body;
         calls.push({ method, path, body });
+        if (path === "/api/credentials") return credentials();
         if (method === "GET") return Response.json({ templates: [moved] });
         // A check alone answers the template at the version, a save stores it.
         return Response.json({ ...moved, currentMoved: false });

@@ -80,8 +80,8 @@
 }
 
 .status-host-update {
-  background: var(--warn-wash);
-  color: var(--warn);
+  --status: var(--warn);
+  --status-wash: var(--warn-wash);
 }
 
 .host-config {
@@ -190,4 +190,50 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas: "name state" "host state" "actions actions" "token token" "delete delete" "error error";
   }
+}
+
+.host-picker {
+  margin-block-end: 1.5rem;
+}
+
+.host-choice-info {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.takeover,
+.takeover-report {
+  min-width: 0;
+}
+
+.takeover {
+  display: grid;
+  gap: 0.65rem;
+  justify-items: start;
+}
+
+.takeover > h4 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.takeover ul {
+  margin-block: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.takeover-report > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  padding-block: 0.3rem;
+}
+
+.takeover-report > .takeover {
+  margin-block-start: 0.5rem;
+}
+
+.takeover-commits li {
+  margin-block-end: 0.5rem;
 }

@@ -33,7 +33,48 @@ export interface Host {
   } | null;
   workspaces: string[];
   nameTaken: string[];
+  takeover: Takeover | null;
 }
+
+export interface TakeoverContents {
+  workspaces: string[];
+  templates: string[];
+  backupRepositories: string[];
+  policySettings: boolean;
+}
+
+export interface TakenName {
+  name: string;
+  host: string;
+}
+
+export type Takeover =
+  | {
+      state: "waiting";
+      offerId: string;
+      brings: TakeoverContents;
+      nameTaken: TakenName[];
+      confirmed: boolean;
+      lacksCredentials: {
+        kind: "template" | "backup-repository";
+        name: string;
+        credential: BackupCredential;
+      }[];
+      problem: string | null;
+    }
+  | (TakeoverContents & {
+      state: "done";
+      offerId: string;
+      at: string;
+      replaced: string[];
+      unfinishedCreates: string[];
+      nameTaken: TakenName[];
+      kept: {
+        kind: "template" | "backup-repository" | "policy-settings";
+        name: string;
+        message: string;
+      }[];
+    });
 
 export interface PendingHost {
   name: string;
@@ -181,7 +222,8 @@ export type Operation =
   | "apply-branch"
   | "delete"
   | "apply-policies"
-  | "move-backup";
+  | "move-backup"
+  | "remove-copy";
 
 export interface ErrorBody {
   kind: string;

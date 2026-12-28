@@ -15,7 +15,13 @@ import type {
   Template,
   Workspace,
 } from "../api/types.ts";
-import { HostStatus, ReportTime, freeSpace } from "../hosts/HostStatus.tsx";
+import {
+  HostStatus,
+  ReportTime,
+  TakeoverStatus,
+  freeSpace,
+  hostCanWork,
+} from "../hosts/HostStatus.tsx";
 import type { useHosts } from "../hosts/useHosts.ts";
 import { JobPanel } from "../jobs/JobPanel.tsx";
 import { WorkspacePolicies, policyStatus, policyStatusClass } from "./WorkspacePolicies.tsx";
@@ -129,7 +135,9 @@ export function WorkspaceList({
   const approved = hosts.data?.hosts ?? [];
   const showHosts = approved.length > 1 || new Set(workspaces?.map((ws) => ws.host.name)).size > 1;
   const grouped = showHosts && view === "host" && !hostFilter;
-  const sorted = [...(workspaces ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const sorted = showHosts
+    ? [...(workspaces ?? [])].sort((a, b) => a.name.localeCompare(b.name))
+    : (workspaces ?? []);
   const byHost = new Map(approved.map((host) => [host.name, [] as Workspace[]]));
   for (const workspace of sorted) {
     const group = byHost.get(workspace.host.name);
@@ -231,7 +239,9 @@ export function WorkspaceList({
     const active = ws.activeJob;
     const host = approved.find((host) => host.name === ws.host.name);
     const away = !(host?.connected ?? ws.host.connected);
-    const busy = away || active !== null || own(pending, ws.name) !== undefined;
+    const busy = active !== null || own(pending, ws.name) !== undefined;
+    const unavailable = away || host?.takeover?.state === "waiting";
+    const blocked = unavailable || busy;
     const Heading = grouped ? "h3" : "h2";
     // A workspace whose folder is gone still holds a binding or a key, and
     // only a delete runs on it.
@@ -299,7 +309,7 @@ export function WorkspaceList({
         <div className="entry-actions" role="group" aria-label={`Actions for ${ws.name}`}>
           <button
             type="button"
-            disabled={away || gone}
+            disabled={unavailable || gone}
             aria-expanded={policyWorkspace === ws.name}
             onClick={() => setPolicyWorkspace((current) => (current === ws.name ? null : ws.name))}
           >
@@ -307,14 +317,14 @@ export function WorkspaceList({
           </button>
           <button
             type="button"
-            disabled={busy || gone || ws.state === "running"}
+            disabled={blocked || gone || ws.state === "running"}
             onClick={() => void run(ws.name, "start")}
           >
             Start
           </button>
           <button
             type="button"
-            disabled={busy || ws.state !== "running"}
+            disabled={blocked || ws.state !== "running"}
             onClick={() => void run(ws.name, "stop")}
           >
             Stop
@@ -324,7 +334,7 @@ export function WorkspaceList({
               <button
                 type="button"
                 className="danger"
-                disabled={busy}
+                disabled={blocked}
                 autoFocus
                 onClick={() => void run(ws.name, "rebuild")}
               >
@@ -337,7 +347,7 @@ export function WorkspaceList({
           ) : (
             <button
               type="button"
-              disabled={busy || gone}
+              disabled={blocked || gone}
               onClick={() => {
                 setApplying(null);
                 setDeleting(null);
@@ -353,7 +363,7 @@ export function WorkspaceList({
               aria-label={`Apply a branch to ${ws.name}`}
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!busy && branch.trim()) void run(ws.name, "apply-branch", branch.trim());
+                if (!blocked && branch.trim()) void run(ws.name, "apply-branch", branch.trim());
               }}
             >
               <input
@@ -368,7 +378,7 @@ export function WorkspaceList({
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
               />
-              <button type="submit" className="primary" disabled={busy || !branch.trim()}>
+              <button type="submit" className="primary" disabled={blocked || !branch.trim()}>
                 Apply
               </button>
               <button type="button" className="ghost" onClick={() => setApplying(null)}>
@@ -376,11 +386,11 @@ export function WorkspaceList({
               </button>
             </form>
           ) : (
-            <button type="button" disabled={busy || gone} onClick={() => openApply(ws.name)}>
+            <button type="button" disabled={blocked || gone} onClick={() => openApply(ws.name)}>
               Apply branch
             </button>
           )}
-          {busy || gone || (!ws.needsUpgrade && ws.appliedVersion !== null) ? (
+          {blocked || gone || (!ws.needsUpgrade && ws.appliedVersion !== null) ? (
             <span className="button disabled" aria-disabled="true">
               Upgrade
             </span>
@@ -391,21 +401,21 @@ export function WorkspaceList({
           )}
           <button
             type="button"
-            disabled={away || isMinting || ws.state !== "running"}
+            disabled={unavailable || isMinting || ws.state !== "running"}
             onClick={() => void mint(ws.name)}
           >
             {isMinting ? "Minting…" : "T3 Code token"}
           </button>
           <button
             type="button"
-            disabled={busy || gone || moving === ws.name}
+            disabled={blocked || gone || moving === ws.name}
             onClick={() => openMove(ws.name)}
           >
             Move backups
           </button>
           <button
             type="button"
-            disabled={busy || deleting === ws.name}
+            disabled={blocked || deleting === ws.name}
             onClick={() => openDelete(ws.name)}
           >
             Delete
@@ -414,7 +424,7 @@ export function WorkspaceList({
         {moving === ws.name ? (
           <MoveBackup
             workspace={ws}
-            busy={busy}
+            busy={blocked}
             onMove={(id) => void run(ws.name, "move-backup", undefined, id)}
             onCancel={() => setMoving(null)}
           />
@@ -425,7 +435,7 @@ export function WorkspaceList({
             aria-label={`Delete ${ws.name}`}
             onSubmit={(e) => {
               e.preventDefault();
-              if (!busy && typedName === ws.name) void run(ws.name, "delete");
+              if (!blocked && typedName === ws.name) void run(ws.name, "delete");
             }}
           >
             {gone ? (
@@ -455,7 +465,7 @@ export function WorkspaceList({
               onChange={(e) => setTypedName(e.target.value)}
             />
             <span className="entry-delete-actions">
-              <button type="submit" className="danger" disabled={busy || typedName !== ws.name}>
+              <button type="submit" className="danger" disabled={blocked || typedName !== ws.name}>
                 Delete workspace
               </button>
               <button type="button" className="ghost" onClick={() => setDeleting(null)}>
@@ -464,7 +474,7 @@ export function WorkspaceList({
             </span>
           </form>
         ) : null}
-        {!away && policyWorkspace === ws.name ? (
+        {!unavailable && policyWorkspace === ws.name ? (
           <WorkspacePolicies workspace={ws} onSaved={refresh} />
         ) : null}
         {ws.applyFailure && policyWorkspace !== ws.name ? (
@@ -600,7 +610,11 @@ export function WorkspaceList({
           </p>
         ) : null}
 
-        <RecentJobs jobs={jobs} openJobId={jobId} />
+        <RecentJobs
+          jobs={jobs}
+          openJobId={jobId}
+          showHosts={showHosts || new Set(jobs.map((job) => job.host)).size > 1}
+        />
       </section>
 
       {jobId ? (
@@ -627,19 +641,20 @@ function WorkspaceGroupHeader({ name, host }: { name: string; host?: Host }) {
         {host ? (
           <>
             <HostStatus host={host} />
+            <TakeoverStatus takeover={host.takeover} />
             <span className="group-figures">
               {host.architecture ? <span>{host.architecture}</span> : null}
               {host.freeBytes !== null ? <span>{freeSpace(host.freeBytes)} free</span> : null}
             </span>
             {!host.connected && host.reportedAt ? (
               <span className="muted">
-                Last heard from <ReportTime at={host.reportedAt} />
+                Last report: <ReportTime at={host.reportedAt} />
               </span>
             ) : null}
           </>
         ) : null}
       </div>
-      {host?.connected ? (
+      {host && hostCanWork(host) ? (
         <Link className="button" href={paths.create(undefined, name)}>
           New workspace
         </Link>
@@ -677,7 +692,15 @@ function PairingToken({ token, onDismiss }: { token: T3CodePairingToken; onDismi
   );
 }
 
-function RecentJobs({ jobs, openJobId }: { jobs: Job[]; openJobId: string | null }) {
+function RecentJobs({
+  jobs,
+  openJobId,
+  showHosts,
+}: {
+  jobs: Job[];
+  openJobId: string | null;
+  showHosts: boolean;
+}) {
   if (jobs.length === 0) return null;
   return (
     <section className="recent" aria-labelledby="recent-title">
@@ -688,7 +711,9 @@ function RecentJobs({ jobs, openJobId }: { jobs: Job[]; openJobId: string | null
         {jobs.map((job) => (
           <li key={job.jobId} className={job.jobId === openJobId ? "is-open" : undefined}>
             <Link href={paths.list(job.jobId)}>
-              <span className="mono">{job.workspace}</span> {job.operation}
+              <span className="mono">{job.workspace}</span>{" "}
+              {job.operation === "remove-copy" ? "remove copy" : job.operation}
+              {showHosts && job.host ? <span className="muted"> on {job.host}</span> : null}
             </Link>
             <StatusBadge state={job.state} />
             <time className="mono" dateTime={job.createdAt}>

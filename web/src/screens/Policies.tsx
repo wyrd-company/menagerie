@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, listPolicies, savePolicySettings } from "../api/client.ts";
-import type { Policies, PolicySettings } from "../api/types.ts";
+import type { Host, Policies, PolicySettings } from "../api/types.ts";
 
-export function PoliciesScreen() {
+export function PoliciesScreen({ hosts }: { hosts?: Host[] }) {
   const [data, setData] = useState<Policies | null>(null);
   const [draft, setDraft] = useState<PolicySettings | null>(null);
   const [error, setError] = useState<ApiError | Error | null>(null);
@@ -63,6 +63,15 @@ export function PoliciesScreen() {
       setSaving(false);
     }
   }
+  const grantMessage = !hosts
+    ? "Could not read a Wyrwood grant."
+    : hosts.length === 0
+      ? "Approve a host to manage policies."
+      : hosts.every((host) => !host.connected)
+        ? "All hosts are away. You can manage policies when a host returns."
+        : data?.unavailableOn.length
+          ? "Could not read a Wyrwood grant."
+          : "No connected host reported a Wyrwood grant.";
   const toggle = (names: string[], name: string) =>
     names.includes(name) ? names.filter((p) => p !== name) : [...names, name];
   return (
@@ -79,8 +88,16 @@ export function PoliciesScreen() {
           </button>
         </div>
       ) : null}
-      {data?.grant === null ? (
-        <p className="notice">Configure provisioning.wyrwood to manage policies.</p>
+      {data?.grant === null || data?.unavailableOn.length ? (
+        <div className="notice notice-warn">
+          {data.grant === null ? <p>{grantMessage}</p> : null}
+          {data.unavailableOn.length ? (
+            <p>Did not answer the policy check: {data.unavailableOn.join(", ")}.</p>
+          ) : null}
+          <button type="button" onClick={() => void load()}>
+            Reload policies
+          </button>
+        </div>
       ) : null}
       {data && draft ? (
         <form
@@ -113,6 +130,9 @@ export function PoliciesScreen() {
                     </label>
                     <span className="policy-scope">
                       {policy.inGrant ? "Inside grant" : "Outside grant"}
+                      {policy.notGrantedOn.length ? (
+                        <small> Outside grant on {policy.notGrantedOn.join(", ")}.</small>
+                      ) : null}
                     </span>
                   </div>
                 ))

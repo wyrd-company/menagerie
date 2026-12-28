@@ -87,13 +87,15 @@ export function App() {
       </header>
       <main id="main" tabIndex={-1}>
         {route.screen === "hosts" ? <HostsScreen {...hosts} /> : null}
-        {route.screen === "policies" ? <PoliciesScreen /> : null}
+        {route.screen === "policies" ? <PoliciesScreen hosts={hosts.data?.hosts} /> : null}
         {route.screen === "templates" ? <TemplatesScreen /> : null}
         {route.screen === "backups" ? <BackupRepositoriesScreen /> : null}
         {route.screen === "list" ? (
           <WorkspaceList jobId={route.jobId} hostFilter={route.host} hosts={hosts} />
         ) : null}
-        {route.screen === "create" ? <CreateWorkspace jobId={route.jobId} /> : null}
+        {route.screen === "create" ? (
+          <CreateWorkspace jobId={route.jobId} requestedHost={route.host} hosts={hosts} />
+        ) : null}
         {route.screen === "upgrade" ? (
           <UpgradeWorkspace key={route.workspace} workspace={route.workspace} jobId={route.jobId} />
         ) : null}

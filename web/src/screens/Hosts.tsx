@@ -3,7 +3,15 @@ import { approveHost, rejectHost, removeHost } from "../api/client.ts";
 import type { Host, Hosts, PendingHost } from "../api/types.ts";
 import { paths } from "../router.ts";
 import { Link } from "../ui/Link.tsx";
-import { HostStatus, ReportTime, freeSpace } from "../hosts/HostStatus.tsx";
+import {
+  HostStatus,
+  ReportTime,
+  TakeoverStatus,
+  freeSpace,
+  hostCanWork,
+} from "../hosts/HostStatus.tsx";
+
+import { RemoveCopy, TakeoverReport, TakeoverWaiting } from "../hosts/Takeover.tsx";
 
 interface Props {
   data: Hosts | null;
@@ -59,7 +67,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
           {data.hosts.length ? (
             <ul className="ledger">
               {data.hosts.map((host) => (
-                <HostEntry key={host.name} host={host} refresh={refresh} />
+                <HostEntry key={host.name} host={host} hosts={data.hosts} refresh={refresh} />
               ))}
             </ul>
           ) : (
@@ -218,7 +226,15 @@ export function HostFact({ label, children }: { label: string; children: ReactNo
   );
 }
 
-function HostEntry({ host, refresh }: { host: Host; refresh: Props["refresh"] }) {
+function HostEntry({
+  host,
+  hosts,
+  refresh,
+}: {
+  host: Host;
+  hosts: Host[];
+  refresh: Props["refresh"];
+}) {
   const [removing, setRemoving] = useState(false);
   const [working, setWorking] = useState(false);
   const [failure, setFailure] = useState("");
@@ -249,6 +265,7 @@ function HostEntry({ host, refresh }: { host: Host; refresh: Props["refresh"] })
         <div className="host-title">
           <h3 className="mono">{host.name}</h3>
           <HostStatus host={host} />
+          <TakeoverStatus takeover={host.takeover} />
           {own ? <span className="muted">This Menagerie's own host</span> : null}
         </div>
         {host.updateNeeded ? <p>Update Menagerie on this host to connect it again.</p> : null}
@@ -256,7 +273,7 @@ function HostEntry({ host, refresh }: { host: Host; refresh: Props["refresh"] })
           <p>
             {host.reportedAt ? (
               <>
-                Last heard from <ReportTime at={host.reportedAt} />.{" "}
+                Last report: <ReportTime at={host.reportedAt} />.{" "}
               </>
             ) : (
               "This host has yet to report. "
@@ -281,15 +298,37 @@ function HostEntry({ host, refresh }: { host: Host; refresh: Props["refresh"] })
             )}
           </HostFact>
         </dl>
+        {host.takeover?.state === "waiting" ? (
+          <TakeoverWaiting
+            key={host.takeover.offerId}
+            host={host}
+            takeover={host.takeover}
+            refresh={refresh}
+          />
+        ) : null}
         {host.nameTaken.map((name) => (
-          <p key={name} className="notice notice-warn">
-            The folder <span className="mono">{name}</span> is not backed up. Another host has the
-            workspace with that name.
-          </p>
+          <RemoveCopy
+            key={name}
+            name={name}
+            host={host}
+            holder={hosts.find((candidate) => candidate.workspaces.includes(name))}
+          />
         ))}
+        {host.takeover?.state === "done" ? (
+          <TakeoverReport
+            key={host.takeover.offerId}
+            host={host}
+            takeover={host.takeover}
+            hosts={hosts}
+          />
+        ) : null}
         {removing ? (
           <div className="notice notice-warn" role="group" aria-label={`Remove ${host.name}`}>
-            <p>Menagerie forgets this host and its key. To connect it again, approve its key.</p>
+            {host.takeover?.state === "waiting" ? (
+              <p>This declines the takeover. To connect the host again, approve its key.</p>
+            ) : (
+              <p>Menagerie forgets this host and its key. To connect it again, approve its key.</p>
+            )}
             <div className="form-actions">
               <button
                 type="button"
@@ -321,7 +360,7 @@ function HostEntry({ host, refresh }: { host: Host; refresh: Props["refresh"] })
         ) : null}
       </div>
       <div className="form-actions">
-        {host.connected ? (
+        {hostCanWork(host) ? (
           <Link className="button" href={paths.create(undefined, host.name)}>
             New workspace
           </Link>

@@ -1,17 +1,46 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ApiError, listCredentials, readTemplateAddress } from "../api/client.ts";
 import type { Credentials } from "../api/types.ts";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
-/** The credentials a backup repository or a template can name, read once for a screen. */
-export function useCredentials() {
-  const [credentials, setCredentials] = useState<Credentials | null>(null);
+/** Refresh the hosts' credentials before reading which registrations they can use. */
+export function useCredentialCatalog<T>(list: () => Promise<T[]>) {
+  const [items, setItems] = useState<T[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [credentials, setCredentials] = useState<Credentials | null>(null);
+  const [credentialsError, setCredentialsError] = useState<string | null>(null);
+  const load = useCallback(
+    () =>
+      listCredentials()
+        .then(
+          (value) => {
+            setCredentials(value);
+            setCredentialsError(null);
+          },
+          (e: unknown) => {
+            setCredentials(null);
+            setCredentialsError(message(e));
+          },
+        )
+        .then(list)
+        .then(
+          (value) => {
+            setItems(value);
+            setError(null);
+          },
+          (e: unknown) => setError(message(e)),
+        ),
+    [list],
+  );
   useEffect(() => {
-    listCredentials().then(setCredentials, (e: unknown) => setError(message(e)));
-  }, []);
-  return { credentials, error };
+    void load();
+  }, [load]);
+  return { items, setItems, error, credentials, credentialsError, load };
+}
+
+export function hostsLackingCredential(names: string[], credentials: Credentials | null) {
+  return credentials ? names.filter((name) => !credentials.unavailableOn.includes(name)) : [];
 }
 
 /** How long typing pauses before an address is read. */
