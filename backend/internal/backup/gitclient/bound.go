@@ -22,7 +22,7 @@ import (
 // registered for it, and that dials for the transfer that the rest of the URL names.
 const boundScheme = "menagerie-transfer"
 
-// bound has the context of each transfer that runs, by its name.
+// bound has each transfer that runs, by its name.
 var (
 	bound sync.Map
 	names atomic.Int64
@@ -30,11 +30,11 @@ var (
 
 func init() {
 	proxy.RegisterDialerType(boundScheme, func(u *url.URL, _ proxy.Dialer) (proxy.Dialer, error) {
-		ctx, ok := bound.Load(u.Host)
+		transfer, ok := bound.Load(u.Host)
 		if !ok {
 			return nil, errors.New("the transfer is over")
 		}
-		return dialer{ctx.(context.Context)}, nil
+		return transfer.(dialer), nil
 	})
 }
 
@@ -44,20 +44,21 @@ func init() {
 // proxy. release forgets the transfer once it is over, and closes what go-git left open.
 func Bound(ctx context.Context) (options transport.ProxyOptions, release func()) {
 	name := strconv.FormatInt(names.Add(1), 10)
-	ctx, end := context.WithCancel(ctx)
-	bound.Store(name, ctx)
+	own, end := context.WithCancel(ctx)
+	bound.Store(name, dialer{ctx: own, given: ctx})
 	return transport.ProxyOptions{URL: boundScheme + "://" + name}, func() { bound.Delete(name); end() }
 }
 
-// dialer dials for one transfer, as go-git does without a proxy of its own.
-type dialer struct{ ctx context.Context }
+// dialer dials for one transfer, as go-git does without a proxy of its own. ctx ends with the
+// transfer, or with the context that it was given.
+type dialer struct{ ctx, given context.Context }
 
 func (d dialer) Dial(network, address string) (net.Conn, error) {
 	conn, err := proxy.Dial(d.ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
-	c := &connection{Conn: conn, ctx: d.ctx}
+	c := &connection{Conn: conn, of: d}
 	c.stop = context.AfterFunc(d.ctx, func() { _ = c.drop() })
 	return c, nil
 }
@@ -70,15 +71,16 @@ func (d dialer) DialContext(_ context.Context, network, address string) (net.Con
 // connection is one that the end of its transfer's context closes.
 type connection struct {
 	net.Conn
-	ctx  context.Context
+	of   dialer
 	stop func() bool
 }
 
 // Close closes the connection. Whoever is first as the context ends, this or that end, drops what
-// was not sent.
+// was not sent. go-git has the given context, and can close the connection for its end before that
+// has reached the transfer's own.
 func (c *connection) Close() error {
 	c.stop()
-	if c.ctx.Err() != nil {
+	if c.of.given.Err() != nil || c.of.ctx.Err() != nil {
 		return c.drop()
 	}
 	return c.Conn.Close()
