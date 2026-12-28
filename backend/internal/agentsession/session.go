@@ -61,6 +61,7 @@ type Session struct {
 	*life
 	side    agentprotocol.Side
 	host    string
+	key     string
 	link    *link
 	handler Handler
 	logf    func(format string, args ...any)
@@ -148,6 +149,11 @@ func (s *Session) hangUp() {
 
 // Host is the agent's name, on the controller's side.
 func (s *Session) Host() string { return s.host }
+
+// Key is the fingerprint of the key with which the agent dialed, on the controller's side,
+// and "" for the agent in the controller's own process, which has none. A host can get
+// another key while a call of this session is still under way.
+func (s *Session) Key() string { return s.key }
 
 // Hello is the agent's first message.
 func (s *Session) Hello() agentprotocol.Hello { return s.hello }

@@ -57,7 +57,9 @@ type Controller struct {
 	connections map[*life]string
 	// current has each host's session: the one approved last.
 	current map[string]*Session
-	serving sync.WaitGroup
+	// strangers are the connections whose agent is not approved yet, the oldest first.
+	strangers []net.Conn
+	serving   sync.WaitGroup
 }
 
 // NewController returns a Controller that has no session. When ctx ends,
@@ -169,6 +171,7 @@ func (c *Controller) Pipe(host string) Dial {
 // serve runs the session of one connection to its end.
 func (c *Controller) serve(l *life, peer Peer, conn io.ReadWriteCloser, approved func(context.Context, Peer) (bool, error)) {
 	s := newSession(l, agentprotocol.Controller, peer.Name, conn, c.opts.Handler, c.opts.Logf)
+	s.key = peer.Fingerprint
 	if err := c.admit(s, peer, approved); err != nil {
 		s.end(err)
 	}

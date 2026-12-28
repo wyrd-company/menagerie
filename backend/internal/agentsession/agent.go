@@ -7,6 +7,7 @@ package agentsession
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -39,7 +40,9 @@ type AgentOptions struct {
 
 // Run keeps an agent's session with the controller until ctx ends. When a
 // session ends, or none starts, it dials again after a wait that doubles from
-// one second to one minute, and starts at one second again after a session.
+// one second to one minute, and starts at one second again after a session. After one
+// that another connection of the host replaced it does not start again: two agents that
+// have one key would end each other's session every second.
 func Run(ctx context.Context, opts AgentOptions) {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
@@ -51,7 +54,11 @@ func Run(ctx context.Context, opts AgentOptions) {
 			return
 		}
 		if welcomed {
-			wait, said = firstWait, ""
+			said = ""
+		}
+		var told *GoodbyeError
+		if welcomed && !(errors.As(err, &told) && told.Reason == agentprotocol.Replaced) {
+			wait = firstWait
 		}
 		if text := err.Error(); text != said {
 			opts.Logf("menagerie: not connected to the controller, dialing again: %s", text)

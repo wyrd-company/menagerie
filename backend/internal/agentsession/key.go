@@ -22,7 +22,8 @@ import (
 // LoadOrCreateKey returns the Ed25519 key in the file at path: the agent's own
 // key, or the controller's host key. Without the file it generates a key and
 // writes it there, for its owner alone, and created is true. A file that holds
-// no key is an error and is kept.
+// no key, or cannot be read, is an error that names it, and is kept: another key in its
+// place would be one that nobody on the other side knows.
 func LoadOrCreateKey(path string) (key ssh.Signer, created bool, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -63,5 +64,13 @@ func createKey(path string) ([]byte, error) {
 	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
 		return nil, err
 	}
-	return data, os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return nil, err
+	}
+	// Someone reads the fingerprint now and relies on it, so the name has to last too.
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	return data, errors.Join(dir.Sync(), dir.Close())
 }

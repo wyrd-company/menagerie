@@ -109,6 +109,9 @@ func TestASessionOverTheNetwork(t *testing.T) {
 	if !ok {
 		t.Fatal("the host is not connected")
 	}
+	if want := ssh.FingerprintSHA256(d.Key.PublicKey()); s.Key() != want {
+		t.Errorf("the session is of the key %q, not %q", s.Key(), want)
+	}
 	result, err := Call(t.Context(), s, agentprotocol.StartJob{JobID: jobA, Operation: "start",
 		Assignment: agentprotocol.Assignment{Workspace: "sample", WorkspaceID: strings.Repeat("5", 32), Role: agentprotocol.RoleActive}, Parameters: agentprotocol.NoParameters{}})
 	if err != nil || result.JobID != jobA {
@@ -379,5 +382,12 @@ func TestAKeyIsKept(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != "no key" {
 		t.Errorf("the file was replaced with %q", data)
+	}
+	// Neither is one that cannot be read taken for one that is not there.
+	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadOrCreateKey(path); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("a file that cannot be read: %v", err)
 	}
 }
