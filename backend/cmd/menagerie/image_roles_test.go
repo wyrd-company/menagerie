@@ -117,7 +117,8 @@ func TestImageRoles(t *testing.T) {
 		starts(t, "both.yml", data, "menagerie: services run as menagerie (uid 1000,", operatorUID)
 		// The owner of what is there.
 		starts(t, "controller.yml", data, "menagerie: the controller runs as menagerie (uid 1000, gid 1000), with no Docker socket, Wyrwood socket or template service", operatorUID)
-		stops(t, "agent.yml", data, "/var/lib/menagerie/state/menagerie.db has the templates, the backup repositories and the settings", "nothing was changed")
+		// It has something to hand over, which no controller here takes, and then it is its own again.
+		starts(t, "agent.yml", data, "menagerie: this install had a controller of its own: ", operatorUID)
 		starts(t, "both.yml", data, "menagerie: services run as menagerie (uid 1000,", operatorUID)
 	})
 	t.Run("an agent alone", func(t *testing.T) {
