@@ -70,7 +70,6 @@ MUTANTS = [
     ("only-an-approved-one", REQUESTS, '\tcase name != "":\n', '\tcase false && name != "":\n', CREATE),
     ("without-any-there-is-nowhere", REQUESTS, "\tcase len(hosts) == 0:\n", '\tcase len(hosts) == 0:\n\t\treturn "", nil\n\tcase false:\n', "TestACreateNeedsAnApprovedHost"),
     ("its-agent-is-asked", REQUESTS, "Operation: req.Operation, Host: req.Host,", 'Operation: req.Operation, Host: "local",', CREATE),
-    ("its-grant-decides", API + "/selection.go", "s.grantedPolicies(ctx, req.Host)", 's.grantedPolicies(ctx, "local")', CREATE),
     ("no-other-operation-takes-one", API + "/api.go", '\tif req.Host != "" && req.Operation', '\tif false && req.Host != "" && req.Operation', CREATE),
 ]
 

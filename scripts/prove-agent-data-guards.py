@@ -266,7 +266,7 @@ MUTANTS = [
     ("an-unread-definition-leaves-the-selection-to-the-binding", STEPS, "n.Current && (unread != nil || def.Block != nil && n.Name == def.ContainerName)", "n.Current && unread == nil && def.Block != nil && n.Name == def.ContainerName", "TestADeclaredSelectionIsTakenOrWaitsForTheBinding"),
     ("a-new-database-lacks-the-selections", STEPS, "\t\t\t\tif bound[name] {\n", "\t\t\t\tif false && bound[name] {\n", "TestALostControllerDatabaseTakesTheConfiguredRepository"),
     # The name of the controller's own host.
-    ("a-name-is-kept-while-docker-is-away", ROLES, "\t\tif err := held.SetName(ctx, name); err != nil {\n", "\t\tif err := error(nil); err != nil {\n", "TestAHostIsNamedAsDockerNamesIt"),
+    ("a-name-is-kept-while-docker-is-away", ROLES, "\t\terr = held.SetName(ctx, has)\n", "\t\terr = nil\n", "TestAHostIsNamedAsDockerNamesIt"),
     ("a-renamed-host-keeps-its-workspaces", HOSTS, "UPDATE hosts SET name = ? WHERE own = 1", "UPDATE hosts SET own = 0 WHERE own = 1 AND name IS NOT ?", "TestAHostIsNamedAsDockerNamesIt", MENAGERIE),
     ("a-name-that-is-taken-is-not", HOSTS, "\t\t\tcase has != \"\" && other != \"\":\n\t\t\t\treturn nil\n", "", "TestAHostIsNamedAsDockerNamesIt", MENAGERIE),
 ]

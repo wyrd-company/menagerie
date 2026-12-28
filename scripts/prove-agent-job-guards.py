@@ -229,9 +229,9 @@ MUTANTS = [
     ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreate(req.asked, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     ("a-folder-has-its-name-before-it-is-found", REQUESTS, "\tcase there && report.HasFolder() && (on == \"\" || on == req.asked.Host):\n", "\tcase false && there && report.HasFolder():\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     # What is chosen for a workspace is checked against its host's grant.
-    ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(ctx, name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
-    ("a-create-asks-for-its-own-workspace", SELECTION, "s.workspacePolicyNames(ctx, req.Workspace)", "s.workspacePolicyNames(ctx, \"alpha\")", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
-    ("a-create-needs-its-hosts-answer", SELECTION, "\tallowed, granted, err := s.workspacePolicyNames(ctx, req.Workspace)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", "\tallowed, granted, _ := s.workspacePolicyNames(ctx, req.Workspace)\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
+    ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
+    ("a-create-asks-its-own-host", SELECTION, "s.grantedPolicies(ctx, req.Host)", "s.grantedPolicies(ctx, \"local\")", "TestACreateIsForTheHostThatItNames"),
+    ("a-create-needs-its-hosts-answer", SELECTION, "\tallowed, granted, err := s.grantedPolicies(ctx, req.Host)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", "\tallowed, granted, _ := s.grantedPolicies(ctx, req.Host)\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-create-needs-wyrwood-to-choose", SELECTION, "\tif !granted && len(selected) > 0 {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-saved-selection-needs-wyrwood", SELECTION, "\tif !granted {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-grant-that-cannot-be-read-is-unavailable", REFUSALS, "\t\"wyrwood-unavailable\":      http.StatusServiceUnavailable,\n", "", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
