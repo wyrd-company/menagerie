@@ -184,7 +184,7 @@ menagerie: the workspace root /srv/menagerie/workspaces is another folder than b
 
 When Menagerie has not recorded the folder yet, as after the loss of its data on this host, the line says that the workspace root `is not known to be this host's`. The same steps help.
 
-This usually means that a disk or share is not mounted, so that Docker made an empty folder in its place. Mount it again, and restart Menagerie so that its container sees the mount. Menagerie then goes on as before.
+This usually means that a disk or share is not mounted, so that Docker made an empty folder in its place. Stop Menagerie, mount the original disk or share again, and verify the workspace folders before you start Menagerie so that its container sees the mount. If you need to restore the workspace root from backup, keep Menagerie stopped until the restore is complete. Once the agent recognizes one workspace's Git repository, Menagerie can treat the workspaces still missing as deleted.
 
 Docker starts containers that have a restart policy by itself, also when the disk is not mounted yet. A workspace that it started that way has an empty folder instead of its files, and keeps it when the disk is back. Choose **Stop** and then **Start** for each of these workspaces. Docker may also have made empty folders with the names of your workspaces. Once the disk is mounted, they are hidden below it. You may leave them there: they are harmless.
 

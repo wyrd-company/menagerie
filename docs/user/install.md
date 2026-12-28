@@ -207,8 +207,10 @@ The first start divides `state/menagerie.db` into a controller database of the s
 
 ### Return to 0.6.2
 
+If this host joined another controller and lost a workspace name, [protect the shared backup branch](join-controller.md#protect-shared-backup-branches-before-rolling-back) before restoring the database.
+
 1. Stop Menagerie and back up the current state. Keep a copy of the configuration you used on 0.6.2.
-2. In `/var/lib/menagerie/state`, set aside any `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm`. Rename `menagerie.db.before-split` to `menagerie.db`, keeping its owner and mode.
+2. From `/var/lib/menagerie/state`, move any current `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm` to your backup folder outside the volume. Rename `menagerie.db.before-split` to `menagerie.db`, keeping its owner and mode.
 3. Restore the 0.6.2 configuration with both roles and set `MENAGERIE_IMAGE` to `ghcr.io/wyrd-company/menagerie:0.6.2`. Start it with `docker compose up -d`. Sign in and verify that your workspaces and backup repository registrations are present.
 
 The old database lacks later registrations and policy selections. Workspace folders and containers stay on the host. Check for workspaces created after the restored database and reattach their backup repositories with **Move backups** if they have no assignment. When you upgrade again, Menagerie divides the database anew and keeps the newer release's earlier `agent.db` as `agent.db.replaced`. See [Make the agent its own install again](join-controller.md#make-the-agent-its-own-install-again) for the effect on a controller that took over this host.

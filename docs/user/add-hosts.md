@@ -44,7 +44,7 @@ agents:
 In `compose.yml`, add this entry to the Menagerie service's existing `ports` list. Set `MENAGERIE_AGENT_BIND` in Compose's `.env` file to the host's private address that the new agents can reach.
 
 ```yaml
-- "${MENAGERIE_AGENT_BIND}:8022:8022"
+- "${MENAGERIE_AGENT_BIND:?set it to a private address}:8022:8022"
 ```
 
 Run `docker compose up -d` and check the controller log for the listener and fingerprint. The local workspaces stay on the existing host and its agent needs no approval. Follow the next section to add each other host.
@@ -100,6 +100,6 @@ Stop the agent. In **Hosts**, choose **Remove host** on its card, read the confi
 
 ### Replace a host that will not return
 
-An away host keeps its workspace names, and you cannot remove the host while it has any workspaces. If you have a replacement machine, configure its agent with the same `controller.name` and approve its key as a replacement. The controller keeps its registrations and the host's workspace records. Restore the workspace root and the agent's data from host backups if you have them. The new host needs its own Docker Engine, Wyrwood binding and credentials. Key approval alone brings back neither workspace files nor running containers. Git branches hold only committed files.
+An away host keeps its workspace names, and you cannot remove the host while it has any workspaces. Prepare the replacement with its own Docker Engine, Wyrwood binding and credentials. Set the agent's `controller.name` to the old host's name and keep the agent stopped. Restore the agent's data and the whole workspace root from host backups if available. Finish restoring every workspace, including any you restore from Git branches, before you start the agent and approve its key as a replacement. As soon as the agent recognizes one workspace's Git repository in the restored root, Menagerie can treat workspaces still missing as deleted and drop their records. Git branches hold only committed files.
 
-If the replacement has an empty root, the controller keeps the old records until the agent can verify the root or you accept it. Accepting an empty replacement root gives up the records and settings of the missing workspaces. Follow [Accept another folder as the workspace root](troubleshooting.md#accept-another-folder-as-the-workspace-root) only after deciding which data to restore. See the [open issue about recovering a lost host](https://github.com/wyrd-company/menagerie/issues/248).
+If the replacement has an empty root, the controller keeps the old records until the agent can verify the root or you accept it. Accepting a replacement root gives up the records and settings of the workspaces still missing. Follow [Accept another folder as the workspace root](troubleshooting.md#accept-another-folder-as-the-workspace-root) only after deciding which data to restore. See the [open issue about recovering a lost host](https://github.com/wyrd-company/menagerie/issues/248).
