@@ -451,8 +451,22 @@ func same(t *testing.T, what string, got, want map[string]string) {
 	}
 }
 
-// killed kills the Menagerie of the host as a power cut does, and starts it again. One that is
-// paused does nothing any more.
+// freezes stops the process of the Menagerie of the host where it is, and returns what kills it, so
+// that it does nothing in between, and starts it again. Docker lets a container that is paused go on
+// for a moment as it kills it.
+func (i *install) freezes() (killed func()) {
+	i.Helper()
+	process := strings.TrimSpace(i.own.mustExec("/command/s6-svstat", "-o", "pid", "/run/service/workspace-service"))
+	i.own.mustExec("kill", "-STOP", process)
+	return func() {
+		i.Helper()
+		i.own.mustExec("kill", "-KILL", process)
+		within(i.T, time.Minute, "the container has ended with its process", func() bool { return !i.own.inspect().State.Running })
+		startContainer(i.T, i.engines[i.h.Name], i.own.id)
+	}
+}
+
+// killed kills the Menagerie of the host as a power cut does, and starts it again.
 func (i *install) killed() {
 	i.Helper()
 	ctx, docker := context.Background(), i.engines[i.h.Name]
@@ -540,13 +554,10 @@ func TestHostsTakeOver(t *testing.T) {
 	}
 	// The agent hears nothing from here on. The controller takes the offer, and the agent is killed
 	// before it reads the answer.
-	ctx, docker := context.Background(), s.engines[second.h.Name]
-	if err := docker.ContainerPause(ctx, second.own.id); err != nil {
-		t.Fatal(err)
-	}
+	killed := second.freezes()
 	confirm(`"shared"`, http.StatusNoContent)
 	done := second.awaits("done")
-	second.killed()
+	killed()
 	within(t, connectLimit, "the controller answers the offer once more", func() bool {
 		return strings.Contains(s.controller().logs(time.Time{}), "host "+second.h.Name+" was taken over at "+done.At.Format(time.RFC3339)+", and hears so once more")
 	})
