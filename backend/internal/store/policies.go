@@ -139,7 +139,13 @@ func (t *Tx) Selection(name string) (Selection, error) {
 // new required or group memberships need to be inside the current grant.
 // Required policies propagate to every selection, including no-folder and
 // being-created workspaces; removing a requirement retains each selection.
-func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, allowed []string) (saved PolicySettings, err error) {
+func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, allowed []string) (PolicySettings, error) {
+	saved, _, err := s.SavePolicySettingsWithChanges(ctx, next, allowed)
+	return saved, err
+}
+
+// SavePolicySettingsWithChanges also returns the workspace names whose selection changed.
+func (s *Store) SavePolicySettingsWithChanges(ctx context.Context, next PolicySettings, allowed []string) (saved PolicySettings, workspaces []string, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		old, e := t.PolicySettings()
 		if e != nil {
@@ -248,6 +254,7 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 			}
 		}
 		for name := range changed {
+			workspaces = append(workspaces, name)
 			if _, e := t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); e != nil {
 				return e
 			}
@@ -261,5 +268,6 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 		saved = next
 		return e
 	})
-	return saved, err
+	slices.Sort(workspaces)
+	return saved, workspaces, err
 }

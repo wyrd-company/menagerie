@@ -44,7 +44,7 @@ Responses:
 
 | Status | Description | Content type | Schema |
 | --- | --- | --- | --- |
-| `200` | Workspaces sorted by name. | `application/json` | object |
+| `200` | Workspaces sorted by name, with their last reports while a host is away. | `application/json` | object |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `503` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
@@ -434,9 +434,9 @@ Responses:
 
 | Status | Description | Content type | Schema |
 | --- | --- | --- | --- |
-| `200` | The connected hosts' configured GitHub Apps and SSH key choices, without provisioning's operator keys. Each choice names the hosts that offer it. | `application/json` | object |
+| `200` | The connected hosts' configured GitHub Apps and SSH key choices, without provisioning's operator keys. Each choice names the hosts that offer it. `unavailableOn` names connected hosts whose replies could not be used. | `application/json` | object |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `503` | A connected host did not answer the credential request in time. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `503` | No host answered successfully and a connected host did not answer in time. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ## Other
 
@@ -557,6 +557,7 @@ Responses:
 | `404` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `409` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `422` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `503` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ### `GET /api/jobs/{id}`
@@ -698,7 +699,7 @@ Type: object.
 
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
-| `grant` | null or object |  |  | Yes |  |
+| `grant` | null or object |  |  | Yes | The combined grant of hosts that answered. Null when no host that answered has Wyrwood. GET /api/hosts shows which hosts are connected if no host answered. |
 | `grant.agents` | array of string |  |  | Yes |  |
 | `grant.policies` | array of string |  |  | Yes |  |
 | `grant.actions` | array of string |  |  | Yes |  |
@@ -706,7 +707,7 @@ Type: object.
 | `policies[].name` | string |  |  | Yes |  |
 | `policies[].valueNames` | array of string |  |  | Yes |  |
 | `policies[].inGrant` | boolean |  |  | Yes | At least one connected host's grant includes the policy. |
-| `policies[].notGrantedOn` | array of string |  |  | Yes | Connected hosts whose grant does not include the policy. |
+| `policies[].notGrantedOn` | array of string |  |  | Yes | Hosts that answered whose grant does not include the policy. |
 | `settings` | [`PolicySettings`](#policysettings-schema) |  |  | Yes |  |
 | `settings.required` | [`PolicyNames`](#policynames-schema) | Unique items |  | Yes |  |
 | `settings.groups` | array of object |  |  | Yes |  |
@@ -715,6 +716,7 @@ Type: object.
 | `settings.groups[].mode` | string | `single`, `multi` |  | Yes |  |
 | `settings.groups[].policies` | [`PolicyNames`](#policynames-schema) | Unique items |  | Yes |  |
 | `settings.revision` | integer | >= `0` |  | Yes |  |
+| `unavailableOn` | array of string |  |  | Yes | In name order, hosts that were connected when asked but whose grant could not be read. |
 
 ### `Workspace` schema
 
@@ -722,6 +724,10 @@ Type: object.
 
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
+| `host` | object |  |  | Yes |  |
+| `host.name` | string |  |  | Yes |  |
+| `host.connected` | boolean |  |  | Yes |  |
+| `host.reportedAt` | string or null |  |  | Yes | When the controller last received this host's inventory or a workspace report. |
 | `policies` | [`PolicyNames`](#policynames-schema) | Unique items |  | Yes |  |
 | `selectionRevision` | integer | >= `0` |  | Yes |  |
 | `appliedRevision` | integer or null | >= `0` |  | Yes |  |
@@ -772,6 +778,7 @@ Type: object.
 | `credential.sshKey` | string |  |  | Yes | The key's public key in authorized-keys form with no comment. |
 | `credential.fingerprint` | string |  |  | Yes | The key's SHA256 fingerprint. |
 | `workspaces` | array of string |  |  | Yes | The names of the workspaces that use it. |
+| `unusableOn` | array of string |  |  | Yes | Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration. |
 | `newestVersion` | string or null |  |  | Yes | The newest found version, or null when none is found. |
 | `versions` | array of object |  |  | Yes | The found versions, in ascending order. |
 | `versions[].version` | string |  |  | Yes | MAJOR.MINOR.PATCH. |
@@ -795,6 +802,7 @@ Type: object.
 | `credential.githubApp` | string |  |  | Yes | The configured name of the App. |
 | `credential.sshKey` | string |  |  | Yes | The key's public key in authorized-keys form with no comment. |
 | `credential.fingerprint` | string |  |  | Yes | The key's SHA256 fingerprint. |
+| `unusableOn` | array of string |  |  | Yes | Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration. |
 | `workspaces` | array of string |  |  | Yes | The workspaces that back up to it, in name order. |
 
 ### `RecordedCredential` schema
@@ -1041,7 +1049,7 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `error` | object |  |  | Yes |  |
-| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `unknown-host`, `host-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `internal-error` |  | Yes |  |
+| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `unknown-host`, `host-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `host-lacks-credential`, `internal-error` |  | Yes |  |
 | `error.message` | string |  |  | Yes |  |
 | `error.activeJobId` | string |  |  | No | Present with workspace-busy, when that job can be opened. |
 | `error.check` | string | `address`, `fetch`, `version`, `read`, `definition`, `url`, `credential`, `write` |  | No | Present with template-check-failed and backup-repository-check-failed: the first registration check that failed. A template's are address, credential, fetch, version, read and definition; a backup repository's are url, credential and write. |

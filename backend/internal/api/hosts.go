@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -126,4 +127,24 @@ func (s *Server) enrolled(w http.ResponseWriter, err error) {
 	default:
 		s.writeRequestError(w, err)
 	}
+}
+
+type hostAnswer[T any] struct {
+	host   string
+	result T
+	err    error
+}
+
+// hostAnswers starts bounded host questions together, keeping the input name order.
+func hostAnswers[T any](hosts []string, ask func(string) (T, error)) []hostAnswer[T] {
+	answers := make([]hostAnswer[T], len(hosts))
+	var waiting sync.WaitGroup
+	for i, host := range hosts {
+		waiting.Go(func() {
+			result, err := ask(host)
+			answers[i] = hostAnswer[T]{host: host, result: result, err: err}
+		})
+	}
+	waiting.Wait()
+	return answers
 }

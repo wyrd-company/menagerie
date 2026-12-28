@@ -36,7 +36,7 @@ paths:
         state, and every workspace whose folder is gone that still holds a container name or a Xolotl key.
       responses:
         "200":
-          description: Workspaces sorted by name.
+          description: Workspaces sorted by name, with their last reports while a host is away.
           content:
             application/json:
               schema:
@@ -562,12 +562,13 @@ paths:
           description: >-
             The connected hosts' configured GitHub Apps and SSH key choices,
             without provisioning's operator keys. Each choice names the hosts
-            that offer it.
+            that offer it. `unavailableOn` names connected hosts whose replies
+            could not be used.
           content:
             application/json:
               schema:
                 type: object
-                required: [githubApps, sshKeys, sshAgent]
+                required: [githubApps, sshKeys, sshAgent, unavailableOn]
                 additionalProperties: false
                 properties:
                   githubApps:
@@ -611,10 +612,15 @@ paths:
                     oneOf:
                       - type: "null"
                       - type: string
+                  unavailableOn:
+                    type: array
+                    description: In name order, hosts that were connected when asked but whose credential reply timed out or could no longer be used. See GET /api/hosts for hosts already away.
+                    items:
+                      type: string
         "500":
           $ref: "#/components/responses/Error"
         "503":
-          description: A connected host did not answer the credential request in time.
+          description: No host answered successfully and a connected host did not answer in time.
           content:
             application/json:
               schema:
@@ -790,8 +796,12 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
         "409":
+          description: Includes host-lacks-credential when the job's host says it does not offer a needed credential.
           $ref: "#/components/responses/Error"
         "422":
+          $ref: "#/components/responses/Error"
+        "500":
+          description: Includes workspace-root-unreadable when the job's host cannot use its workspace root.
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
@@ -980,10 +990,12 @@ components:
           minimum: 0
     Policies:
       type: object
-      required: [grant, policies, settings]
+      required: [grant, policies, settings, unavailableOn]
       additionalProperties: false
       properties:
         grant:
+          description: >-
+            The combined grant of hosts that answered. Null when no host that answered has Wyrwood. GET /api/hosts shows which hosts are connected if no host answered.
           oneOf:
             - type: "null"
             - type: object
@@ -1020,16 +1032,34 @@ components:
                 description: At least one connected host's grant includes the policy.
               notGrantedOn:
                 type: array
-                description: Connected hosts whose grant does not include the policy.
+                description: Hosts that answered whose grant does not include the policy.
                 items:
                   type: string
         settings:
           $ref: "#/components/schemas/PolicySettings"
+        unavailableOn:
+          type: array
+          description: In name order, hosts that were connected when asked but whose grant could not be read.
+          items:
+            type: string
     Workspace:
       type: object
-      required: [name, state, containerId, activeJob, policies, needsChoice, selectionRevision, appliedRevision, applyFailure, selectionImported, xolotlKey, template, backupRepository, appliedVersion, appliedCommit, needsUpgrade]
+      required: [name, host, state, containerId, activeJob, policies, needsChoice, selectionRevision, appliedRevision, applyFailure, selectionImported, xolotlKey, template, backupRepository, appliedVersion, appliedCommit, needsUpgrade]
       additionalProperties: false
       properties:
+        host:
+          type: object
+          required: [name, connected, reportedAt]
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+            connected:
+              type: boolean
+            reportedAt:
+              type: [string, "null"]
+              format: date-time
+              description: When the controller last received this host's inventory or a workspace report.
         policies:
           $ref: "#/components/schemas/PolicyNames"
         selectionRevision:
@@ -1134,7 +1164,7 @@ components:
           format: date-time
     Template:
       type: object
-      required: [id, name, address, currentVersion, runnerImage, credential, workspaces, newestVersion, versions, currentMoved, lastCheck]
+      required: [id, name, address, currentVersion, runnerImage, credential, workspaces, unusableOn, newestVersion, versions, currentMoved, lastCheck]
       additionalProperties: false
       properties:
         id:
@@ -1165,6 +1195,12 @@ components:
         workspaces:
           type: array
           description: The names of the workspaces that use it.
+          items:
+            type: string
+        unusableOn:
+          type: array
+          description: >-
+            Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration.
           items:
             type: string
         newestVersion:
@@ -1213,7 +1249,7 @@ components:
                       enum: [template-not-found, template-resolve-failed, invalid-address, template-service-unavailable]
     BackupRepository:
       type: object
-      required: [id, name, url, credential, workspaces]
+      required: [id, name, url, credential, workspaces, unusableOn]
       additionalProperties: false
       properties:
         id:
@@ -1232,6 +1268,12 @@ components:
             chooses: the first GitHub App whose server holds an https URL,
             and every key the SSH agent offers for an SSH URL.
           $ref: "#/components/schemas/RecordedCredential"
+        unusableOn:
+          type: array
+          description: >-
+            Host names in order whose last answer establishes they lack this credential. A host for which availability is unknown is omitted, so omission alone does not establish that a host can use this registration.
+          items:
+            type: string
         workspaces:
           type: array
           description: The workspaces that back up to it, in name order.
@@ -1768,6 +1810,7 @@ components:
                 - assignment-outdated
                 - host-offline
                 - host-unavailable
+                - host-lacks-credential
                 - internal-error
             message:
               type: string

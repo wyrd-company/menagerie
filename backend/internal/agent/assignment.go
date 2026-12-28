@@ -14,6 +14,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -56,7 +57,8 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 	absent := false
 	var stored *agentprotocol.Assignment
 	var named agentstore.Named
-	var undecided, another bool
+	var recording string
+	var another bool
 	if err := retry.Until(ctx, a.logged("reading the assignment of workspace "+name), func(ctx context.Context) error {
 		return a.opts.Data.Update(ctx, func(tx *agentstore.Tx) (err error) {
 			stored, another, absent = nil, false, false
@@ -76,7 +78,7 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 			if named, err = tx.Named(name); err != nil {
 				return err
 			}
-			undecided, err = tx.Undecided(name)
+			recording, err = tx.RecordingJob(name)
 			return err
 		})
 	}); err != nil {
@@ -86,6 +88,12 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 		// Its create has not made it, and a folder of its name is someone else's.
 		return &agentprotocol.Error{Kind: KindWorkspaceNotFound, Message: fmt.Sprintf("%v: %s", workspace.ErrNotFound, name)}
 	}
+	// The process that is recording holds the slot. Another command is busy
+	// even while the old and new assignments differ.
+	if active, ok := a.opts.Jobs.Active(name); recording != "" && ok && active.ID() == recording {
+		busy := &jobs.BusyError{Workspace: name, ActiveJobID: recording}
+		return &agentprotocol.Error{Kind: KindWorkspaceBusy, Message: busy.Error(), ActiveJobID: recording}
+	}
 	part := outdated(given, stored, named, a.record(name))
 	if another {
 		part = "folder"
@@ -93,7 +101,7 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 	switch {
 	case part != "":
 		a.looks.await(name)
-	case undecided:
+	case recording != "":
 		part = "backup repository"
 	case !given.SelectionImported && changesBinding[operation]:
 		// The controller can have it once the binding is read.

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
+	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registrycreds"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -142,6 +144,13 @@ type fixture struct {
 	network *controllertest.Network
 }
 
+func fixtureJobCredentials() gitcreds.ChoiceSource {
+	return offeredCredentials{
+		apps: []gitcreds.App{{Name: "example-org", Server: "https://github.com"}},
+		keys: []gitcreds.Key{{PublicKey: "ssh-ed25519 AAAA"}},
+	}
+}
+
 func newFixture(t *testing.T, ui fsFS) *fixture {
 	t.Helper()
 	dir := t.TempDir()
@@ -177,7 +186,7 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 	hs := httptest.NewServer(server)
 	t.Cleanup(hs.Close)
 	f := &fixture{root: dir, rt: rt, manager: manager, server: server, http: hs, tokens: tokens, data: data, own: own, application: &selectionApplication{}, operations: operations, interviews: interviews,
-		hostOptions: agent.HostRequests{Root: root, Status: rt, PairingTokens: tokens}}
+		hostOptions: agent.HostRequests{Root: root, Status: rt, PairingTokens: tokens, Credentials: fixtureJobCredentials()}}
 	operations[agentprotocol.OperationApplyPolicies] = func(_ context.Context, command agentprotocol.StartJob) (jobs.Runner, error) {
 		folder, err := agent.ExistingFolder(root, command.Assignment.Workspace)
 		if err != nil {
@@ -319,6 +328,13 @@ type errorBody struct {
 	} `json:"error"`
 }
 
+// Report times can advance between reads while the rest of a row stays the same.
+var workspaceReportTime = regexp.MustCompile(`"reportedAt":"[^"]+"`)
+
+func withoutReportTime(data string) string {
+	return workspaceReportTime.ReplaceAllString(data, `"reportedAt":null`)
+}
+
 func TestListWorkspacesJoinsFoldersOnly(t *testing.T) {
 	f := newFixture(t, nil)
 	if err := os.Mkdir(filepath.Join(f.root, ".shared"), 0o755); err != nil {
@@ -330,10 +346,10 @@ func TestListWorkspacesJoinsFoldersOnly(t *testing.T) {
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}
 	want := `{"workspaces":[` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"alpha","state":"running","containerId":"c-alpha","activeJob":null},` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"beta","state":"stopped","containerId":"c-beta","activeJob":null},` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gamma","state":"no-container","containerId":null,"activeJob":null}]}`
-	if strings.TrimSpace(string(data)) != want {
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"alpha","state":"running","containerId":"c-alpha","activeJob":null},` +
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"beta","state":"stopped","containerId":"c-beta","activeJob":null},` +
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gamma","state":"no-container","containerId":null,"activeJob":null}]}`
+	if strings.TrimSpace(withoutReportTime(string(data))) != want {
 		t.Fatalf("got %s", data)
 	}
 	f.rt.mu.Lock()
@@ -368,12 +384,12 @@ func TestListWorkspacesShowsAWorkspaceWithNoFolderThatHoldsSomething(t *testing.
 		t.Fatalf("%d %s", resp.StatusCode, data)
 	}
 	want := `{"workspaces":[` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"alpha","state":"running","containerId":"c-alpha","activeJob":null},` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"beta","state":"stopped","containerId":"c-beta","activeJob":null},` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":null,"applyFailure":null,"selectionImported":false,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"bound","state":"no-folder","containerId":null,"activeJob":null},` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gamma","state":"no-container","containerId":null,"activeJob":null},` +
-		`{"policies":[],"selectionRevision":0,"appliedRevision":null,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"keyed","state":"no-folder","containerId":null,"activeJob":null}]}`
-	if strings.TrimSpace(string(data)) != want {
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"alpha","state":"running","containerId":"c-alpha","activeJob":null},` +
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"beta","state":"stopped","containerId":"c-beta","activeJob":null},` +
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":null,"applyFailure":null,"selectionImported":false,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"bound","state":"no-folder","containerId":null,"activeJob":null},` +
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":0,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gamma","state":"no-container","containerId":null,"activeJob":null},` +
+		`{"host":{"name":"local","connected":true,"reportedAt":null},"policies":[],"selectionRevision":0,"appliedRevision":null,"applyFailure":null,"selectionImported":true,"xolotlKey":null,"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"keyed","state":"no-folder","containerId":null,"activeJob":null}]}`
+	if strings.TrimSpace(withoutReportTime(string(data))) != want {
 		t.Fatalf("got %s", data)
 	}
 	for name, want := range map[string]bool{"alpha": true, "gamma": true, "empty": false} {

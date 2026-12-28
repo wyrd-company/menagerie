@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -130,4 +131,56 @@ func (a *Agent) checkBackupRepository(ctx context.Context, _ *agentsession.Sessi
 		err = &agentprotocol.Error{Kind: "backup-repository-check-failed", Check: failed.Check, Message: failed.Message}
 	}
 	return result, err
+}
+
+// checkJobCredentials asks once for the explicit credentials this command uses. An
+// unsuccessful key listing leaves the job to report the result of using its key.
+func (a *Agent) checkJobCredentials(ctx context.Context, job agentprotocol.StartJob) error {
+	var template, backup *agentprotocol.Credential
+	switch job.Operation {
+	case agentprotocol.OperationCreate:
+		if job.Assignment.Template != nil {
+			template = job.Assignment.Template.Credential
+		}
+		if job.Assignment.BackupRepository != nil {
+			backup = job.Assignment.BackupRepository.Credential
+		}
+	case agentprotocol.OperationUpgrade:
+		if job.Assignment.Template != nil {
+			template = job.Assignment.Template.Credential
+		}
+	case agentprotocol.OperationMoveBackup:
+		if p, ok := job.Parameters.(agentprotocol.MoveBackupParameters); ok {
+			backup = p.Destination.Credential
+		}
+	case agentprotocol.OperationCommit, agentprotocol.OperationApplyBranch:
+		if job.Assignment.BackupRepository != nil {
+			backup = job.Assignment.BackupRepository.Credential
+		}
+	}
+	tpl, repo := gitcreds.Assigned(template), gitcreds.Assigned(backup)
+	if tpl.IsZero() && repo.IsZero() {
+		return nil
+	}
+	source := a.opts.HostRequests.Credentials
+	var choices agentprotocol.CredentialsResult
+	if tpl.Key != "" || repo.Key != "" {
+		choices = gitcreds.Choices(ctx, source)
+	} else {
+		choices.GitHubApps = gitcreds.AppChoices(source)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if gitcreds.Lacks(choices, tpl) {
+		return missingCredential("template", gitcreds.Phrase(tpl))
+	}
+	if gitcreds.Lacks(choices, repo) {
+		return missingCredential("backup repository", gitcreds.Phrase(repo))
+	}
+	return nil
+}
+
+func missingCredential(use, phrase string) error {
+	return &agentprotocol.Error{Kind: "host-lacks-credential", Message: fmt.Sprintf("this host does not offer the %s's credential (%s)", use, strings.TrimPrefix(phrase, " with "))}
 }

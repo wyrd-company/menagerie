@@ -133,7 +133,7 @@ func TestAJobPastItsLimitTimesOutThroughTheAPI(t *testing.T) {
 		}
 		select {
 		case p := <-received:
-			if p.Event != alerts.EventJobFailed || p.JobID != snap.JobID || p.Workspace != "alpha" || p.Operation != "start" ||
+			if p.Event != alerts.EventJobFailed || p.JobID != snap.JobID || p.Workspace != "alpha" || p.Host != "sample-host" || p.Operation != "start" ||
 				p.Phase != "initialize-command" || p.Error == nil || p.Error.Kind != jobs.KindTimedOut ||
 				p.Console != "https://menagerie.example.test/?job="+snap.JobID {
 				t.Fatalf("alert %+v", p)
@@ -182,7 +182,7 @@ func TestTheConfigurationReachesTheRoles(t *testing.T) {
 	if opts.Alerts != controller.Alerts(webhook) || opts.LongRunning != 45*time.Minute {
 		t.Fatalf("options %+v", opts)
 	}
-	webhook.JobLongRunning(jobs.Snapshot{JobID: "j1", Workspace: "beta", Operation: "upgrade", State: jobs.Running}, func(context.Context) {})
+	webhook.JobLongRunning("sample-host", jobs.Snapshot{JobID: "j1", Workspace: "beta", Operation: "upgrade", State: jobs.Running}, func(context.Context) {})
 	if p := <-received; p.Console != "https://menagerie.example.test/workspaces/beta/upgrade?job=j1" {
 		t.Fatalf("console %s", p.Console)
 	}

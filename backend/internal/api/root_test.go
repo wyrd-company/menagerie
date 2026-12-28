@@ -83,7 +83,7 @@ func TestAWorkspaceRootThatCannotBeUsedIsAnError(t *testing.T) {
 				wants(f.answers(t, http.StatusInternalServerError, "PUT", "/api/workspaces/alpha/policies", `{"policies":[],"revision":0}`))
 			}
 			back()
-			if after := f.answers(t, http.StatusOK, "GET", "/api/workspaces", ""); after != string(before) {
+			if after := f.answers(t, http.StatusOK, "GET", "/api/workspaces", ""); withoutReportTime(after) != withoutReportTime(string(before)) {
 				t.Errorf("with its root back the list is %s, not %s", after, before)
 			}
 		})

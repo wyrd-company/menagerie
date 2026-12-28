@@ -608,18 +608,18 @@ func (r *rig) hears(want ...string) {
 // hearing gives the alerts to the rig's webhook, but for what the test keeps back.
 type hearing struct{ r *rig }
 
-func (h hearing) JobFailed(s jobs.Snapshot, attempted func(context.Context)) {
+func (h hearing) JobFailed(host string, s jobs.Snapshot, attempted func(context.Context)) {
 	if h.r.failing != nil {
 		h.r.failing()
 	}
-	h.raise(h.r.webhook.JobFailed, s, attempted)
+	h.raise(h.r.webhook.JobFailed, host, s, attempted)
 }
 
-func (h hearing) JobLongRunning(s jobs.Snapshot, attempted func(context.Context)) {
-	h.raise(h.r.webhook.JobLongRunning, s, attempted)
+func (h hearing) JobLongRunning(host string, s jobs.Snapshot, attempted func(context.Context)) {
+	h.raise(h.r.webhook.JobLongRunning, host, s, attempted)
 }
 
-func (h hearing) raise(send func(jobs.Snapshot, func(context.Context)), s jobs.Snapshot, attempted func(context.Context)) {
+func (h hearing) raise(send func(string, jobs.Snapshot, func(context.Context)), host string, s jobs.Snapshot, attempted func(context.Context)) {
 	h.r.mu.Lock()
 	deaf, unrecorded := h.r.deaf, h.r.unrecorded
 	h.r.mu.Unlock()
@@ -634,7 +634,7 @@ func (h hearing) raise(send func(jobs.Snapshot, func(context.Context)), s jobs.S
 			h.r.attempts = append(h.r.attempts, record)
 		}
 	}
-	send(s, attempted)
+	send(host, s, attempted)
 }
 
 // RoundTrip is what the webhook's address hears.
@@ -642,6 +642,9 @@ func (h hearing) RoundTrip(request *http.Request) (*http.Response, error) {
 	var a alerts.Payload
 	if err := json.NewDecoder(request.Body).Decode(&a); err != nil {
 		return nil, err
+	}
+	if a.Host == "" {
+		h.r.Error("the alert is missing its host")
 	}
 	line := fmt.Sprintf("long-running %s %s in %q", a.Operation, a.Workspace, a.Phase)
 	if a.Event == alerts.EventJobFailed {

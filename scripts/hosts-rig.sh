@@ -84,7 +84,7 @@ case "$cmd" in
     exit 1
     ;;
   scenario)
-    run_tests "${3:-^TestHosts(Approve|Work|Return)\$}"
+    run_tests "${3:-^TestHosts(Approve|Work|Return|Settings)\$}"
     ;;
   show)
     run_tests '^TestHostsShow$'

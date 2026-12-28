@@ -35,10 +35,10 @@ var ErrOffline = errors.New("the host is not connected")
 // is done or its context ends, so whoever stops sending gives it the time that is left.
 type Alerts interface {
 	// JobFailed is called for a job that ended failed.
-	JobFailed(snap jobs.Snapshot, attempted func(context.Context))
+	JobFailed(host string, snap jobs.Snapshot, attempted func(context.Context))
 	// JobLongRunning is called for a job whose running time passed
 	// Options.LongRunning.
-	JobLongRunning(snap jobs.Snapshot, attempted func(context.Context))
+	JobLongRunning(host string, snap jobs.Snapshot, attempted func(context.Context))
 }
 
 // Options compose a Controller.
@@ -193,6 +193,25 @@ func (c *Controller) AwaitHost(ctx context.Context, host string) error {
 	return err
 }
 
+// AwaitAnyHost waits for the first session so the initial template sweep can do work.
+func (c *Controller) AwaitAnyHost(ctx context.Context) error {
+	for {
+		c.mu.Lock()
+		arrived := c.arrived
+		c.mu.Unlock()
+		if len(c.Hosts()) != 0 {
+			return nil
+		}
+		select {
+		case <-arrived:
+		case <-c.ctx.Done():
+			return ErrOffline
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // await is AwaitHost, and ends with ErrOffline too once left is closed.
 func (c *Controller) await(ctx context.Context, host string, left <-chan struct{}) (*agentsession.Session, error) {
 	for {
@@ -218,13 +237,27 @@ func (c *Controller) await(ctx context.Context, host string, left <-chan struct{
 	}
 }
 
-// Ask makes a request of a host's agent that is no job, once. A refusal is an
-// *agentprotocol.Error. ErrOffline means that no session of the host is open, or
-// that the one that was ended first, which leaves the outcome unknown: a
-// manager asks again. What is stored with ctx afterwards relies on the answer; see
-// store.Relying.
-func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string, params agentprotocol.ParamsFor[R]) (R, error) {
-	var none R
+// HostReply carries a host's answer and the session that gave it.
+type HostReply[R agentprotocol.Result] struct {
+	Result  R
+	session *agentsession.Session
+}
+
+// Current says that the session that answered is still the host's open session.
+func (r HostReply[R]) Current(c *Controller) bool {
+	s, _ := c.sessions.Session(r.session.Host())
+	return s == r.session
+}
+
+// Rely records the key behind an answer used to decide a change.
+func (r HostReply[R]) Rely(ctx context.Context) {
+	store.Rely(ctx, r.session.Host(), r.session.Key())
+}
+
+// ReadHost makes a request of a host's agent once. Its reply identifies the session
+// so a caller combining answers can discard those of hosts lost during the read.
+func ReadHost[R agentprotocol.Result](ctx context.Context, c *Controller, host string, params agentprotocol.ParamsFor[R]) (HostReply[R], error) {
+	var none HostReply[R]
 	s, ok := c.sessions.Session(host)
 	if !ok {
 		return none, ErrOffline
@@ -233,8 +266,18 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 	if errors.Is(err, agentsession.ErrEnded) {
 		return none, ErrOffline
 	}
-	store.Rely(ctx, host, s.Key())
-	return result, err
+	return HostReply[R]{Result: result, session: s}, err
+}
+
+// Ask makes one request of a host's agent and records the key behind a successful
+// answer for work that relies on it, as in store.Relying. A refusal is an
+// *agentprotocol.Error. ErrOffline leaves the outcome unknown.
+func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string, params agentprotocol.ParamsFor[R]) (R, error) {
+	reply, err := ReadHost(ctx, c, host, params)
+	if err == nil {
+		reply.Rely(ctx)
+	}
+	return reply.Result, err
 }
 
 // starting settles what a new session says of the jobs: those of an earlier

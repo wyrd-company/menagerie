@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -98,16 +99,16 @@ func unavailableHost(credential store.Credential) error {
 }
 
 // Credentials reads what the host offers now and records the last answer it gave.
-func (c *Controller) Credentials(ctx context.Context, host string) (agentprotocol.CredentialsResult, error) {
+func (c *Controller) Credentials(ctx context.Context, host string) (HostReply[agentprotocol.CredentialsResult], error) {
 	s, ok := c.sessions.Session(host)
 	if !ok {
-		return agentprotocol.CredentialsResult{}, ErrOffline
+		return HostReply[agentprotocol.CredentialsResult]{}, ErrOffline
 	}
 	out, err := c.readCredentials(ctx, s)
-	if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrOffline)) {
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 		err = credentialsUnanswered(host)
 	}
-	return out, err
+	return HostReply[agentprotocol.CredentialsResult]{Result: out, session: s}, err
 }
 
 // Allow the reply time to cross the session after SSH key listing ends.
@@ -117,8 +118,8 @@ func (c *Controller) readCredentials(ctx context.Context, s *agentsession.Sessio
 	ctx, cancel := context.WithTimeout(ctx, credentialReplyWait)
 	defer cancel()
 	out, err := agentsession.Call(ctx, s, agentprotocol.Credentials{})
-	if errors.Is(err, agentsession.ErrEnded) {
-		return out, ErrOffline
+	if errors.Is(err, agentsession.ErrEnded) || s.Over() {
+		return agentprotocol.CredentialsResult{}, ErrOffline
 	}
 	if err == nil {
 		c.offers(s, out)
@@ -150,7 +151,34 @@ func (c *Controller) LastCredentials(host string) (agentprotocol.CredentialsResu
 	return out, ok
 }
 
+// UnusableOn names hosts whose last credential answer establishes that they lack it.
+func (c *Controller) UnusableOn(credential store.Credential) []string {
+	out := []string{}
+	if credential.IsZero() {
+		return out
+	}
+	c.enrollment.mu.Lock()
+	defer c.enrollment.mu.Unlock()
+	c.credentialsMu.Lock()
+	defer c.credentialsMu.Unlock()
+	for host, choices := range c.lastCredentials {
+		if gitcreds.Lacks(choices, credential) {
+			out = append(out, host)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 type credentialRoundKey struct{}
+
+type credentialRound struct {
+	ctx    context.Context
+	logf   func(string, ...any)
+	mu     sync.Mutex
+	hosts  map[string]*credentialOffer
+	logged map[string]bool
+}
 
 type credentialOffer struct {
 	host    string
@@ -160,74 +188,104 @@ type credentialOffer struct {
 	refusal *agentprotocol.Error
 }
 
-// CredentialRound starts one concurrent discovery for a scheduled batch of
-// SSH checks and logs each host that could not list keys once.
+// CredentialRound shares the SSH lookups of a scheduled batch. A new session
+// must answer for itself, even if its host already answered in this round.
 func (c *Controller) CredentialRound(ctx context.Context, logf func(string, ...any)) context.Context {
-	return context.WithValue(ctx, credentialRoundKey{}, c.credentialOffers(ctx, logf))
+	round := &credentialRound{ctx: ctx, logf: logf, hosts: map[string]*credentialOffer{}, logged: map[string]bool{}}
+	c.credentialOffers(round)
+	return context.WithValue(ctx, credentialRoundKey{}, round)
 }
 
 func credentialsUnanswered(host string) *agentprotocol.Error {
 	return &agentprotocol.Error{Kind: "host-unavailable", Message: fmt.Sprintf("host %s did not say in time which credentials it offers; try again", host)}
 }
 
-func (c *Controller) credentialOffers(ctx context.Context, logf func(string, ...any)) []*credentialOffer {
-	var offers []*credentialOffer
+func (c *Controller) credentialOffers(round *credentialRound) []*credentialOffer {
 	for _, host := range c.Hosts() {
-		s, _ := c.sessions.Session(host)
-		offer := &credentialOffer{host: host, session: s, ready: make(chan struct{})}
-		offers = append(offers, offer)
-		go func() {
-			defer close(offer.ready)
-			if s == nil {
-				offer.refusal = credentialsUnanswered(host)
-			} else {
-				out, err := c.readCredentials(ctx, s)
-				offer.keys = out.SSHKeys
-				switch {
-				case err != nil:
-					offer.refusal = credentialsUnanswered(host)
-				case out.SSHAgent != nil:
-					offer.refusal = &agentprotocol.Error{Kind: "host-unavailable", Message: fmt.Sprintf("host %s listed no SSH keys: %s; try again", host, *out.SSHAgent)}
-				}
-			}
-			if offer.refusal != nil && ctx.Err() == nil && logf != nil {
-				logf("menagerie: %s", offer.refusal.Message)
-			}
-		}()
+		c.credentialOffer(round, host)
 	}
+	round.mu.Lock()
+	defer round.mu.Unlock()
+	offers := make([]*credentialOffer, 0, len(round.hosts))
+	for _, offer := range round.hosts {
+		offers = append(offers, offer)
+	}
+	slices.SortFunc(offers, func(a, b *credentialOffer) int { return strings.Compare(a.host, b.host) })
 	return offers
 }
 
-func (c *Controller) sshHost(ctx context.Context, credential store.Credential) (*agentsession.Session, error) {
-	offers, batched := ctx.Value(credentialRoundKey{}).([]*credentialOffer)
-	if !batched {
-		ctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		offers = c.credentialOffers(ctx, nil)
+func (c *Controller) credentialOffer(round *credentialRound, host string) *credentialOffer {
+	round.mu.Lock()
+	defer round.mu.Unlock()
+	session, _ := c.sessions.Session(host)
+	if previous := round.hosts[host]; previous != nil && (previous.session == session || session == nil) {
+		return previous
 	}
-	var unanswered *agentprotocol.Error
-	for _, offer := range offers {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-offer.ready:
+	offer := &credentialOffer{host: host, session: session, ready: make(chan struct{})}
+	round.hosts[host] = offer
+	go func() {
+		defer close(offer.ready)
+		if session == nil {
+			offer.refusal = credentialsUnanswered(host)
+		} else {
+			out, err := c.readCredentials(round.ctx, session)
+			offer.keys = out.SSHKeys
+			switch {
+			case err != nil:
+				offer.refusal = credentialsUnanswered(host)
+			case out.SSHAgent != nil:
+				offer.refusal = &agentprotocol.Error{Kind: "host-unavailable", Message: fmt.Sprintf("host %s listed no SSH keys: %s; try again", host, *out.SSHAgent)}
+			}
 		}
-		session, _ := c.sessions.Session(offer.host)
-		if offer.refusal != nil || session != offer.session {
-			if unanswered == nil {
-				unanswered = offer.refusal
-				if unanswered == nil {
-					unanswered = credentialsUnanswered(offer.host)
+		if offer.refusal != nil && round.ctx.Err() == nil && round.logf != nil {
+			round.mu.Lock()
+			first := !round.logged[host]
+			round.logged[host] = true
+			round.mu.Unlock()
+			if first {
+				round.logf("menagerie: %s", offer.refusal.Message)
+			}
+		}
+	}()
+	return offer
+}
+
+func (c *Controller) sshHost(ctx context.Context, credential store.Credential) (*agentsession.Session, error) {
+	round, batched := ctx.Value(credentialRoundKey{}).(*credentialRound)
+	if !batched {
+		lookup, cancel := context.WithCancel(ctx)
+		defer cancel()
+		round = &credentialRound{ctx: lookup, hosts: map[string]*credentialOffer{}}
+	}
+	var unanswered []string
+	for _, offer := range c.credentialOffers(round) {
+		host := offer.host
+		for {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-offer.ready:
+			}
+			session, _ := c.sessions.Session(host)
+			if batched && session != nil && session != offer.session {
+				if newer := c.credentialOffer(round, host); newer != offer {
+					offer = newer
+					continue
 				}
 			}
-			continue
-		}
-		if slices.ContainsFunc(offer.keys, func(key agentprotocol.SSHKeyChoice) bool { return key.PublicKey == credential.Key }) {
-			return session, nil
+			switch {
+			case offer.refusal != nil:
+				unanswered = append(unanswered, offer.refusal.Message)
+			case session == nil || session != offer.session:
+				unanswered = append(unanswered, credentialsUnanswered(host).Message)
+			case slices.ContainsFunc(offer.keys, func(key agentprotocol.SSHKeyChoice) bool { return key.PublicKey == credential.Key }):
+				return session, nil
+			}
+			break
 		}
 	}
-	if unanswered != nil {
-		return nil, unanswered
+	if len(unanswered) > 0 {
+		return nil, &agentprotocol.Error{Kind: "host-unavailable", Message: strings.Join(unanswered, ". ")}
 	}
 	return nil, unavailableHost(credential)
 }
