@@ -20,6 +20,14 @@ The repository's devcontainer has every tool the checks use. Without it you
 need Go, Rust, Node.js with pnpm, Task, Docker and the linters that
 `.devcontainer/devcontainer.json` installs.
 
+## A controller and two hosts to try
+
+`task hosts:up` builds the image and starts a controller and the agents of two hosts, each host with a Docker daemon of its own, beside a Wyrwood, an OpenBao, a Xolotl, a Pocket ID and a Git host that exist for it alone. It has a manager approve both agents, runs the scenarios of `task test:hosts`, leaves two workspaces on each host and stays up. It ends with the address and a link that signs you in as a manager once; `task hosts:sign-in` prints another. The interface is at <http://localhost:18650> and Pocket ID at port 18652. When your browser is on another machine, forward both ports at the same numbers, for example with `ssh -L 18650:127.0.0.1:18650 -L 18652:127.0.0.1:18652`.
+
+`task hosts:down` removes all of it. The rig holds nothing of yours: every key, token and password is generated.
+
+To add a scenario, write a test `TestHosts...` in `backend/cmd/menagerie/hosts_test.go` and name it in `scripts/hosts-rig.sh`. A scenario is a process of its own that finds the rig that stands, so `scripts/hosts-rig.sh scenario ~/.cache/menagerie/hosts '^TestHostsWork$'` runs one again without a new start, once the workspaces that `hosts:up` left are deleted.
+
 ## Making a change
 
 - Write tests with the change. The live suites run real services: a

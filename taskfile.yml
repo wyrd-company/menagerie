@@ -26,6 +26,10 @@
 # test:acceptance downloads the Wyrwood and OpenBao releases it runs, needs
 # the Playwright browser, and publishes ports 18640 to 18642 on 127.0.0.1
 # (MENAGERIE_ACCEPTANCE_*PORT to move them); it took about 6 minutes.
+# test:hosts downloads the same releases, runs three daemons at once and
+# publishes ports 18650 and 18652 (MENAGERIE_HOSTS_*PORT to move them).
+# hosts:up starts the same rig and leaves it up for a person to look at, and
+# hosts:down removes it.
 version: "3"
 
 includes:
@@ -172,6 +176,7 @@ tasks:
       - task: test:image
       - task: test:image:cross
       - task: test:acceptance
+      - task: test:hosts
 
   test:docker:
     desc: Run the devcontainer runtime's, the workspace socket's, the throwaway containers' and the T3 Code pairing Docker suites on a disposable Docker daemon
@@ -252,6 +257,41 @@ tasks:
       - web/test/integrated/acceptance.sh suite '{{.STATE}}'
       - web/test/integrated/acceptance.sh fixture '{{.STATE}}'
       - web/test/integrated/acceptance.sh test '{{.STATE}}'
+
+  test:hosts:
+    desc: Run a controller and the agents of two hosts from the image, each host on a disposable Docker daemon of its own, approve both and work with a workspace on each
+    vars:
+      STATE:
+        sh: mkdir -p "{{.SCRATCH}}" && mktemp -d "{{.SCRATCH}}/hosts.XXXXXX"
+    env: &hosts-services
+      WYRWOOD_VERSION: '{{.WYRWOOD_VERSION}}'
+      OPENBAO_VERSION: '{{.OPENBAO_VERSION}}'
+      MENAGERIE_XOLOTL_IMAGE: 'ghcr.io/wyrd-company/xolotl:{{.XOLOTL_VERSION}}'
+    cmds:
+      - defer: scripts/hosts-rig.sh down '{{.STATE}}'
+      - scripts/hosts-rig.sh up '{{.STATE}}'
+      - scripts/hosts-rig.sh scenario '{{.STATE}}'
+
+  hosts:up:
+    desc: Start the rig of test:hosts, run its scenarios, leave workspaces on both hosts and stay up; prints the address and a link that signs in
+    vars:
+      STATE: '{{.SCRATCH}}/hosts'
+    env: *hosts-services
+    cmds:
+      - scripts/hosts-rig.sh up '{{.STATE}}'
+      - scripts/hosts-rig.sh scenario '{{.STATE}}'
+      - scripts/hosts-rig.sh show '{{.STATE}}'
+
+  hosts:sign-in:
+    desc: Print a new one-time link that signs a manager in to the rig that hosts:up left up
+    cmds:
+      - scripts/hosts-rig.sh sign-in '{{.SCRATCH}}/hosts'
+
+  hosts:down:
+    desc: Remove the rig that hosts:up left up, with everything it made
+    cmds:
+      - scripts/hosts-rig.sh down '{{.SCRATCH}}/hosts'
+      - rm -rf '{{.SCRATCH}}/hosts'
 
   demo:
     desc: Record docs/user/assets/demo.gif and the documentation's screenshots against a fresh acceptance fixture (needs ffmpeg, gifsicle and ImageMagick)
