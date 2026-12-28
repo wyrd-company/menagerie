@@ -334,6 +334,10 @@ func (d *sampleDocker) Stop(_ context.Context, folder string, p devcontainer.Pro
 	}
 	return nil
 }
+func (d *sampleDocker) NamedVolumes(context.Context, string, devcontainer.Progress) ([]string, error) {
+	d.waits.pass("Docker lists the containers")
+	return []string{"sample-data"}, nil
+}
 func (d *sampleDocker) RemoveContainers(_ context.Context, folder string, p devcontainer.Progress) error {
 	if err := p.Phase("remove-container"); err != nil {
 		return err

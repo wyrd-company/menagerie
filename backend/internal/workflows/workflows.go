@@ -13,7 +13,8 @@
 // applies the merge, commits, backs up and rebuilds. Apply-branch fetches a
 // branch of the workspace repository, backs up every local change, brings
 // the branch into the workspace, backs up and rebuilds. Delete backs up and
-// removes the workspace from the host.
+// removes the workspace from the host. Remove-copy removes a folder whose name a workspace of
+// another host has, and backs nothing up.
 //
 // The workspace root can go away while a job waits. README.md lists the waits of every
 // operation, also of those that other packages run, with the check after each.
@@ -71,6 +72,10 @@ type Runtime interface {
 	// Delete removes a workspace from the host, and runs save, which commits
 	// and backs the workspace up, before it removes anything.
 	Delete(ctx context.Context, folder string, p devcontainer.Progress, save func(context.Context) error) error
+	// Copy identifies a folder whose name another host's workspace has, and RemoveCopy removes
+	// it from this host.
+	Copy(ctx context.Context, folder string) (is string, err error)
+	RemoveCopy(ctx context.Context, folder, is string, p devcontainer.Progress) error
 }
 
 // Remotes reaches a backup repository. *backups.Repositories satisfies it.
@@ -120,8 +125,8 @@ func New(opts Options) *Workflows {
 	return &Workflows{opts: opts, interviews: map[string]*interview{}}
 }
 
-// Operations returns the start, create, upgrade, apply-branch, delete and
-// move-backup operations.
+// Operations returns the start, create, upgrade, apply-branch, delete,
+// remove-copy and move-backup operations.
 func (w *Workflows) Operations() agent.Operations {
 	return agent.Operations{
 		agentprotocol.OperationStart:       w.start,
@@ -129,6 +134,7 @@ func (w *Workflows) Operations() agent.Operations {
 		agentprotocol.OperationUpgrade:     w.upgrade,
 		agentprotocol.OperationApplyBranch: w.applyBranch,
 		agentprotocol.OperationDelete:      w.delete,
+		agentprotocol.OperationRemoveCopy:  w.removeCopy,
 		agentprotocol.OperationMoveBackup:  w.moveBackup,
 	}
 }

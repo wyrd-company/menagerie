@@ -70,6 +70,9 @@ type host struct {
 	// keepsFolder has a removal take a folder that it does not find for one that is gone.
 	keepsFolder      bool
 	failAfterEmptied error
+	// volumes are the named volumes of its containers, or volumesErr why they cannot be listed.
+	volumes    []string
+	volumesErr error
 	// onCheck runs in the host prerequisites check.
 	onCheck func()
 	// onWait runs after the first readiness-wait message.
@@ -206,6 +209,10 @@ func (h *host) Rebuild(context.Context, string, devcontainer.Progress) error {
 	return h.note("plain-rebuild")
 }
 func (h *host) Mounting(context.Context, string) ([]string, error) { return nil, nil }
+func (h *host) NamedVolumes(context.Context, string, devcontainer.Progress) ([]string, error) {
+	return h.volumes, h.volumesErr
+}
+
 func (h *host) RemoveContainers(context.Context, string, devcontainer.Progress) error {
 	return h.note("remove-containers")
 }
