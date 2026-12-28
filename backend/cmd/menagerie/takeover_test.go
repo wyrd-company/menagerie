@@ -58,6 +58,7 @@ type joining struct {
 
 	mu     sync.Mutex
 	logged []string
+	over   bool
 	// line is the connection of the agent to its controller, and deaf says that the agent hears
 	// nothing on it.
 	line io.ReadWriteCloser
@@ -180,7 +181,7 @@ func joins(t *testing.T) *joining {
 	ctx, cancel := context.WithCancel(context.Background())
 	credentials := gitCredentials(&config.Config{WyrwoodDirectory: filepath.Dir(j.git.AgentPath)}, nil)
 	j.held, j.manager, j.repositories = held, jobs.NewManager(ctx, jobs.Options{Place: agent.Places(held, root)}), &backups.Repositories{Credentials: credentials}
-	go newCommits(root, held, j.repositories, j.manager).Schedule(ctx, j.ticks, t.Logf)
+	go newCommits(root, held, j.repositories, j.manager).Schedule(ctx, j.ticks, j.logs)
 	dial, err := agentsession.Enroll(agentsession.SSH{Address: listener.Addr().String(), HostKey: j.hosts.HostKey(), Name: "office"}, filepath.Join(state, "agent-key"), t.Logf)
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +198,14 @@ func joins(t *testing.T) *joining {
 		j.line = conn
 		return line{conn, j}, nil
 	})
-	j.stops = sync.OnceFunc(func() { cancel(); leave(); j.manager.Wait() })
+	j.stops = sync.OnceFunc(func() {
+		cancel()
+		leave()
+		j.manager.Wait()
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.over = true
+	})
 	t.Cleanup(j.stops)
 	// A test that fails while its Git host hangs ends too.
 	t.Cleanup(j.relay.Goes)
@@ -218,11 +226,15 @@ func workspacesIn(t *testing.T, dir string, names ...string) {
 	}
 }
 
-// logs is the log of the agent.
+// logs is the log of the agent. A look at the host can end after the process has, when there is no
+// test any more to log for.
 func (j *joining) logs(format string, args ...any) {
-	j.Logf(format, args...)
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.over {
+		return
+	}
+	j.Logf(format, args...)
 	j.logged = append(j.logged, fmt.Sprintf(format, args...))
 }
 
