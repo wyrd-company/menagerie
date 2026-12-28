@@ -71,7 +71,7 @@ func TestServiceListensWhilePolicyImportCannotReachWyrwood(t *testing.T) {
 	_ = reservation.Close()
 	server := &http.Server{Addr: address, Handler: handler}
 	finished := make(chan error, 1)
-	go func() { finished <- serveWorkspace(ctx, server, nil) }()
+	go func() { finished <- serveWorkspace(ctx, server, nil, nil) }()
 	defer func() {
 		cancel()
 		select {

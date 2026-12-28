@@ -29,6 +29,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/api"
@@ -178,7 +179,13 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	hosts, disconnect, err := connectAgent(ctx, name, controllerOptions(cfg, decided, webhook), agent.Options{
+	ofController := controllerOptions(cfg, decided, webhook)
+	// It is there from the first start on, so that an operator can read its fingerprint
+	// before the first agent of another host is set up.
+	if ofController.HostKey, _, err = agentsession.LoadOrCreateKey(agentsession.ControllerKeyPath); err != nil {
+		return err
+	}
+	hosts, disconnect, err := connectAgent(ctx, name, ofController, agent.Options{
 		Host: func() agentprotocol.Host { return host(cfg, root) }, HostRequests: hostRequests(cfg, root, runtime, clients, credentials),
 		Data: held, Records: records, Containers: runtime.Watch, Binding: steps.Binding,
 		Jobs: manager, Operations: operations, Interviews: interviews, Logf: log.Printf,
@@ -196,17 +203,21 @@ func run(configPath string) error {
 	// After serveHooks: a check of a private https template reaches its
 	// token through the hook runner socket's credential route.
 	defer checkVersions(ctx, cfg, versions)()
+	agentErrors, err := serveAgents(hosts, cfg.Agents)
+	if err != nil {
+		return err
+	}
 
 	httpServer := &http.Server{
 		Addr:        cfg.Listen,
 		Handler:     handler,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	return serveWorkspace(ctx, httpServer, hookErrors)
+	return serveWorkspace(ctx, httpServer, hookErrors, agentErrors)
 }
 
-// serveWorkspace owns the HTTP listener.
-func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors <-chan error) error {
+// serveWorkspace owns the HTTP listener. It ends with the first failure of the others too.
+func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors, agentErrors <-chan error) error {
 	listener, err := net.Listen("tcp", httpServer.Addr)
 	if err != nil {
 		return err
@@ -219,6 +230,8 @@ func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors <-c
 	case err := <-errc:
 		return err
 	case err := <-hookErrors:
+		return err
+	case err := <-agentErrors:
 		return err
 	case <-ctx.Done():
 	}

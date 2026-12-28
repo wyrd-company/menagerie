@@ -19,6 +19,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// The files of the two keys in Menagerie's data volume, beside its databases. A process has
+// the one of each role that it has.
+const (
+	ControllerKeyPath = "/var/lib/menagerie/state/controller-key"
+	AgentKeyPath      = "/var/lib/menagerie/state/agent-key"
+)
+
 // LoadOrCreateKey returns the Ed25519 key in the file at path: the agent's own
 // key, or the controller's host key. Without the file it generates a key and
 // writes it there, for its owner alone, and created is true. A file that holds

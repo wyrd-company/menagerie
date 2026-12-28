@@ -34,6 +34,8 @@ Both the workspace service and the template service read one strict YAML documen
 | Key | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `listen` | string |  | `:8080` | No | HTTP listen address of the workspace service. |
+| `agents` | object |  |  | No | Lets agents on other hosts connect. Absent, no other host can. |
+| `agents.listen` | string | Matches `:[0-9]{1,5}$`; Examples: `:8022` |  | Yes | Address and port of the SSH listener for agents. An agent works only once a manager has approved its key. Do not expose the port to the public internet. |
 | `workspace-root` | string | Matches `^/.` |  | Yes | Absolute folder whose direct child folders are the workspaces, unless their names start with a dot. Same path in the container and on the host; not the filesystem root. |
 | `workspace-repository` | string | Length >= 1 |  | No | **Deprecated.** The backup repository of earlier releases, read only by the workspace service's first-start import, which registers it once in Menagerie's data and gives it to every existing workspace; backup repositories are registered in the interface. |
 | `wyrwood-directory` | string | Matches `^/` |  | Yes | Absolute Wyrwood consumer directory holding the SSH agent socket. |

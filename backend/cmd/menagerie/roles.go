@@ -8,7 +8,9 @@ package main
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log"
+	"net"
 	"runtime"
 	"runtime/debug"
 	"sync"
@@ -33,6 +35,27 @@ func controllerOptions(cfg *config.Config, data *store.Store, webhook *alerts.We
 		opts.Alerts, opts.LongRunning = webhook, cfg.Alerts.LongRunning.Value()
 	}
 	return opts
+}
+
+// serveAgents lets the agents of other hosts connect, when the configuration says where. The
+// listener closes when the controller stops. failed receives why it stopped before, and is nil
+// without a listener.
+func serveAgents(hosts *controller.Controller, agents *config.Agents) (failed <-chan error, err error) {
+	if agents == nil {
+		return nil, nil
+	}
+	listener, err := net.Listen("tcp", agents.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("agents.listen: %w", err)
+	}
+	log.Printf("menagerie: agents of other hosts can connect to %s; the key that their configuration names is %s", listener.Addr(), hosts.HostKey())
+	failures := make(chan error, 1)
+	go func() {
+		if err := hosts.Serve(listener); err != nil {
+			failures <- fmt.Errorf("agents.listen: %w", err)
+		}
+	}()
+	return failures, nil
 }
 
 // nameWait is how long Docker Engine may take to name the host.

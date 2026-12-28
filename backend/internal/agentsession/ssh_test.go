@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -389,5 +390,36 @@ func TestAKeyIsKept(t *testing.T) {
 	}
 	if _, _, err := LoadOrCreateKey(path); err == nil || !strings.Contains(err.Error(), path) {
 		t.Errorf("a file that cannot be read: %v", err)
+	}
+}
+
+// TestAnAgentSaysWhichKeyItHas enrolls an agent at its first start and at the next. The log
+// has the fingerprint that the controller is told, each time.
+func TestAnAgentSaysWhichKeyItHas(t *testing.T) {
+	t.Parallel()
+	known := &approvals{answer: func(int, Peer) (bool, error) { return false, nil }}
+	c, address := listen(t, known)
+	d, path := c.agent(t, address, testHost), filepath.Join(t.TempDir(), "state", "agent-key")
+	d.Key = nil
+	var logged []string
+	logf := func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	for range 2 {
+		start, err := Enroll(d, path, logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := start.Dial(t.Context()); !errors.Is(err, ErrNotApproved) {
+			t.Errorf("dialed with %v", err)
+		}
+	}
+	peers := known.peers()
+	if len(logged) != 2 || len(peers) != 2 || peers[0] != peers[1] || !strings.Contains(logged[0], "made the key "+peers[0].Fingerprint) || !strings.Contains(logged[1], "has the key "+peers[0].Fingerprint) {
+		t.Errorf("the log has %q, and the controller was told of %+v", logged, peers)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Enroll(d, path, logf); err == nil || !strings.Contains(err.Error(), path) || len(logged) != 2 {
+		t.Errorf("an empty file: %v", err)
 	}
 }
