@@ -58,7 +58,7 @@ MUTANTS = [
     ("a-replaced-agent-waits-longer", DIALS, "if welcomed && !(errors.As(err, &told) && told.Reason == agentprotocol.Replaced) {", "if _ = errors.As(err, &told); welcomed {", "TestTwoAgentsWithOneKeyDoNotReplaceEachOtherAllTheTime"),
     ("another-end-starts-the-wait-again", DIALS, "told.Reason == agentprotocol.Replaced) {", "told != nil || err != nil) {", "TestAnAgentDialsAtOnceAfterAnotherEnd"),
     ("the-log-says-the-key", KEY, "ssh.FingerprintSHA256(key.PublicKey()), d.Name)", '"a key", d.Name)', "TestAnAgentSaysWhichKeyItHas"),
-    ("a-key-that-cannot-be-read-is-kept", KEY, "if errors.Is(err, fs.ErrNotExist) {", "if err != nil || errors.Is(err, fs.ErrNotExist) {", "TestAKeyIsKept"),
+    ("a-key-that-cannot-be-read-is-kept", KEY, "if errors.Is(err, fs.ErrNotExist) {\n\t\tif _, there := os.Lstat(path); !errors.Is(there, fs.ErrNotExist) {", "if err != nil {\n\t\tif _, there := os.Lstat(path); false && !errors.Is(there, fs.ErrNotExist) {", "TestAKeyIsKept"),
     ("a-link-to-nothing-is-kept", KEY, "if _, there := os.Lstat(path); !errors.Is(there, fs.ErrNotExist) {", "if _, there := os.Lstat(path); false && !errors.Is(there, fs.ErrNotExist) {", "TestAKeyIsKept"),
     # The table of keys.
     ("a-dial-makes-a-key-pending", ENROLL, "\t\t\tdone.then.key = pending\n", "\t\t\t_ = pending\n", KEYS),
