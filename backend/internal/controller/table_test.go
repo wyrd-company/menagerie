@@ -1027,6 +1027,7 @@ var neverInTurn = []struct {
 	shows bool
 }{
 	{second: commands, reason: "each command has a new ID"},
+	{first: []string{"is asked for"}, second: []string{"its host is removed"}, reason: "the data is in use while the command is kept from being sent, so nobody can remove the host"},
 	{first: slices.Concat(commands[1:], startSay[:2], []string{"cannot be carried"}), second: events, reason: "no agent has the job"},
 	{first: []string{"restarts"}, in: "told-ended", second: events, reason: "the process that had the job is gone"},
 	{first: []string{"restarts"}, in: "chosen", second: events, reason: "no agent has the job"},
