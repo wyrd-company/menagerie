@@ -12,6 +12,7 @@ Turn an existing single-host install into an agent to manage its workspaces from
 - [Back up both the configuration and data](backup-menagerie.md). Check that `workspace-root` is mounted, that it contains your workspace folders, and that the new container will use the same host paths and data volume. Let ongoing jobs finish so their results can be included.
 - Compare the credentials on this host with the registrations already on the controller. A template with the same source or a backup repository with the same URL uses the controller's credential. Make sure this host can sign with each required SSH key and offers each GitHub App under the name the registration uses. If it does not, grant the credential on this host or change the registration to a credential the hosts that use it already offer.
 - If two installs have a workspace with the same name, connect the install whose workspace should keep it first. A workspace on the controller already has its name. If you want to keep one install's policy settings, connect it while the controller's settings are untouched and no other host has any workspace, including a create in progress.
+- Review the required policies on the controller and the joining host's Wyrwood operator key grant. When the controller keeps its settings, its required policies are added to every workspace that joins. Decide whether those workspaces should get the access those policies grant, and check that this host's grant covers them. If it does not, change the settings or the host's grant before connecting.
 - Give this host a stable, unused `controller.name`. If you intentionally replace an approved agent for this same host, keep its existing name.
 
 ### Connect and approve
@@ -48,18 +49,48 @@ If you changed your mind before confirming a takeover that is waiting, stop the 
 
 To go back after takeover, stop the agent. Keep a current backup before restoring an earlier database. Restore its previous Compose and configuration files, including `oidc`, the original mounts and ports, and remove `controller`. Then choose the database that matches the image:
 
-- **Keep this version.** In `/var/lib/menagerie/state`, set aside any `menagerie.db` and its `-wal` and `-shm` files. Copy `menagerie.db.taken-over` to `menagerie.db`, preserving owner and mode. Keep `agent.db`. Start Menagerie, sign in at its own address, and check its workspace list and backup repositories. Registrations, settings and workspace selections changed on the other controller after takeover are absent from this copy.
+- **Keep this version.** Use the newest takeover archive. On the agent, check `docker compose logs menagerie` for the last line that says `the database of the earlier install is kept as`. The path can be `menagerie.db.taken-over` or a numbered file such as `menagerie.db.taken-over-2` after another takeover. Record the path with your backups in case the log rotates. In `/var/lib/menagerie/state`, set aside any current `menagerie.db` and its `-wal` and `-shm` files. Copy the archive to `menagerie.db` and any matching archive `-wal` and `-shm` files to `menagerie.db-wal` and `menagerie.db-shm`, preserving ownership and permissions. Keep `agent.db`. Start Menagerie, sign in at its own address, and check its workspace list and backup repositories. Registrations, settings and workspace selections changed on the other controller after takeover are absent from this copy.
 - **Return to 0.6.2.** Follow [Return to 0.6.2](install.md#return-to-062) with `menagerie.db.before-split`. This also gives up metadata changes made after the original database split.
 
-Files and containers remain as they were when you stopped the agent. If you already removed a folder that lost its name, restoring the database cannot bring its files back. Keep only one install operating the workspace folders. When you rejoin the controller, use the same host name so it can reconcile this host's workspaces with the records it kept.
+Files and containers remain as they were when you stopped the agent. [Check backup assignments for workspaces made after the restored database](backup-menagerie.md#recover-a-lost-database). If you already removed a folder that lost its name, restoring the database cannot bring its files back. Keep only one install operating the workspace folders. When you rejoin the controller, use the same host name so it can reconcile this host's workspaces with the records it kept.
 
 ## Split one install into a controller and an agent
 
 Use this when you want the install's controller to keep its registrations and settings and its workspace host to have an agent of its own.
 
-1. If the install is still on 0.6.2, upgrade it once with both roles so it splits the database. Get the workspace host name from **Hosts**.
-2. Stop the combined container and back up its volume and configuration. Make a separate copy of its data volume for the agent, preserving ownership and permissions. Keep the original volume for the controller. Keep `agent.db` and the copy of `menagerie.db` together in the agent's volume. The agent uses the copy of `menagerie.db` to hand over the same workspaces. Keep `controller-key` only in the controller's volume.
-3. Start the controller with the controller configuration and its original volume. Set the Compose volume's `name` to the existing volume name if you change the Compose project name. Set `agents.listen`, publish its SSH port and take out the agent's mounts. The host shows as away until its agent connects. If the controller runs on a separate machine, copy its data and key there and point the web address at it. The controller must run as a non-root user. If the volume was owned by root, [transfer its ownership](troubleshooting.md#startup-log-errors) before starting the controller.
-4. Start the separate agent with its copied volume named in Compose, the original workspace root, Docker socket, Wyrwood binding and other agent mounts. If both containers run on the same machine, give them different Compose project and container names. Keep the original agent's container name for its Wyrwood binding. Set `controller.name` to the name you recorded in **Hosts**. Compare and approve its key as the replacement for that host. Check that the host is connected and shows the same workspaces.
+1. If the install is still on 0.6.2, upgrade it once with both roles so it splits the database. Get the name of the controller's own workspace host from **Hosts**.
+
+2. Back up the combined container's configuration and data. Let its jobs finish before you stop it. Keep its original data volume for the controller, which already holds all the registrations and workspace settings. Create a new agent volume and copy only the agent's database, any SQLite sidecar files, and its agent key if present. Leave `menagerie.db` and `controller-key` in the controller's volume.
+
+   Run these commands from the combined container's Compose folder on its Docker host. Set `source_volume` to the existing data volume name and `agent_volume` to a new name.
+
+   ```sh
+   source_volume=menagerie_menagerie-data
+   agent_volume=menagerie_agent-data
+   image="$(docker compose images --quiet menagerie)"
+   docker compose stop
+   docker volume create "$agent_volume"
+   docker run --rm --user 0:0 --entrypoint sh \
+     --mount "type=volume,src=$source_volume,dst=/source,readonly" \
+     --mount "type=volume,src=$agent_volume,dst=/agent" \
+     "$image" -ec '
+       test -f /source/state/agent.db
+       test -z "$(ls -A /agent)"
+       mkdir /agent/state
+       chown --reference=/source /agent
+       chmod --reference=/source /agent
+       chown --reference=/source/state /agent/state
+       chmod --reference=/source/state /agent/state
+       for file in agent.db agent.db-wal agent.db-shm agent-key; do
+         if [ -f "/source/state/$file" ]; then
+           cp -p "/source/state/$file" "/agent/state/$file"
+         fi
+       done
+     '
+   ```
+
+3. Once the copy succeeds, run `docker compose rm -f menagerie` in the original deployment folder to free the stopped container's name. Keep both volumes. Start the controller with the controller configuration and its original volume. Set the Compose volume's `name` to the existing volume name if you change the Compose project name. Set `agents.listen`, publish its SSH port and take out the agent's mounts. The host shows as away until its agent connects. If the controller runs on a separate machine, copy its data and key there and point the web and agent addresses at it. If the SSH address changes, update `controller.address` on the agents that already connect to it. The controller must run as a non-root user. If the volume was owned by root, [transfer its ownership](troubleshooting.md#startup-log-errors) before starting the controller.
+
+4. Start the separate agent with its copied volume named in Compose, the original workspace root, Docker socket, Wyrwood binding and other agent mounts. If both containers run on the same machine, give them different Compose project and container names. Keep the original agent's container name for its Wyrwood binding. Set `controller.name` to the name you recorded in **Hosts**. Compare and approve its key as the replacement for that host. Check that both the former local host and any other hosts are connected and still show their workspaces. Run **Commit** on a workspace on the former local host and verify the commit in its backup repository.
 
 Before approving the agent's key, you can stop the two containers and start one container with the original configuration and volume again. Once a key has been approved for the host, the controller refuses to start with both roles. Run the approved agent separately from then on.

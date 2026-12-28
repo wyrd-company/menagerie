@@ -18,7 +18,7 @@ All paths in the table are relative to `/var/lib/menagerie`.
 | Agent | `toha/session-key` | A new key invalidates earlier Toha interview sessions. Job consoles and sign-in sessions are held in memory. Database backups do not restore them. |
 | Both roles | The files for both roles above | A single-host container keeps both databases in the same volume. |
 
-Keep `state/menagerie.db.before-split` and `state/menagerie.db.taken-over` wherever they exist. They are the database copies for the two rollback procedures. During a takeover that has not completed, also back up the agent's still-active `state/menagerie.db`: it holds what the agent has yet to hand over. Keep Compose, your configuration, any mounted CA or SSH known-hosts files, and backups of the external Wyrwood, OpenBao and Xolotl state you use.
+Keep `state/menagerie.db.before-split` and `state/menagerie.db.taken-over*` archives wherever they exist. They are the database copies for the two rollback procedures. During a takeover that has not completed, also back up the agent's still-active `state/menagerie.db`: it holds what the agent has yet to hand over. Keep Compose, your configuration, any mounted CA or SSH known-hosts files, and backups of the external Wyrwood, OpenBao and Xolotl state you use.
 
 ## Copy the databases while Menagerie runs
 
@@ -41,8 +41,18 @@ The databases are copied at different instants. To get one copy of a volume with
 
 ## Recover a lost database
 
-Stop the affected container and restore the volume from backup when possible. If you restore only a database, set aside the current file and any `-wal` and `-shm` files of that database before putting the backup in place. Match the original owner and mode before restarting. Keep the volume and key files of the role you still have.
+Stop the affected container and restore the volume from backup when possible. If you restore only a database, set aside the current file and any `-wal` and `-shm` files of that database before putting the backup in place. Match the original owner and mode before restarting. Keep the volume and key files of the role you still have. Without an `agent.db` backup, keep the controller's data and let it send assignments to the agent again. Check which bindings and keys the agent could recover from the workspace definitions and containers.
 
-If you have no usable backup, Menagerie starts with the database that is left and makes the other anew. On a single host, it discovers the workspaces it can see with their containers and recovers policy selections from their bindings. Register lost templates and backup repositories in the interface and use **Move backups** to attach the right repository to each workspace. On a separate controller, also approve its agents again and verify their workspaces and settings.
+If you restore an older controller database, check each host's workspace list once it reconnects. The controller discovers workspace folders created after the backup without their backup repository assignment. Reattach the right repository with **Move backups** and verify the next backup. Any edits to registrations, policies or selections since the snapshot also need to be reapplied.
+
+### Recover without a controller database backup
+
+The new database starts without remote host approvals, template and backup repository registrations, workspace policy settings, or repository assignments. On a single host it discovers the workspace folders and containers on its workspace root. Menagerie can recover a workspace's policy selection from its existing Wyrwood binding. Keep `agent.db` and workspace folders in place.
+
+**Before approving an agent again**, have the list of which repository each workspace backs up to. Agents can use their last assignments while away. On rejoining, the empty controller sends assignments without those backup repositories, so that host's pushes stop until you reattach the repositories. Recover one host at a time to limit the interruption.
+
+1. Start the controller. For a remote agent, verify its fingerprint and [approve it under the same name](add-hosts.md#add-a-workspace-host). Wait for its workspace list to appear. On a single-host install, the agent connects inside Menagerie.
+2. Re-register the repositories that host needs in **Backups**. With every repository's credential in place, use **Move backups** on each workspace to reattach the right repository. Verify the job on each workspace and check its backup branch.
+3. Repeat the approval and assignment steps for the other hosts. With the hosts connected, re-register templates in **Templates** and restore required policies and groups in **Policies**. Check the workspace selections against your records and reapply any that did not come back from their bindings.
 
 A single-host install with a missing `menagerie.db` imports the legacy backup repository only if `workspace-repository` is still in its configuration. A standalone controller imports no legacy repository. Adding its own agent later does not trigger the import. If you removed the legacy key after the first import, register the repository in **Backups** during recovery.
