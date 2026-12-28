@@ -34,7 +34,7 @@ description: |-
 
   `record-backup-repository` has the `workspaceId` whose backups the job moved, and the `repositoryId` and the URL that the job verified. The controller refuses it when the host has no workspace of that name and ID, as another can have the name by then, and when no registration has that `repositoryId` and that URL, and answers a repetition with the same refusal. The job then fails, and the workspace keeps the repository it had.
 
-  An agent whose database is new sends no `inventory`, and no report of a workspace that is gone, before the first `assign` of the controller has said which workspaces its host has. Until its workspace root has one of these with its repository, or an operator accepted it, `workspaceRootProblem` says so.
+  An agent whose database is new sends no `inventory`, and no report of a workspace that is gone, before the first `assign` of the controller has said which workspaces its host has. It refuses a `start-job` that comes before that as `workspace-root-unreadable`. Until its workspace root has one of these with its repository, or an operator accepted it, `workspaceRootProblem` says so.
 
   An assignment's `selectionImported` is false while the controller does not have the workspace's selection: an earlier release had not taken it from the binding yet, or the controller's database was lost. The agent then changes no binding of the workspace and reads what the binding of its current name holds. It reports that as `binding`, only in this case and for a workspace with no assignment. The controller takes it in the transaction that sets `selectionImported`, and a second report of it changes nothing.
 
