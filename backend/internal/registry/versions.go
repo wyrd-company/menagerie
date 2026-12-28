@@ -78,6 +78,8 @@ func (r *Registry) CheckVersions(ctx context.Context, id string) (store.Template
 }
 
 func (r *Registry) checkVersions(ctx context.Context, id string) (store.Template, error) {
+	// Its record relies on the host that answers, whoever asked for the check.
+	ctx = store.Relying(ctx)
 	tpl, err := r.Data.Template(ctx, id)
 	if err != nil {
 		return store.Template{}, err

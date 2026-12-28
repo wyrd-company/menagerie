@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -108,6 +109,9 @@ func TestASessionOverTheNetwork(t *testing.T) {
 	s, ok := c.Session(testHost)
 	if !ok {
 		t.Fatal("the host is not connected")
+	}
+	if want := ssh.FingerprintSHA256(d.Key.PublicKey()); s.Key() != want {
+		t.Errorf("the session is of the key %q, not %q", s.Key(), want)
 	}
 	result, err := Call(t.Context(), s, agentprotocol.StartJob{JobID: jobA, Operation: "start",
 		Assignment: agentprotocol.Assignment{Workspace: "sample", WorkspaceID: strings.Repeat("5", 32), Role: agentprotocol.RoleActive}, Parameters: agentprotocol.NoParameters{}})
@@ -379,5 +383,49 @@ func TestAKeyIsKept(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != "no key" {
 		t.Errorf("the file was replaced with %q", data)
+	}
+	// Neither is one that cannot be read taken for one that is not there, nor a link into a
+	// mount that is missing.
+	for what, target := range map[string]string{"a file that cannot be read": path, "a link to nothing": filepath.Join(t.TempDir(), "missing", "key")} {
+		if err := errors.Join(os.Remove(path), os.Symlink(target, path)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := LoadOrCreateKey(path); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if to, err := os.Readlink(path); err != nil || to != target {
+			t.Errorf("%s was replaced: %q, %v", what, to, err)
+		}
+	}
+}
+
+// TestAnAgentSaysWhichKeyItHas enrolls an agent at its first start and at the next. The log
+// has the fingerprint that the controller is told, each time.
+func TestAnAgentSaysWhichKeyItHas(t *testing.T) {
+	t.Parallel()
+	known := &approvals{answer: func(int, Peer) (bool, error) { return false, nil }}
+	c, address := listen(t, known)
+	d, path := c.agent(t, address, testHost), filepath.Join(t.TempDir(), "state", "agent-key")
+	d.Key = nil
+	var logged []string
+	logf := func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	for range 2 {
+		start, err := Enroll(d, path, logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := start.Dial(t.Context()); !errors.Is(err, ErrNotApproved) {
+			t.Errorf("dialed with %v", err)
+		}
+	}
+	peers := known.peers()
+	if len(logged) != 2 || len(peers) != 2 || peers[0] != peers[1] || !strings.Contains(logged[0], "made the key "+peers[0].Fingerprint) || !strings.Contains(logged[1], "has the key "+peers[0].Fingerprint) {
+		t.Errorf("the log has %q, and the controller was told of %+v", logged, peers)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Enroll(d, path, logf); err == nil || !strings.Contains(err.Error(), path) || len(logged) != 2 {
+		t.Errorf("an empty file: %v", err)
 	}
 }

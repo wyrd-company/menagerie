@@ -154,6 +154,8 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `workspace-root-unreadable` | The host cannot use its workspace root. See [The workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). |
 | `assignment-outdated` | The host has the workspace in another state than Menagerie's data. Nothing was run. The message says what differs. Wait until the workspace list shows the change, then retry. |
 | `host-offline` | The host needed for the request disconnected or could not answer. Check that the host is online, then retry. |
+| `unknown-host` | The key is not pending for this host. Read the list of hosts again: the agent may not have dialed since Menagerie started, or somebody decided already. |
+| `host-in-use` | The host still has a workspace, or it is the host that Menagerie itself runs on, which is neither removed nor replaced. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
 | `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |
@@ -165,6 +167,8 @@ Menagerie remembers which folder `workspace-root` is and which workspaces were i
 ```text
 menagerie: the workspace root /srv/menagerie/workspaces is another folder than before, and none of the 3 workspaces that were in it has its repository there
 ```
+
+When Menagerie has not recorded the folder yet, as after the loss of its data on this host, the line says that the workspace root `is not known to be this host's`. The same steps help.
 
 This usually means that a disk or share is not mounted, so that Docker made an empty folder in its place. Mount it again, and restart Menagerie so that its container sees the mount. Menagerie then goes on as before.
 
@@ -180,7 +184,7 @@ If you replaced the folder on purpose, make an empty file `.menagerie-workspace-
 touch /srv/menagerie/workspaces/.menagerie-workspace-root
 ```
 
-Within seconds Menagerie accepts the folder as its workspace root and removes the file. The file counts only when you make it after Menagerie last saw the right folder. When the message says that the file is older, remove it, wait a few seconds, and make a new one. The new one counts whatever the clock says. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
+Within seconds Menagerie accepts the folder as its workspace root and removes the file. The file counts only when you make it after Menagerie last saw the right folder. When the message says that the file is older, remove it, wait a few seconds, and make a new one. The new one counts whatever the clock says. The file counts only once the host has heard from Menagerie which workspaces it has: when a host has a new data volume, wait until it is connected before you make the file. An earlier workspace that still has a container name or a key is listed as **No folder**. Delete each of these to release what it holds.
 
 You do not need the file to move your workspaces to another disk. Stop Menagerie, copy the whole folder with every `.git` folder in it, mount the new disk at the same path, and start Menagerie again. It knows the workspaces by their repositories. Only when none of your workspaces has a repository do you need the file: when you move them, at the upgrade from 0.6.2, and after a restart of the host that gives the disk another device number.
 

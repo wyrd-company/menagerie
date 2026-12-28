@@ -62,7 +62,8 @@ func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *stor
 		t.Fatal(err)
 	}
 	Complete(t, &opts)
-	a := agent.New(ctx, opts)
+	process, exit := context.WithCancel(ctx)
+	a := agent.New(process, opts)
 	agents.Store(c, connected{a, data, opts.Data})
 	var running sync.WaitGroup
 	network.Reach(c)
@@ -70,6 +71,9 @@ func ConnectOver(t testing.TB, ctx context.Context, network *Network, data *stor
 	t.Cleanup(func() {
 		end()
 		running.Wait()
+		// Its process ends too, so that nothing of it uses the data that are closed next.
+		exit()
+		a.Wait()
 		c.Wait()
 		agents.Delete(c)
 	})
@@ -104,11 +108,15 @@ func Complete(t testing.TB, opts *agent.Options) {
 	}
 }
 
-// AgentData opens an agent's empty database until the test ends.
+// AgentData opens an agent's empty database until the test ends, as the start of a process
+// with both roles leaves it, which knows that the host has no workspace.
 func AgentData(t testing.TB) *agentstore.Store {
 	t.Helper()
 	data, err := agentstore.Open(filepath.Join(t.TempDir(), "agent.db"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := data.Update(t.Context(), func(tx *agentstore.Tx) error { return tx.HasFolders(nil, "") }); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })

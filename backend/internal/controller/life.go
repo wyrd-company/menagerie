@@ -60,6 +60,7 @@ const (
 	isNamed       happening = "named as running"
 	isNamedEnded  happening = "named as ended"
 	restarts      happening = "restarts"
+	losesHost     happening = "its host is removed"
 	getsEvent     happening = "its next event"
 	getsEnd       happening = "its end"
 	getsResult    happening = "its success; its failure"
@@ -122,6 +123,11 @@ func (s state) after(h happening) state {
 			return gone
 		}
 		return ended
+	case losesHost:
+		if s.over() {
+			return ended
+		}
+		return gone
 	case getsEvent:
 		if !s.known() {
 			return shown
@@ -307,17 +313,22 @@ func (c *Controller) take(job *Job, x happened) bool {
 	// Who waits.
 	if !from.known() && to == gone {
 		job.refusal, job.stays = x.refusal, x.stays(from)
-		if from.unsent(x.h) {
+		if from.unsent(x.h) || x.h == losesHost {
 			job.refusal = ErrOffline
 		}
 	}
 	if !from.known() && (to.known() || to == gone) {
 		close(job.decided)
 	}
-	if to.over() && !from.over() {
+	if from.known() && to == gone {
+		// Whoever watches it hears that nothing follows.
+		close(job.changed)
+		job.changed = make(chan struct{})
+	}
+	if (to.over() || from.known() && to == gone) && !from.over() {
 		close(job.done)
 	}
-	if job.canceller != nil && (to == shown || to == ended) {
+	if job.canceller != nil && (to == shown || to == ended || to == gone) {
 		job.canceller <- job.howCancelled(from, x)
 		job.canceller = nil
 	}
@@ -381,6 +392,8 @@ func (j *Job) howCancelled(from state, x happened) error {
 	switch {
 	case x.h == refusesCancel:
 		return x.refusal
+	case x.h == losesHost && !from.over():
+		return ErrOffline
 	case j.view.State == jobs.Ended && (from == cancelled || x.h == saysCancelled):
 		return nil
 	}

@@ -122,14 +122,19 @@ func (c *Controller) readCredentials(ctx context.Context, s *agentsession.Sessio
 		return out, ErrOffline
 	}
 	if err == nil {
-		c.credentialsMu.Lock()
-		current, connected := c.sessions.Session(s.Host())
-		if !connected || current == s {
-			c.lastCredentials[s.Host()] = out
-		}
-		c.credentialsMu.Unlock()
+		c.offers(s, out)
 	}
 	return out, err
+}
+
+// offers takes what a host answered as its last answer. What a session that has ended still
+// brings is not: another agent can have the host by now, or nobody.
+func (c *Controller) offers(s *agentsession.Session, out agentprotocol.CredentialsResult) {
+	c.credentialsMu.Lock()
+	defer c.credentialsMu.Unlock()
+	if !s.Over() {
+		c.lastCredentials[s.Host()] = out
+	}
 }
 
 // LastCredentials returns the last answer from a host, including while it is away.
@@ -274,6 +279,7 @@ func checkCall[R agentprotocol.Result](ctx context.Context, session *agentsessio
 	if errors.Is(err, agentsession.ErrEnded) {
 		return result, unavailableHost(store.Credential{})
 	}
+	store.Rely(ctx, session.Host(), session.Key())
 	return result, err
 }
 

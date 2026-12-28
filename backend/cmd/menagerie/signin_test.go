@@ -326,6 +326,10 @@ func TestDeniedRequestsChangeNothing(t *testing.T) {
 			}
 		}
 	}
+	// The job is shown a moment before it reaches the runtime.
+	for deadline := time.Now().Add(10 * time.Second); m.runtime.callCount() == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if m.runtime.callCount() != 1 {
 		t.Fatalf("operations %v", m.runtime.calls)
 	}

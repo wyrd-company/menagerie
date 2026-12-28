@@ -170,7 +170,10 @@ var migrations = []string{
 	);`,
 	// 10: what the agent of the host holds goes to its own database, which is written
 	// before this commits. The hosts, of which own is that of the agent in this
-	// process, with why its workspace root cannot be used; each workspace's ID, which no
+	// process, with the fingerprint of the key that was approved for each other one, the
+	// version of the protocol that its agent spoke when it was refused for that, what it
+	// last said that it is, when it last reported something, and why its workspace root
+	// cannot be used; each workspace's ID, which no
 	// later workspace of its name has, its host, the applied record its applied version
 	// was read from, and the agent's process that its create was for; what each host last
 	// reported of a workspace; and what became of the jobs that asked for another
@@ -179,6 +182,10 @@ var migrations = []string{
 	`CREATE TABLE hosts (
 		name TEXT PRIMARY KEY CHECK (name != ''),
 		own INTEGER NOT NULL DEFAULT 0 CHECK (own IN (0, 1)),
+		key TEXT CHECK (key IS NULL OR key != '' AND own = 0),
+		protocol INTEGER,
+		described TEXT,
+		reported_at TEXT,
 		assignment_revision INTEGER NOT NULL DEFAULT 0,
 		root_problem TEXT CHECK (root_problem != '')
 	);
@@ -423,21 +430,39 @@ type Tx struct {
 
 // Update runs fn in one transaction, which commits when fn returns nil and
 // changes nothing otherwise. fn must not call the Store: the transaction holds
-// its only connection.
+// its only connection. A transaction that changed something is ErrRetired, and changes
+// nothing, when it relies on the answer of an agent whose key is not its host's any more;
+// see Relying.
 func (s *Store) Update(ctx context.Context, fn func(*Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("Menagerie's data: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := fn(&Tx{ctx: ctx, tx: tx}); err != nil {
+	t := &Tx{ctx: ctx, tx: tx}
+	// The connection counts the rows of all its transactions, also of those that were
+	// rolled back since: then this one is taken for a change below without being one.
+	count := func() (changes int64, err error) {
+		if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&changes); err != nil {
+			return 0, fmt.Errorf("Menagerie's data: %w", err)
+		}
+		return changes, nil
+	}
+	before, err := count()
+	if err != nil {
 		return err
 	}
-	// The connection counts the rows of all its transactions, also of those that were
-	// rolled back since: then this one is taken for a change without being one.
-	var changes int64
-	if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&changes); err != nil {
-		return fmt.Errorf("Menagerie's data: %w", err)
+	if err := fn(t); err != nil {
+		return err
+	}
+	changes, err := count()
+	if err != nil {
+		return err
+	}
+	if changes != before {
+		if err := t.relied(); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("Menagerie's data: %w", err)

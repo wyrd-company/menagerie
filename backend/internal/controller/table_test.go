@@ -95,6 +95,7 @@ var impossible = map[string]map[string]string{
 	"returns with its end":    also(only("a hello that names a new job is that of a controller that starts", states[1:]...), "chosen", "it went with the session before"),
 	"returns without it":      also(only("a process names each of its jobs", "sent"), "chosen", "it went with the session before"),
 	"restarts":                only("there is no such job", states[1:]...),
+	"its host is removed":     only("there is no such job", states[1:]...),
 	"its first event":         also(only("it had its first", "gone", "sent", "told", "told-ended"), "chosen", "no agent has the job"),
 	"its next event":          only("its first is another row, and nothing follows its result", "shown", "cancelling", "cancelled"),
 	"its end":                 only("a job's first event is its state, and it has one result", "shown", "cancelling", "cancelled"),
@@ -173,6 +174,8 @@ type scene struct {
 	away    bool
 	process string
 	stopped bool
+	// removed says that the job went with its host.
+	removed bool
 	// started says that the controller of a row that starts one has been.
 	started bool
 	// thaws has what ends that a command is kept from being sent, nil when none is.
@@ -428,11 +431,20 @@ var happenings = map[string]func(s *scene) bool{
 	"returns with its end": func(s *scene) bool { s.back(s.named(true)); return true },
 	"returns without it":   func(s *scene) bool { s.back(); return true },
 	"restarts":             func(s *scene) bool { s.renewed(); return true },
-	"its first event":      func(s *scene) bool { s.event(1, "state", running); return true },
-	"its next event":       func(s *scene) bool { s.event(s.events+1, "log", line); return true },
-	"its end":              func(s *scene) bool { s.event(s.events+1, "result", result("ended", "")); return true },
-	"its success":          func(s *scene) bool { s.event(s.events+1, "result", result("succeeded", "")); return true },
-	"its failure":          func(s *scene) bool { s.event(s.events+1, "result", result("failed", "k")); return true },
+	"its host is removed": func(s *scene) bool {
+		// Somebody deleted the folder, so the host has no workspace any more.
+		if err := errors.Join(s.data.Update(s.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(mine) }), s.hosts.RemoveHost(s.Context(), otherHost)); err != nil {
+			s.Fatal(err)
+		}
+		s.removed = s.seen() == ""
+		s.gone()
+		return true
+	},
+	"its first event": func(s *scene) bool { s.event(1, "state", running); return true },
+	"its next event":  func(s *scene) bool { s.event(s.events+1, "log", line); return true },
+	"its end":         func(s *scene) bool { s.event(s.events+1, "result", result("ended", "")); return true },
+	"its success":     func(s *scene) bool { s.event(s.events+1, "result", result("succeeded", "")); return true },
+	"its failure":     func(s *scene) bool { s.event(s.events+1, "result", result("failed", "k")); return true },
 	"another event": func(s *scene) bool {
 		before := s.events
 		for id := int64(1); id <= before; id++ {
@@ -668,7 +680,7 @@ func (s *scene) happens(row row, want *expected) bool {
 	case row.in == "gone":
 		want.waiter = row.gets
 	}
-	want.released = want.released || row.name == "released"
+	want.released = want.released || row.name == "released" || row.name == "-"
 	want.tried = want.tried || row.queue == "tried"
 	if row.alert != "-" && !slices.Contains(want.alerts, row.alert) {
 		want.alerts = append(want.alerts, row.alert)
@@ -761,7 +773,7 @@ func (s *scene) ends(want *expected) {
 	if s.answers != nil {
 		reply := "done"
 		switch {
-		case s.stopped:
+		case s.stopped, s.removed:
 			reply = "offline"
 		case s.hello.ProcessID != s.process:
 			reply = "not waiting"
@@ -851,7 +863,7 @@ func (r *rig) begin(first row, bring func(*scene), owner bool) *scene {
 // it is away, or in either case.
 func needs(happens string, away bool) bool {
 	switch happens {
-	case "returns with it", "returns with its end", "returns without it", "restarts", "who waits leaves", "the controller stops", "starts, told of it", "starts, told of its end":
+	case "returns with it", "returns with its end", "returns without it", "restarts", "its host is removed", "who waits leaves", "the controller stops", "starts, told of it", "starts, told of its end":
 		return true
 	}
 	return strings.HasSuffix(happens, ", host away") == away
@@ -862,6 +874,9 @@ func (r row) comes(origin string) bool {
 	switch r.happens {
 	case "started":
 		return strings.Contains(origin, "command")
+	case "its host is removed":
+		// The data is in use while a command is kept from being sent so.
+		return r.in != "chosen" || origin != "by a command"
 	case "cannot be carried":
 		// Behind others is what a message carries.
 		return origin != "behind other lines"
@@ -893,7 +908,14 @@ func TestWhatHappensToAJob(t *testing.T) {
 				if (row.in == "chosen" || row.in == "sent") && !owner {
 					continue // Its command is of one workspace, and is not sent to another.
 				}
+				removal := row.happens == "its host is removed"
+				if removal && !owner {
+					continue // Its host has no workspace.
+				}
 				for database, begins := range databases {
+					if removal && database != "" {
+						continue // It happens once that is in the data.
+					}
 					if unsent && database != "" {
 						continue // It is in use already.
 					}
@@ -1005,6 +1027,7 @@ var neverInTurn = []struct {
 	shows bool
 }{
 	{second: commands, reason: "each command has a new ID"},
+	{first: []string{"is asked for"}, second: []string{"its host is removed"}, reason: "the data is in use while the command is kept from being sent, so nobody can remove the host"},
 	{first: slices.Concat(commands[1:], startSay[:2], []string{"cannot be carried"}), second: events, reason: "no agent has the job"},
 	{first: []string{"restarts"}, in: "told-ended", second: events, reason: "the process that had the job is gone"},
 	{first: []string{"restarts"}, in: "chosen", second: events, reason: "no agent has the job"},
@@ -1027,7 +1050,7 @@ var neverInTurn = []struct {
 // neverInTurn says so, -1 for none.
 func never(first, second row) (reason string, entry int) {
 	stopped := first.happens == "the controller stops"
-	away := first.happens == "cut" || strings.HasSuffix(first.happens, ", host away")
+	away := first.happens == "cut" || first.happens == "its host is removed" || strings.HasSuffix(first.happens, ", host away")
 	switch {
 	case strings.HasPrefix(second.happens, "starts, ") != stopped:
 		return "a controller that stopped starts again, and no other does", -1
@@ -1059,7 +1082,7 @@ func TestWhatHappensToAJobInTurn(t *testing.T) {
 				continue
 			}
 			for database, begins := range databases {
-				if database == "while slow" || database != "" && (first.name != "released" || reason != "") {
+				if database == "while slow" || database != "" && (first.name != "released" || reason != "" || second.happens == "its host is removed") {
 					continue
 				}
 				origin := origins[first.in][0]
@@ -1216,6 +1239,33 @@ func TestPoliciesAreOwnedUntilTheAgentDecides(t *testing.T) {
 							r.Fatal(err)
 						}
 						if stays := again(p); stays != (row.own == "stay") {
+							r.Errorf("the policies stay queued: %v, not %q", stays, row.own)
+						}
+						return
+					}
+					if row.happens == "its host is removed" {
+						// They are done with: a workspace that gets the name later is another one.
+						_, a, manager, leave := ask(r, p)
+						for range map[string]int{"chosen": 2}[row.in] {
+							// The second time it waits before it is sent once more.
+							a.with(nil, &agentprotocol.Error{Kind: agentprotocol.KindAssignmentOutdated, Message: "outdated"})
+							if len(p.asked) > 0 {
+								_, a = next[agentprotocol.StartJob](p)
+							}
+						}
+						want := "a refusal"
+						if leaves {
+							leave()
+							want = "left"
+						}
+						r.removesHost(otherHost, mine)
+						if got := got(manager, ""); got != want {
+							r.Errorf("the manager got %s, not %s", got, want)
+						}
+						p.cut()
+						r.has(mine)
+						p.returns()
+						if stays := len(p.asked) == 1; stays != (row.own == "stay") {
 							r.Errorf("the policies stay queued: %v, not %q", stays, row.own)
 						}
 						return

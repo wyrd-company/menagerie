@@ -475,9 +475,9 @@ func newAcceptWith(t *testing.T, runtime Runtime, opts acceptOptions) *accept {
 
 // connectTemplateTestHost makes the real template service reachable through the
 // same agent request handlers used by Menagerie's in-process session.
-func connectTemplateTestHost(t *testing.T, root *workspace.Root, service *templates.Client, credentials *gitcreds.Source) *controller.Controller {
+func connectTemplateTestHost(t *testing.T, data *store.Store, root *workspace.Root, service *templates.Client, credentials *gitcreds.Source) *controller.Controller {
 	t.Helper()
-	return controllertest.Connect(t, t.Context(), testData(t), agent.Options{Jobs: jobs.NewManager(t.Context(), jobs.Options{}), HostRequests: agent.HostRequests{
+	return controllertest.Connect(t, t.Context(), data, agent.Options{Jobs: jobs.NewManager(t.Context(), jobs.Options{}), HostRequests: agent.HostRequests{
 		Root: root, Credentials: credentials,
 		Templates: templatecheck.Checks{Templates: service, Credentials: credentials},
 	}})

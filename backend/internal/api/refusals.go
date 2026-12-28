@@ -12,6 +12,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
@@ -139,7 +140,7 @@ func writeHostError(w http.ResponseWriter, err error) {
 			status = http.StatusInternalServerError
 		}
 		writeError(w, status, apiError{Kind: byAgent.Kind, Message: byAgent.Message, Check: byAgent.Check, ActiveJobID: byAgent.ActiveJobID})
-	case errors.Is(err, controller.ErrOffline):
+	case errors.Is(err, controller.ErrOffline), errors.Is(err, store.ErrRetired):
 		writeError(w, http.StatusServiceUnavailable, apiError{Kind: KindHostOffline, Message: err.Error()})
 	case errors.Is(err, workspace.ErrNotFound):
 		writeError(w, http.StatusNotFound, apiError{Kind: KindWorkspaceNotFound, Message: err.Error()})

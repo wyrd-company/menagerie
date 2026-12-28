@@ -31,6 +31,9 @@ func selectionError(err error) *RequestError {
 		}
 		return &RequestError{status, policy.Kind, policy.Message}
 	}
+	if errors.Is(err, store.ErrRetired) {
+		return &RequestError{http.StatusServiceUnavailable, KindHostOffline, err.Error()}
+	}
 	return &RequestError{500, "internal-error", err.Error()}
 }
 

@@ -80,6 +80,10 @@ func (s *Server) routes() []struct {
 		{Route{http.MethodDelete, "/api/backup-repositories/{id}"}, s.removeBackupRepository},
 		{Route{http.MethodPut, "/api/backup-repositories/{id}/credential"}, s.setBackupCredential},
 		{Route{http.MethodGet, "/api/credentials"}, s.listCredentials},
+		{Route{http.MethodGet, "/api/hosts"}, s.listHosts},
+		{Route{http.MethodDelete, "/api/hosts/{name}"}, s.removeHost},
+		{Route{http.MethodPost, "/api/hosts/{name}/approvals"}, s.approveHost},
+		{Route{http.MethodDelete, "/api/hosts/{name}/approvals/{fingerprint}"}, s.rejectHost},
 		{Route{http.MethodGet, "/api/jobs"}, s.listJobs},
 		{Route{http.MethodPost, "/api/jobs"}, s.startJob},
 		{Route{http.MethodGet, "/api/jobs/{id}"}, s.getJob},
@@ -118,8 +122,14 @@ func health(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-// ServeHTTP implements http.Handler.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+// ServeHTTP implements http.Handler. What a request stores relies on what the agents said that
+// it asked, so none of it is stored once the key of one of them was taken back.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		r = r.WithContext(store.Relying(r.Context()))
+	}
+	s.mux.ServeHTTP(w, r)
+}
 
 // Handle registers an additional route, such as a later operation's
 // routes. Patterns use net/http ServeMux syntax.

@@ -38,8 +38,10 @@ type Job struct {
 	decided chan struct{}
 	refusal error
 	stays   bool
-	// done is closed when the job has ended.
+	// done is closed when the job has ended, or is shown no more.
 	done chan struct{}
+	// left is closed when the controller has forgotten the job.
+	left chan struct{}
 
 	mu    sync.Mutex
 	state state
@@ -80,7 +82,7 @@ func (c *Controller) newJob(id, workspace, host, process string) *Job {
 	return &Job{
 		limit: c.opts.LongRunning,
 		id:    id, workspace: workspace, host: host, process: process, state: gone,
-		decided: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{}),
+		decided: make(chan struct{}), done: make(chan struct{}), left: make(chan struct{}), changed: make(chan struct{}),
 		view: jobs.StateData{State: jobs.Running},
 	}
 }
@@ -91,7 +93,8 @@ func (j *Job) ID() string { return j.id }
 // Operation returns the job's operation.
 func (j *Job) Operation() string { return j.Snapshot().Operation }
 
-// Done is closed when the job has ended and its workspace can take another.
+// Done is closed when the job has ended and its workspace can take another, and when its host
+// was removed before that.
 func (j *Job) Done() <-chan struct{} { return j.done }
 
 // Snapshot returns the job's current public view.
@@ -119,13 +122,13 @@ func (j *Job) snapshot() jobs.Snapshot {
 }
 
 // EventsAfter returns the events whose ID is greater than after, whether the job
-// has ended (so no event follows the returned ones), and a channel closed when
-// the next event is appended.
+// has ended or its host was removed (so no event follows the returned ones), and a
+// channel closed when the next event is appended.
 func (j *Job) EventsAfter(after int64) ([]jobs.Event, bool, <-chan struct{}) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	after = min(max(after, 0), int64(len(j.events)))
-	return append([]jobs.Event(nil), j.events[after:]...), j.state.over(), j.changed
+	return append([]jobs.Event(nil), j.events[after:]...), j.state.over() || j.forgotten, j.changed
 }
 
 // lacks says whether the job lacks events up to the one with this number, and

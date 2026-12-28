@@ -384,6 +384,6 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 	case errors.As(err, &remote):
 		writeHostError(w, remote)
 	default:
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
+		writeHostError(w, err)
 	}
 }

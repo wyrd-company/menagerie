@@ -62,6 +62,12 @@
 //     replaced it. A folder without a repository proves nothing, because Docker makes the
 //     sources of bind mounts that are missing. Then, and while the root cannot be listed, every
 //     workspace is unknown, the inventory says why, and no command and no commit is begun.
+//   - An agent whose data are new does not know which workspaces its host has: it is on a new
+//     host, or it took the place of one that lost its data. The first assignments say so, and
+//     until it has them it sends no inventory and reports no workspace as gone. The workspaces
+//     that they name are those that were there, so its root has to have one of them with its
+//     repository, or an operator accepts it. Before them no root is known to be the host's,
+//     so no job begins, and what a look saw there by then says nothing after them.
 //   - A look that hangs holds up nothing but the looks at the same workspace, of which
 //     there is one at a time.
 //
@@ -209,7 +215,13 @@ func (a *Agent) hello() agentprotocol.Hello {
 	hello := agentprotocol.Hello{At: time.Now(), Host: a.describe(), ProcessID: a.process}
 	// The controller numbers its assignments above the ones that are stored here.
 	_ = retry.Until(a.ctx, a.logged("reading which assignments the host has"), func(ctx context.Context) (err error) {
-		hello.AssignmentRevision, err = a.opts.Data.Revision(ctx)
+		if hello.AssignmentRevision, err = a.opts.Data.Revision(ctx); err != nil {
+			return err
+		}
+		told, err := a.opts.Data.Told(ctx)
+		a.looks.mu.Lock()
+		defer a.looks.mu.Unlock()
+		a.looks.told = told
 		return err
 	})
 	for _, job := range a.opts.Jobs.All() {

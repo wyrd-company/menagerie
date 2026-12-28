@@ -116,6 +116,11 @@ func inBubble(t *testing.T, operations func(r *rig) agent.Operations, test func(
 		if r.data, err = agentstore.Open(filepath.Join(dir, "state", "agent.db")); err != nil {
 			t.Fatal(err)
 		}
+		// As the start of a process with both roles leaves it, which knows that the host has
+		// no workspace.
+		if err := r.data.Update(t.Context(), func(tx *agentstore.Tx) error { return tx.HasFolders(nil, "") }); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Mkdir(filepath.Join(dir, "workspaces"), 0o755); err != nil {
 			t.Fatal(err)
 		}

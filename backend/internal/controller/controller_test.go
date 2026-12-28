@@ -48,5 +48,6 @@ func TestAskReachesTheAgentAndSaysWhenThereIsNone(t *testing.T) {
 	}
 	stop()
 	<-ended
+	a.Wait()
 	c.Wait()
 }

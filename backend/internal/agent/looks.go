@@ -62,6 +62,11 @@ type looks struct {
 	// began, zero while none does.
 	root, problem string
 	listing, good time.Time
+	// told says that the host has heard which workspaces it has. Until the first assignments
+	// say so, no session is told that one is not there; see agentstore. What a look that began
+	// before that saw of the root is not remembered: root and good stay as they are, so each
+	// workspace is unknown, and it ends no problem.
+	told bool
 	// listed are the workspaces of the last listing.
 	listed []string
 	// latest is what the last look at each workspace found. One that is no longer on the
@@ -79,10 +84,11 @@ type looks struct {
 	sentProblem string
 	whole       bool
 
-	// looking is called as a look begins, with "" for the listing of the root, and told once after a look that was awaited: a
-	// test's hooks, nil otherwise.
+	// looking is called as a look begins, with "" for the listing of the root, and with
+	// decided once the data have said whether the root is the host's. awaited is called once
+	// after a look that was awaited. They are a test's hooks, nil otherwise.
 	looking func(workspace string)
-	told    func()
+	awaited func()
 }
 
 // flight is a look that runs.
@@ -94,8 +100,12 @@ type flight struct {
 	answered bool
 }
 
-// inventories is a key of the flights that no workspace has.
-const inventories = "/"
+// These are no workspace's names: inventories is a key of the flights, and decided is for
+// looking.
+const (
+	inventories = "/"
+	decided     = "/decided"
+)
 
 func newLooks(a *Agent) *looks {
 	return &looks{a: a, flights: map[string]*flight{}, latest: map[string]agentprotocol.ReportedWorkspace{},
@@ -158,11 +168,11 @@ func (l *looks) await(workspace string) {
 	}
 	l.settle(workspace)
 	l.mu.Lock()
-	told := l.told
-	l.told = nil
+	awaited := l.awaited
+	l.awaited = nil
 	l.mu.Unlock()
-	if told != nil {
-		told()
+	if awaited != nil {
+		awaited()
 	}
 }
 
@@ -232,7 +242,7 @@ func (l *looks) lists(ctx context.Context) error {
 // see lists the workspace root. Its error is a *workspace.Unusable, or that this process ends.
 func (l *looks) see(ctx context.Context) (seen workspace.Sight, err error) {
 	l.mu.Lock()
-	is, fresh := l.root, time.Since(l.good) < agentstore.SeenEvery
+	is, fresh, told := l.root, time.Since(l.good) < agentstore.SeenEvery, l.told
 	l.mu.Unlock()
 	// The data are to have when the root was last there, and whoever opens it by them removes
 	// the file with which an operator accepts another.
@@ -248,12 +258,15 @@ func (l *looks) see(ctx context.Context) (seen workspace.Sight, err error) {
 	}); err != nil {
 		return seen, err
 	}
+	l.begins(decided)
 	if unusable != nil {
 		return seen, unusable
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.root, l.good = seen.Identity, time.Now()
+	if told {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.root, l.good = seen.Identity, time.Now()
+	}
 	return seen, nil
 }
 
@@ -272,6 +285,10 @@ func (l *looks) trouble(why error) {
 	before := l.problem
 	if problem != "" {
 		l.good = time.Time{}
+	} else if l.told && l.good.IsZero() {
+		// The root was seen before the first assignments, or before it went. The next
+		// listing says what it is now.
+		problem = before
 	}
 	if l.problem = problem; before != problem {
 		// It is told with the inventory that says why.
@@ -414,11 +431,27 @@ func problem(message string) *agentprotocol.WorkspaceRootProblem {
 // noAnswer is why a workspace root cannot be used whose listing hangs.
 var noAnswer = &workspace.Unusable{Message: "read workspace root: it does not answer"}
 
+// assigned is called once assignments are stored. The first ones that a host gets let its
+// inventory go.
+func (l *looks) assigned() {
+	l.mu.Lock()
+	first := !l.told
+	l.told = true
+	l.mu.Unlock()
+	if first {
+		l.tell()
+	}
+}
+
 // inventory sends a session everything that is on the host, once all of it has been
 // looked at in this session. While the workspace root cannot be used, each workspace is
-// unknown in it, and it says why.
+// unknown in it, and it says why. A host that has not heard which workspaces it has sends none
+// yet, because what an inventory leaves out is gone.
 func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
-	if l.lists(ctx) != nil {
+	l.mu.Lock()
+	told := l.told
+	l.mu.Unlock()
+	if !told || l.lists(ctx) != nil {
 		return
 	}
 	timer := time.NewTimer(lookWait)
@@ -751,7 +784,14 @@ func (l *looks) binding(ctx context.Context, workspace string, h agentstore.Hold
 
 // usable refuses what needs the workspace root while that cannot be used: a job would write
 // below a mount that is missing. It has the root listed, which can be away since it last was.
+// While nobody has told the host which workspaces it has, no root is known to be the host's.
 func (l *looks) usable(ctx context.Context) error {
+	l.mu.Lock()
+	told := l.told
+	l.mu.Unlock()
+	if !told {
+		return &workspace.Unusable{Message: "this host has only just connected and has not heard yet which workspaces it has; try again"}
+	}
 	if err := l.lists(ctx); err != nil {
 		return err
 	}
@@ -776,6 +816,24 @@ func (a *Agent) Look() {
 	<-a.looks.list().done
 	for _, f := range a.looks.everything(a.ctx) {
 		<-f.done
+	}
+}
+
+// Wait waits, once Run has returned and the agent's context has ended, until no look runs any
+// more, so that nothing uses the agent's data. It is for a test: a look at a folder that never
+// answers does not end.
+func (a *Agent) Wait() {
+	for {
+		var running *flight
+		a.looks.mu.Lock()
+		for _, running = range a.looks.flights {
+			break
+		}
+		a.looks.mu.Unlock()
+		if running == nil {
+			return
+		}
+		<-running.done
 	}
 }
 

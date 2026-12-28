@@ -30,7 +30,10 @@ tasks:
   test:
     desc: Run the workspace service unit tests with the race detector
     cmds:
-      - go test -race -count=1 ./...
+      # The controller's package makes its cases from tables of what can happen, alone and in
+      # pairs, and takes about 10 minutes with the race detector on the 4 cores that CI has.
+      # That is the time after which go test ends a package by itself.
+      - go test -race -count=1 -timeout 25m ./...
 
   test:docker:
     desc: Run the Docker smoke, registry credential, throwaway container and T3 Code pairing tests (pulls alpine:3.22 and busybox:1.37 when missing)

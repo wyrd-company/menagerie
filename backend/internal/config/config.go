@@ -13,10 +13,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +50,8 @@ const (
 type Config struct {
 	// Listen is the HTTP listen address of the workspace service.
 	Listen string `yaml:"listen"`
+	// Agents lets the agents of other hosts connect. Absent, there is no host but this one.
+	Agents *Agents `yaml:"agents"`
 	// WorkspaceRoot is the folder whose direct child folders are the
 	// workspaces, unless their names start with a dot. It has the same path
 	// in the container and on the host.
@@ -99,6 +103,24 @@ type Config struct {
 	// Provisioning names the host's provisioning services. Absent, a
 	// definition with a provisioning declaration cannot be provisioned.
 	Provisioning *Provisioning `yaml:"provisioning"`
+}
+
+// Agents is where the controller waits for the agents of other hosts.
+type Agents struct {
+	// Listen is the address of the SSH listener for them. An agent that connects waits until
+	// a manager approves its key.
+	Listen string `yaml:"listen"`
+}
+
+func (a *Agents) validate() error {
+	if a.Listen == "" {
+		return errors.New("agents.listen is required")
+	}
+	_, port, err := net.SplitHostPort(a.Listen)
+	if n, invalid := strconv.ParseUint(port, 10, 16); err != nil || invalid != nil || n == 0 {
+		return errors.New("agents.listen must be an address with a port, such as :8022")
+	}
+	return nil
 }
 
 // Provisioning names what provisioning a workspace uses on this host.
@@ -558,6 +580,11 @@ func (c *Config) validate() error {
 		errs = append(errs, errors.New("oidc.scopes must not be empty when given"))
 	} else if err := auth.ValidateScopes(c.OIDC.Scopes); err != nil {
 		errs = append(errs, fmt.Errorf("oidc.scopes %w", err))
+	}
+	if c.Agents != nil {
+		if err := c.Agents.validate(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if c.RegistryCredentials != nil {
 		errs = append(errs, c.RegistryCredentials.validate()...)

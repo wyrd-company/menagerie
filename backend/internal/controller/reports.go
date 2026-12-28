@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -56,6 +57,26 @@ func (r *reports) put(host string, change *report) {
 	if len(r.waiting[host]) == 1 {
 		r.c.spawn(func() { r.run(host, change) })
 	}
+}
+
+// said has a change recorded that an agent calls for, which dialed with key. The transaction
+// checks that this is still the key of the host. What an agent has said and what is not
+// recorded when its key is retired or its host is removed is dropped, so that it speaks neither
+// for the agent that has the host now nor for a host that is not there.
+func (r *reports) said(host, key string, change *report) {
+	record, then, speaks := change.record, change.then, false
+	change.record = func(tx *store.Tx) (err error) {
+		if speaks, err = tx.Speaks(host, key); err != nil || !speaks {
+			return err
+		}
+		return record(tx)
+	}
+	change.then = func() {
+		if speaks && then != nil {
+			then()
+		}
+	}
+	r.put(host, change)
 }
 
 // run records a host's changes until none waits or the controller stops.
@@ -110,29 +131,48 @@ func (r *reports) release(host, workspace, job string) <-chan struct{} {
 }
 
 // received records a report of a session.
-func (r *reports) received(host, process string, message agentprotocol.Report) {
+func (r *reports) received(s *agentsession.Session, message agentprotocol.Report) {
+	host, process, at := s.Host(), s.Hello().ProcessID, time.Now()
 	switch m := message.(type) {
 	case agentprotocol.WorkspaceReport:
 		var out settled
-		r.put(host, &report{
-			what:   "recording the report of host " + host + " on workspace " + m.Report.Workspace,
-			record: func(tx *store.Tx) (err error) { out, err = record(tx, host, process, m.Report); return err },
-			then:   func() { r.c.followed(map[string]settled{m.Report.Workspace: out}) },
+		r.said(host, s.Key(), &report{
+			what: "recording the report of host " + host + " on workspace " + m.Report.Workspace,
+			record: func(tx *store.Tx) (err error) {
+				if out, err = record(tx, host, process, m.Report); err != nil {
+					return err
+				}
+				return tx.SetReportedAt(host, at)
+			},
+			then: func() { r.c.followed(map[string]settled{m.Report.Workspace: out}) },
 		})
 	case agentprotocol.Inventory:
 		var out map[string]settled
-		r.put(host, &report{
-			what:   "recording the inventory of host " + host,
-			record: func(tx *store.Tx) (err error) { out, err = recordAll(tx, host, process, m); return err },
+		r.said(host, s.Key(), &report{
+			what: "recording the inventory of host " + host,
+			record: func(tx *store.Tx) (err error) {
+				if out, err = recordAll(tx, host, process, m); err != nil {
+					return err
+				}
+				if err := tx.Describe(host, described(m.Host)); err != nil {
+					return err
+				}
+				return tx.SetReportedAt(host, at)
+			},
 			then: func() {
 				r.c.followed(out)
-				r.first(host, out)
+				r.first(s, out)
 				if m.Host.WorkspaceRootProblem == nil {
 					r.c.spawn(func() { r.c.policies.hasRoot(host) })
 				}
 			},
 		})
 	}
+}
+
+// described is what an agent says of its host as the data keep it.
+func described(h agentprotocol.Host) store.Described {
+	return store.Described{MenagerieVersion: h.MenagerieVersion, Architecture: h.Architecture, FreeBytes: h.FreeBytes}
 }
 
 // followed does what the settled names call for.
@@ -166,9 +206,16 @@ func (c *Controller) imported(name string) {
 
 // first applies, once the first inventory of a host is recorded in this controller, the
 // selection of each of its workspaces whose binding does not have it. A failed
-// attempt is not repeated until something else calls for it.
-func (r *reports) first(host string, names map[string]settled) {
+// attempt is not repeated until something else calls for it. An inventory that is recorded
+// once its session is over is not the first: the next one is, of whichever agent has the
+// host then.
+func (r *reports) first(s *agentsession.Session, names map[string]settled) {
+	host := s.Host()
 	r.mu.Lock()
+	if s.Over() {
+		r.mu.Unlock()
+		return
+	}
 	again := r.inventoried[host]
 	r.inventoried[host] = true
 	close(r.arrived)
@@ -211,6 +258,13 @@ func (r *reports) first(host string, names map[string]settled) {
 	for _, name := range unapplied {
 		r.c.policies.want(name, nil)
 	}
+}
+
+// forget has the next inventory of a host be its first, once its sessions have ended.
+func (r *reports) forget(host string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inventoried, host)
 }
 
 // AwaitInventory waits until the first inventory of a host is recorded, ctx ends or the
@@ -257,13 +311,23 @@ func (c *Controller) strand(hello agentprotocol.Hello, host string) {
 // elsewhere. A refusal is recorded too, so that a repetition is answered as the first was.
 func (c *Controller) recordBackupRepository(ctx context.Context, s *agentsession.Session, p agentprotocol.RecordBackupRepository) (none agentprotocol.RecordBackupRepositoryResult, err error) {
 	var refusal *agentprotocol.Error
+	var speaks bool
 	if err := retry.Until(ctx, c.logged("recording the backup repository of workspace "+p.Workspace), func(ctx context.Context) error {
 		return c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
+			if speaks, err = tx.Speaks(s.Host(), s.Key()); err != nil || !speaks {
+				return err
+			}
 			refusal, err = recordRepository(tx, s.Host(), s.Hello().ProcessID, p)
 			return err
 		})
 	}); err != nil {
 		return none, err
+	}
+	if !speaks {
+		// Nothing is recorded, neither a repository nor a refusal, so there is no answer. Its
+		// session ends now.
+		<-ctx.Done()
+		return none, ctx.Err()
 	}
 	if refusal != nil {
 		return none, refusal

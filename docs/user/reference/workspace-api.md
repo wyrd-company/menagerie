@@ -438,6 +438,90 @@ Responses:
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `503` | A connected host did not answer the credential request in time. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
+## Other
+
+### `GET /api/hosts`
+
+**The hosts, connected or not, and the keys of agents that wait for an approval.**
+
+Operation ID: `listHosts`. Authentication: [`session`](#session).
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `200` | Both lists are in the order of the hosts' names. No host is asked for this: each is as it last reported, and what it has never said is null. | `application/json` | object |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
+### `DELETE /api/hosts/{name}`
+
+**Remove a host that has no workspace, connected or not. Its key is unknown then, as before its approval.**
+
+Operation ID: `removeHost`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Removed, or no host has the name. |  |  |
+| `409` | `host-in-use`: the host has a workspace, one that is being created included, or it is the controller's own. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
+### `POST /api/hosts/{name}/approvals`
+
+**Approve a pending key for the host's name. When a host has the name, the key replaces the one that it had, and the host keeps its workspaces.**
+
+Operation ID: `approveHost`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+
+Request body (required):
+
+| Content type | Schema |
+| --- | --- |
+| `application/json` | object |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Approved, or the host has the key already. |  |  |
+| `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `404` | `unknown-host`: no such key is pending for the name. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `409` | `host-in-use`: the name is that of the controller's own host, which has no key. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
+### `DELETE /api/hosts/{name}/approvals/{fingerprint}`
+
+**Reject a pending key. An agent that goes on dialing with it is pending again within a minute.**
+
+Operation ID: `rejectHost`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+| `fingerprint` | path | Yes | string |  | The key's fingerprint, percent-encoded, because it can have a slash. |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Rejected, or the key was not pending. |  |  |
+| `404` | `unknown-host`: the key is not pending, because it is approved for the host. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
 ## Jobs
 
 ### `GET /api/jobs`
@@ -912,6 +996,43 @@ Type: object.
 | `hooks[].success` | boolean |  |  | Yes |  |
 | `conflicts` | array of string |  |  | Yes |  |
 
+### `Host` schema
+
+Type: object.
+
+| Field | Type | Accepted values | Default | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | string |  |  | Yes |  |
+| `fingerprint` | string or null |  |  | Yes | The SHA256 fingerprint of the key that is approved for the host, null for the controller's own host, which needs none. |
+| `connected` | boolean |  |  | Yes |  |
+| `reportedAt` | string or null |  |  | Yes | When the host last reported what it has, by the controller's clock. |
+| `updateNeeded` | boolean |  |  | Yes | The host's agent speaks another version of the protocol than the controller, so it is not connected. Its workspaces run and are backed up. |
+| `menagerieVersion` | string or null |  |  | Yes |  |
+| `architecture` | string or null | Examples: `amd64`, `arm64` |  | Yes |  |
+| `freeBytes` | integer or null |  |  | Yes | The free space of the workspace root's file system. |
+| `credentials` | null or object |  |  | Yes | What the host offers, as it last answered. It is null after the controller started, or once another key was approved for the host, until the host has connected. |
+| `credentials.githubApps` | array of object |  |  | Yes |  |
+| `credentials.githubApps[].name` | string |  |  | Yes |  |
+| `credentials.githubApps[].server` | string |  |  | Yes |  |
+| `credentials.sshKeys` | array of object |  |  | Yes |  |
+| `credentials.sshKeys[].name` | string |  |  | Yes |  |
+| `credentials.sshKeys[].fingerprint` | string |  |  | Yes |  |
+| `credentials.sshKeys[].publicKey` | string |  |  | Yes |  |
+| `credentials.sshAgent` | string or null |  |  | Yes | Why the host could not list its SSH keys, or null. |
+| `workspaces` | array of string |  |  | Yes | The names of its workspaces, those that are being created there included. |
+| `nameTaken` | array of string |  |  | Yes | The names of its folders whose name a workspace of another host has. They are left as they are, and are neither committed nor backed up. |
+
+### `PendingHost` schema
+
+Type: object.
+
+| Field | Type | Accepted values | Default | Required | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | string |  |  | Yes | The name that the agent gives its host. |
+| `fingerprint` | string |  |  | Yes | The SHA256 fingerprint of its key. The agent's log has the same one. |
+| `address` | string |  |  | Yes | Where the agent last dialed from. |
+| `replaces` | boolean |  |  | Yes | A host has the name. An approval replaces its key, and gives its workspaces to this agent. |
+
 ### `ErrorEnvelope` schema
 
 Type: object.
@@ -919,7 +1040,7 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `error` | object |  |  | Yes |  |
-| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `internal-error` |  | Yes |  |
+| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `unknown-host`, `host-in-use`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `internal-error` |  | Yes |  |
 | `error.message` | string |  |  | Yes |  |
 | `error.activeJobId` | string |  |  | No | Present with workspace-busy, when that job can be opened. |
 | `error.check` | string | `address`, `fetch`, `version`, `read`, `definition`, `url`, `credential`, `write` |  | No | Present with template-check-failed and backup-repository-check-failed: the first registration check that failed. A template's are address, credential, fetch, version, read and definition; a backup repository's are url, credential and write. |

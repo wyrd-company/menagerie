@@ -30,6 +30,9 @@ description: >-
   which the workspace service runs an upgrade's hooks.
 
 
+  Optional `agents` lets the agents of other hosts connect. `listen`, required in the section, is the address and port of the SSH listener for them, such as `:8022`. Absent, nothing listens, and the only host is that of the agent in the same process. An agent that connects is pending until a manager approves its key, so the address is all there is to configure. The controller's host key, whose fingerprint an agent's configuration names, is made at the first start, with or without the section, in `/var/lib/menagerie/state/controller-key`, for its owner alone. A start that finds a file there that it cannot read, or that holds no key, stops and names the file: a new key in its place would keep every agent out. The port is not for the public internet.
+
+
   Optional `runner-image`, at the top level, is a Docker image reference
   such as `alpine:3.22`. Template hooks and `initializeCommand` run in
   throwaway containers of a runner image: a registered template's hooks in
@@ -274,7 +277,7 @@ validation-criteria: >-
   `commit` limit, and check that no error of those fields quotes the
   value given. They parse `template-versions`, apply its default when it
   is absent, and refuse an empty, missing, malformed or zero `every` and
-  an unknown member without quoting the value given. They parse `github-app` with its default server and name, and
+  an unknown member without quoting the value given. They parse `agents` and refuse one without an address, a port or a known member. They parse `github-app` with its default server and name, and
   `github-apps` in order, refuse both together, an App of `github-apps`
   with no name and a name given twice, and check that no error of either
   key quotes the value given.
@@ -282,6 +285,6 @@ validation-criteria: >-
   The `templateservice` tagged `TestAHiddenPasswordReachesNoChannel` checks that registration refuses an address containing a password and that the password appears in no reply, data, log or Git request.
   `go test ./backend/cmd/menagerie/` checks that startup refuses the removed `templates` key and tells the operator to remove it because templates are registered in the web interface. It checks that `local-env` reaches the
   devcontainer runtime, that `job-limits` reach the agent's jobs and
-  `alerts` the controller, that `github-app` gives backups on its server a write token
+  `alerts` the controller, that an agent of another host is listed as pending where `agents.listen` says and that nothing listens without it, that `github-app` gives backups on its server a write token
   and the hook runner socket's credential route read tokens, and that
   every App of `github-apps` is composed in order.

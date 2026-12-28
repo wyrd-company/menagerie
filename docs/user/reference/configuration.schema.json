@@ -21,6 +21,24 @@
       "default": ":8080",
       "description": "HTTP listen address of the workspace service."
     },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "listen"
+      ],
+      "description": "Lets agents on other hosts connect. Absent, no other host can.",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "pattern": ":[0-9]{1,5}$",
+          "examples": [
+            ":8022"
+          ],
+          "description": "Address and port of the SSH listener for agents. An agent works only once a manager has approved its key. Do not expose the port to the public internet."
+        }
+      }
+    },
     "workspace-root": {
       "type": "string",
       "pattern": "^/.",

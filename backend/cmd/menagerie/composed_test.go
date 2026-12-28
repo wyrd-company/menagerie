@@ -81,7 +81,8 @@ func compose(t *testing.T, c composition) (*api.Server, *controller.Controller) 
 			t.Logf(format, args...)
 		}
 	}
-	hosts, disconnect, err := connectAgent(c.ctx, name, controllerOptions(c.cfg, c.data, c.webhook), agent.Options{
+	process, exit := context.WithCancel(c.ctx)
+	hosts, disconnect, err := connectAgent(process, name, controllerOptions(c.cfg, c.data, c.webhook), agent.Options{
 		Host: func() agentprotocol.Host { return host(c.cfg, c.root) }, HostRequests: requests,
 		Data: c.held, Records: records, Binding: steps.Binding,
 		Jobs: c.jobs, Operations: operations, Interviews: interviews, Logf: logf,
@@ -89,7 +90,8 @@ func compose(t *testing.T, c composition) (*api.Server, *controller.Controller) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(disconnect)
+	// Its process ends too, so that no look of it goes on for ever.
+	t.Cleanup(func() { disconnect(); exit() })
 	versions := &registry.Registry{Data: c.data, Hosts: hosts}
 	return newServer(c.cfg, c.data, hosts, versions), hosts
 }

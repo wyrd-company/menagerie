@@ -38,13 +38,17 @@ func (t *Tx) revision() (revision int64, err error) {
 // Assign stores a document of the controller in place of the one before, and returns
 // the workspaces to look at again: those that it assigns for the first time, and those
 // whose folder is another workspace now, or not the one it says. A revision that is not
-// above the stored one changes nothing. process is this process of the agent: what an
+// above the stored one changes nothing. The first document of a database that is made anew also
+// says which folders have to be there. process is this process of the agent: what an
 // earlier one asked the controller to record is decided by a document that comes after
 // it, and what this one asks is decided by the answer.
 func (s *Store) Assign(ctx context.Context, revision int64, assignments []agentprotocol.Assignment, process string) (stored int64, added []string, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		added = nil
 		if stored, err = t.revision(); err != nil || revision <= stored {
+			return err
+		}
+		if err := t.tell(assignments); err != nil {
 			return err
 		}
 		before := map[string]string{}

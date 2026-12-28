@@ -9,8 +9,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
@@ -42,6 +45,8 @@ type Alerts interface {
 type Options struct {
 	// Version is Menagerie's version, which the agents are told.
 	Version string
+	// HostKey is the key that agents on other hosts pin. Serve needs it.
+	HostKey ssh.Signer
 	// Data is what managers decided and what the hosts last reported. The controller
 	// watches it.
 	Data *store.Store
@@ -60,6 +65,8 @@ type Controller struct {
 	opts     Options
 	sessions *agentsession.Controller
 
+	enrollment enrollment
+
 	credentialsMu   sync.Mutex
 	lastCredentials map[string]agentprotocol.CredentialsResult
 	// requests has the function of each kind of request an agent makes.
@@ -76,9 +83,11 @@ type Controller struct {
 	mu sync.Mutex
 	// arrived is closed, and replaced, when a session has opened.
 	arrived chan struct{}
-	// hosts are those whose session is there.
-	hosts map[string]*presence
-	jobs  map[string]*Job
+	// hosts are those whose session is there, and removed those that were removed and have
+	// had no session since.
+	hosts   map[string]*presence
+	removed map[string]bool
+	jobs    map[string]*Job
 	// raised are the alerts that this controller has raised and those that the data
 	// had a record of when it started, because nobody else writes them. None is
 	// taken out while the controller runs: a result that is held raises its alert
@@ -93,6 +102,8 @@ type Controller struct {
 	// known for its error, and what it returns once it is known: a test's hook, nil
 	// otherwise.
 	looking func(workspace string) (found func(), err error)
+	// beginning is called as a session is set up: a test's hook, nil otherwise.
+	beginning func()
 }
 
 // jobOf is a job of a host.
@@ -105,7 +116,7 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 		opts.Logf = func(string, ...any) {}
 	}
 	c := &Controller{ctx: ctx, opts: opts, requests: agentsession.Requests{}, lastCredentials: map[string]agentprotocol.CredentialsResult{},
-		arrived: make(chan struct{}), hosts: map[string]*presence{}, jobs: map[string]*Job{}, raised: map[store.Alert]bool{}, recorded: map[jobOf]bool{}}
+		arrived: make(chan struct{}), hosts: map[string]*presence{}, removed: map[string]bool{}, jobs: map[string]*Job{}, raised: map[store.Alert]bool{}, recorded: map[jobOf]bool{}}
 	sent, err := opts.Data.Alerts(ctx)
 	if err != nil {
 		return nil, err
@@ -131,7 +142,7 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 	// Each kind of request gets its function here.
 	agentsession.Answers(c.requests, c.recordBackupRepository)
 	c.sessions = agentsession.NewController(ctx, agentsession.ControllerOptions{
-		Version: opts.Version,
+		Version: opts.Version, HostKey: opts.HostKey, Approved: c.approved, ProtocolDiffers: c.protocolDiffers,
 		Handler: agentsession.Handler{
 			Starting: c.starting,
 			Started:  c.started,
@@ -146,6 +157,10 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 
 // Pipe reaches the controller for the agent in this process, which is on host.
 func (c *Controller) Pipe(host string) agentsession.Dial { return c.sessions.Pipe(host) }
+
+// Serve accepts agents on other hosts until the Controller's context ends, and closes the
+// listener then. Its error is that of a listener that fails before.
+func (c *Controller) Serve(listener net.Listener) error { return c.sessions.Serve(listener) }
 
 // Wait waits, after the Controller's context ended, until every session has and
 // nothing but the record of an alert uses the data any more.
@@ -171,12 +186,18 @@ func (c *Controller) spawn(f func()) bool {
 // AwaitHost waits until a session of host is open, ctx ends or the controller
 // stops, which is ErrOffline.
 func (c *Controller) AwaitHost(ctx context.Context, host string) error {
-	_, err := c.await(ctx, host)
+	_, err := c.await(ctx, host, nil)
 	return err
 }
 
-func (c *Controller) await(ctx context.Context, host string) (*agentsession.Session, error) {
+// await is AwaitHost, and ends with ErrOffline too once left is closed.
+func (c *Controller) await(ctx context.Context, host string, left <-chan struct{}) (*agentsession.Session, error) {
 	for {
+		select {
+		case <-left:
+			return nil, ErrOffline
+		default:
+		}
 		c.mu.Lock()
 		arrived := c.arrived
 		c.mu.Unlock()
@@ -185,6 +206,7 @@ func (c *Controller) await(ctx context.Context, host string) (*agentsession.Sess
 		}
 		select {
 		case <-arrived:
+		case <-left:
 		case <-c.ctx.Done():
 			return nil, ErrOffline
 		case <-ctx.Done():
@@ -196,7 +218,8 @@ func (c *Controller) await(ctx context.Context, host string) (*agentsession.Sess
 // Ask makes a request of a host's agent that is no job, once. A refusal is an
 // *agentprotocol.Error. ErrOffline means that no session of the host is open, or
 // that the one that was ended first, which leaves the outcome unknown: a
-// manager asks again.
+// manager asks again. What is stored with ctx afterwards relies on the answer; see
+// store.Relying.
 func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string, params agentprotocol.ParamsFor[R]) (R, error) {
 	var none R
 	s, ok := c.sessions.Session(host)
@@ -207,6 +230,7 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 	if errors.Is(err, agentsession.ErrEnded) {
 		return none, ErrOffline
 	}
+	store.Rely(ctx, host, s.Key())
 	return result, err
 }
 
@@ -214,6 +238,9 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 // process of the agent are gone, and of the others it says how far they are.
 func (c *Controller) starting(s *agentsession.Session) {
 	host, hello := s.Host(), s.Hello()
+	if c.beginning != nil {
+		c.beginning()
+	}
 	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{})}
 	p.isAssigned = sync.OnceFunc(func() { close(p.assigned) })
 	for _, job := range hello.Jobs {
@@ -223,7 +250,14 @@ func (c *Controller) starting(s *agentsession.Session) {
 	// whoever puts it there does.
 	c.mu.Lock()
 	c.hosts[host] = p
+	if !s.Over() {
+		delete(c.removed, host)
+	}
 	c.mu.Unlock()
+	c.reports.said(host, s.Key(), &report{
+		what:   "recording what host " + host + " is",
+		record: func(tx *store.Tx) error { return tx.Describe(host, described(hello.Host)) },
+	})
 	for _, job := range c.those(func(job *Job) bool { return job.host == host && job.process != p.process }) {
 		c.happen(job, happened{h: restarts})
 	}
@@ -249,6 +283,8 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	_ = c.assign(ctx, s)
 	p.isAssigned()
 	c.spawn(func() { c.keepAssigned(ctx, s, p.assigner) })
+	// The hosts are shown with the credentials that they offer. Whoever needs them asks again.
+	c.spawn(func() { _, _ = c.readCredentials(ctx, s) })
 	for _, named := range s.Hello().Jobs {
 		job, ok := c.job(named.JobID)
 		if !ok || job.host != s.Host() {
@@ -265,7 +301,7 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	// No later controller gets the events of a job of an earlier process, so nobody misses
 	// the records of its alerts. This one remembers them. What this session has recorded
 	// by now is of the process that is there.
-	if err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Hello().ProcessID); err != nil && ctx.Err() == nil {
+	if err := c.opts.Data.KeepJobs(ctx, s.Host(), s.Key(), s.Hello().ProcessID); err != nil && ctx.Err() == nil {
 		c.opts.Logf("menagerie: forgetting the records of the alerts of host %s's earlier jobs: %v", s.Host(), err)
 	}
 	c.policies.tryOn(ctx, s.Host())
@@ -284,7 +320,7 @@ func (c *Controller) received(ctx context.Context, s *agentsession.Session, repo
 		}
 		c.tell(ctx, s.Host(), s.Hello().ProcessID, m.JobID, m.Workspace, x)
 	default:
-		c.reports.received(s.Host(), s.Hello().ProcessID, report)
+		c.reports.received(s, report)
 	}
 }
 
@@ -331,14 +367,14 @@ func (c *Controller) find(ctx context.Context, host, process, id, workspace stri
 }
 
 // enter is the job in the list with this ID, or a new one of a workspace of host,
-// unless another process of its agent has connected.
+// unless another process of its agent has connected, or the host was removed.
 func (c *Controller) enter(host, process, id, workspace string) *Job {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if job := c.jobs[id]; job != nil {
 		return job
 	}
-	if p := c.hosts[host]; p != nil && p.process != process {
+	if p := c.hosts[host]; p != nil && p.process != process || c.removed[host] {
 		return nil
 	}
 	job := c.newJob(id, workspace, host, process)
@@ -381,6 +417,7 @@ func (c *Controller) list(job *Job) {
 // forget leaves a job, whose lock is held.
 func (c *Controller) forget(job *Job) {
 	job.forgotten = true
+	close(job.left)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.jobs[job.id] == job {

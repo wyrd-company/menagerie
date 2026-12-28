@@ -110,6 +110,15 @@
 //	restarts                       cancelled   ended       done            released  -             tried      -
 //	restarts                       unanswered  ended       not waiting     kept      -             tried      -
 //	restarts                       ended       ended       -               kept      -             tried      -
+//	its host is removed            chosen      gone        offline        -         done          -          -
+//	its host is removed            sent        gone        offline        -         done          -          -
+//	its host is removed            told        gone        no ID          -         -             -          -
+//	its host is removed            told-ended  gone        no ID          -         -             -          -
+//	its host is removed            shown       gone        -              -         -             -          -
+//	its host is removed            cancelling  gone        offline        -         -             -          -
+//	its host is removed            cancelled   gone        offline        -         -             -          -
+//	its host is removed            unanswered  ended       not waiting    -         -             -          -
+//	its host is removed            ended       ended       -              -         -             -          -
 //	its first event                gone        shown       -               kept      -             -          -
 //	its first event                sent        shown       the job         kept      done          -          -
 //	its first event                told        shown       the job's ID    kept      -             -          -
@@ -207,7 +216,8 @@
 // good or because another job has the workspace, or its assignment is out of date,
 // or it says that the job started. The connection is cut. The agent's process
 // returns, and its hello names the job as running, or as ended, or does not name
-// it. The agent restarts, so another process of it connects. An event comes: the
+// it. The agent restarts, so another process of it connects. A manager removes the
+// host. An event comes: the
 // first, the one whose number follows the last, which can be the result of a job
 // that ended as a cancelled one does, succeeded or failed, or any other. The job has
 // run for longer than someone wants to hear of. A manager answers the job's
@@ -231,6 +241,128 @@
 //
 // A job that restarts ends has failed as agent-restarted, unless its agent said
 // before that it had cancelled it: then it has ended, as it would have.
+//
+// A host can be removed only while it has no workspace. A job can be there still whose
+// workspace has gone: the delete of the last one, of which only the end has not come. No
+// session of the host brings that any more. A job that stayed would run for ever, and
+// would be shown for a workspace that gets the name on another host. So the controller
+// forgets every job of the host that has not ended, as when it stops, and whoever watches
+// one hears that nothing follows. A host that is approved again is one that the controller
+// hears of for the first time, and its hello brings its jobs back.
+//
+// # The keys of the hosts
+//
+// An agent on another host is known by its key and by the name that it dials with, and its
+// key is approved for that name. For the name the key is in one of these states:
+//
+//   - unknown: the controller does not know it.
+//   - pending: its agent has dialed, and no manager has decided. It is in the list that
+//     managers see, and only there. A session does not begin.
+//   - approved: it is the key of the host that has the name. A host has one key.
+//
+// The name is that of nobody, of the host with this key, which is its host in the table, of
+// another host, which has another key, or of the own host: the one of the agent in the
+// controller's own process, which has no key and is known by a mark. A key can be approved
+// for one name and pending for another. The table says what becomes of the two. Each row is
+// decided in enroll, in the transaction that stores it, while nobody else decides anything of
+// a key or a host. A session ends once that is stored, so that whoever dials meanwhile is
+// refused by the data.
+//
+//	What happens                       The name is   The key is  Then it is    And the key  A manager gets  A session ends
+//	it dials                           nobody        unknown     nobody        pending      -               -
+//	it dials                           nobody        pending     nobody        pending      -               -
+//	it dials                           another       unknown     another       pending      -               -
+//	it dials                           another       pending     another       pending      -               -
+//	it dials                           its host      approved    its host      approved     -               -
+//	it dials                           the own host  unknown     the own host  pending      -               -
+//	it dials                           the own host  pending     the own host  pending      -               -
+//	it is approved                     nobody        unknown     nobody        unknown      unknown key     -
+//	it is approved                     nobody        pending     its host      approved     done            -
+//	it is approved                     another       unknown     another       unknown      unknown key     -
+//	it is approved                     another       pending     its host      approved     done            replaced
+//	it is approved                     its host      approved    its host      approved     done            -
+//	it is approved                     the own host  unknown     the own host  unknown      unknown key     -
+//	it is approved                     the own host  pending     the own host  pending      in use          -
+//	it is rejected                     nobody        unknown     nobody        unknown      done            -
+//	it is rejected                     nobody        pending     nobody        unknown      done            -
+//	it is rejected                     another       unknown     another       unknown      done            -
+//	it is rejected                     another       pending     another       unknown      done            -
+//	it is rejected                     its host      approved    its host      approved     unknown key     -
+//	it is rejected                     the own host  unknown     the own host  unknown      done            -
+//	it is rejected                     the own host  pending     the own host  unknown      done            -
+//	another key is approved            nobody        unknown     another       unknown      done            -
+//	another key is approved            nobody        pending     another       pending      done            -
+//	another key is approved            another       unknown     another       unknown      done            replaced
+//	another key is approved            another       pending     another       pending      done            replaced
+//	another key is approved            its host      approved    another       unknown      done            replaced
+//	another key is approved            the own host  unknown     the own host  unknown      in use          -
+//	another key is approved            the own host  pending     the own host  pending      in use          -
+//	the host is removed                nobody        unknown     nobody        unknown      done            -
+//	the host is removed                nobody        pending     nobody        pending      done            -
+//	the host is removed                another       unknown     nobody        unknown      done            host-removed
+//	the host is removed                another       pending     nobody        pending      done            host-removed
+//	the host is removed                its host      approved    nobody        unknown      done            host-removed
+//	the host is removed                the own host  unknown     the own host  unknown      in use          -
+//	the host is removed                the own host  pending     the own host  pending      in use          -
+//	it is to go, and has a workspace   another       unknown     another       unknown      in use          -
+//	it is to go, and has a workspace   another       pending     another       pending      in use          -
+//	it is to go, and has a workspace   its host      approved    its host      approved     in use          -
+//	too many keys dial after it        nobody        unknown     nobody        unknown      -               -
+//	too many keys dial after it        nobody        pending     nobody        unknown      -               -
+//	too many keys dial after it        another       unknown     another       unknown      -               -
+//	too many keys dial after it        another       pending     another       unknown      -               -
+//	too many keys dial after it        its host      approved    its host      approved     -               -
+//	too many keys dial after it        the own host  unknown     the own host  unknown      -               -
+//	too many keys dial after it        the own host  pending     the own host  unknown      -               -
+//	the controller restarts            nobody        unknown     nobody        unknown      -               -
+//	the controller restarts            nobody        pending     nobody        unknown      -               -
+//	the controller restarts            another       unknown     another       unknown      -               -
+//	the controller restarts            another       pending     another       unknown      -               -
+//	the controller restarts            its host      approved    its host      approved     -               -
+//	the controller restarts            the own host  unknown     the own host  unknown      -               -
+//	the controller restarts            the own host  pending     the own host  unknown      -               -
+//
+// A request that is repeated changes nothing and gets the same answer, also when nobody
+// heard the first. So an approval is done for the key that the host has, a rejection for a
+// key that is not pending, and a removal for a host that is not there. A key is approved
+// only by its fingerprint: when it is not in the list any more, nothing is approved, whatever
+// other key has the name.
+//
+// Anyone who reaches the port can offer a key. So the list is in memory, where nobody who is
+// not approved can write to the data, and has 256 keys at most. Then the one that dialed
+// longest ago goes, by the order of the dials. An agent that waits dials at least once a
+// minute, so it is in the list again soon, however many keys come once. A key that a
+// manager rejected is unknown again, as one that never dialed.
+//
+// # Who speaks for a host
+//
+// Only the agent with the key that the host has now does. The transaction that stores what
+// an agent said, or what follows from what it answered, looks whether its session's key is
+// still that one. What came before the key was retired and is not stored by then is dropped:
+// a report, an inventory, what the host is, the version of its protocol and a repository
+// that a job asked to record. An agent that begins a session has the records of its host's
+// earlier processes forgotten in the same way. A change that a manager asked for and that relies on an agent's
+// answer, such as the policies that its grant covers or the check of a repository, is refused
+// then; see store.Relying. What an agent says of a job is in memory alone, and goes with the
+// host. That a create has ended or was refused gives its name back whoever has the host by
+// then: the command was for that agent alone, and what the host has decides the rest.
+//
+// A key that is approved in place of another gets the host with all its workspaces. The
+// session of the agent before has ended when the one of the new agent begins, so its jobs are
+// those of an earlier process. The agent does not take its workspace root for the host's unless
+// it has one of these workspaces; its package says how.
+//
+// With the sessions of the agent before, whether its key was replaced or the host removed,
+// the controller forgets what it has of that agent in memory: the credentials that it last
+// answered, and that its inventory came. The next agent of the host is asked for its
+// credentials as any other, and its inventory is the host's first, which applies the policies
+// again. An answer or an inventory of an ended session that is recorded after that brings
+// nothing back. When the host was removed, its jobs go too, and so does what is queued for a
+// workspace that no host has any more.
+//
+// The version of the protocol for which an agent was refused is recorded in the order of the
+// host's reports, for the key that it dialed with. A session takes it back, and so does another
+// key.
 //
 // # Whose a name is
 //

@@ -80,9 +80,12 @@ func TestANameIsTakenOnTheHostsThatDoNotHaveIt(t *testing.T) {
 			tx.SetReport("host-b", "unknown", Report{Silent: true}))
 	}))
 	for host, want := range map[string][]string{"host-a": nil, "host-b": {"alpha"}} {
-		if got, err := s.NamesTaken(ctx, host); err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s: %v, %v, not %v", host, got, err, want)
-		}
+		must(t, s.Update(ctx, func(tx *Tx) error {
+			if got, err := tx.NamesTaken(host); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%s: %v, %v, not %v", host, got, err, want)
+			}
+			return nil
+		}))
 	}
 }
 

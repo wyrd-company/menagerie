@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -144,6 +145,28 @@ func refuseChannels(channels <-chan ssh.NewChannel) {
 	}
 }
 
+// strangersLimit is how many connections can wait at a time for their agent to be
+// approved. Anyone who reaches the port can open one and say nothing on it.
+const strangersLimit = 64
+
+// meet counts a connection among the strangers until the returned function is called.
+// When there are too many, the one that came first is closed: an agent needs a moment to
+// say who it is, so a new one gets in however many connections say nothing.
+func (c *Controller) meet(tcp net.Conn) (met func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.strangers) == strangersLimit {
+		_ = c.strangers[0].Close()
+		c.strangers = slices.Delete(c.strangers, 0, 1)
+	}
+	c.strangers = append(c.strangers, tcp)
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.strangers = slices.DeleteFunc(c.strangers, func(other net.Conn) bool { return other == tcp })
+	}
+}
+
 // Serve accepts agents over SSH until the Controller's context ends, and
 // closes the listener then. It returns the error of a listener that fails
 // before.
@@ -202,6 +225,8 @@ func serverConfig(hostKey ssh.Signer) *ssh.ServerConfig {
 // accept lets an agent in and gives serve the bytes of its session. It returns
 // why an agent did not come so far.
 func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig, serve func(*life, Peer, io.ReadWriteCloser)) error {
+	met := c.meet(tcp)
+	defer met()
 	stop := closeUnless(c.ctx, tcp)
 	conn, channels, requests, err := ssh.NewServerConn(tcp, config)
 	stop()
@@ -222,6 +247,7 @@ func (c *Controller) accept(tcp net.Conn, config *ssh.ServerConfig, serve func(*
 	if err != nil {
 		return err
 	}
+	met()
 	serve(l, peer, sshLines{lines, conn})
 	return nil
 }

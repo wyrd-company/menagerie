@@ -619,6 +619,133 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+  /api/hosts:
+    get:
+      operationId: listHosts
+      summary: The hosts, connected or not, and the keys of agents that wait for an approval.
+      responses:
+        "200":
+          description: >-
+            Both lists are in the order of the hosts' names. No host is asked
+            for this: each is as it last reported, and what it has never said
+            is null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [controllerHostKey, hosts, pending]
+                additionalProperties: false
+                properties:
+                  controllerHostKey:
+                    type: string
+                    description: The SHA256 fingerprint of the controller's host key, which each agent's configuration names.
+                  hosts:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Host"
+                  pending:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PendingHost"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/hosts/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: removeHost
+      summary: >-
+        Remove a host that has no workspace, connected or not. Its key is
+        unknown then, as before its approval.
+      responses:
+        "204":
+          description: Removed, or no host has the name.
+        "409":
+          description: >-
+            `host-in-use`: the host has a workspace, one that is being created
+            included, or it is the controller's own.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/hosts/{name}/approvals:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: approveHost
+      summary: >-
+        Approve a pending key for the host's name. When a host has the name,
+        the key replaces the one that it had, and the host keeps its workspaces.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              additionalProperties: false
+              properties:
+                fingerprint:
+                  type: string
+                  description: The key's fingerprint as the list has it. Compare it with the one in the agent's log first.
+      responses:
+        "204":
+          description: Approved, or the host has the key already.
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          description: "`unknown-host`: no such key is pending for the name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "`host-in-use`: the name is that of the controller's own host, which has no key."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          $ref: "#/components/responses/Error"
+  /api/hosts/{name}/approvals/{fingerprint}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: fingerprint
+        in: path
+        required: true
+        description: The key's fingerprint, percent-encoded, because it can have a slash.
+        schema:
+          type: string
+    delete:
+      operationId: rejectHost
+      summary: >-
+        Reject a pending key. An agent that goes on dialing with it is pending
+        again within a minute.
+      responses:
+        "204":
+          description: Rejected, or the key was not pending.
+        "404":
+          description: "`unknown-host`: the key is not pending, because it is approved for the host."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          $ref: "#/components/responses/Error"
   /api/jobs:
     get:
       operationId: listJobs
@@ -1477,6 +1604,110 @@ components:
           type: array
           items:
             type: string
+    Host:
+      type: object
+      required:
+        - name
+        - fingerprint
+        - connected
+        - reportedAt
+        - updateNeeded
+        - menagerieVersion
+        - architecture
+        - freeBytes
+        - credentials
+        - workspaces
+        - nameTaken
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        fingerprint:
+          type: [string, "null"]
+          description: The SHA256 fingerprint of the key that is approved for the host, null for the controller's own host, which needs none.
+        connected:
+          type: boolean
+        reportedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the host last reported what it has, by the controller's clock.
+        updateNeeded:
+          type: boolean
+          description: The host's agent speaks another version of the protocol than the controller, so it is not connected. Its workspaces run and are backed up.
+        menagerieVersion:
+          type: [string, "null"]
+        architecture:
+          type: [string, "null"]
+          examples: [amd64, arm64]
+        freeBytes:
+          type: [integer, "null"]
+          format: int64
+          description: The free space of the workspace root's file system.
+        credentials:
+          description: >-
+            What the host offers, as it last answered. It is null after the
+            controller started, or once another key was approved for the host,
+            until the host has connected.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [githubApps, sshKeys, sshAgent]
+              additionalProperties: false
+              properties:
+                githubApps:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, server]
+                    additionalProperties: false
+                    properties:
+                      name:
+                        type: string
+                      server:
+                        type: string
+                sshKeys:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, fingerprint, publicKey]
+                    additionalProperties: false
+                    properties:
+                      name:
+                        type: string
+                      fingerprint:
+                        type: string
+                      publicKey:
+                        type: string
+                sshAgent:
+                  type: [string, "null"]
+                  description: Why the host could not list its SSH keys, or null.
+        workspaces:
+          type: array
+          description: The names of its workspaces, those that are being created there included.
+          items:
+            type: string
+        nameTaken:
+          type: array
+          description: The names of its folders whose name a workspace of another host has. They are left as they are, and are neither committed nor backed up.
+          items:
+            type: string
+    PendingHost:
+      type: object
+      required: [name, fingerprint, address, replaces]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: The name that the agent gives its host.
+        fingerprint:
+          type: string
+          description: The SHA256 fingerprint of its key. The agent's log has the same one.
+        address:
+          type: string
+          description: Where the agent last dialed from.
+        replaces:
+          type: boolean
+          description: A host has the name. An approval replaces its key, and gives its workspaces to this agent.
     ErrorEnvelope:
       type: object
       required: [error]
@@ -1513,6 +1744,8 @@ components:
                 - backup-repository-check-failed
                 - backup-repository-exists
                 - backup-repository-in-use
+                - unknown-host
+                - host-in-use
                 - template-not-registered
                 - version-not-newer
                 - upgrade-not-needed

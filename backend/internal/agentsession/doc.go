@@ -124,6 +124,17 @@
 //     must not wait. It is called with no lock of the session held, so it can take
 //     its caller's, as long as nobody holds those while waiting for the session.
 //
+// # Who reaches the port
+//
+// Anyone who reaches the agents' port can open connections and offer keys. Until its key is
+// approved, a connection is a stranger's. There are at most 64 of them at a time, and the
+// next one closes the one that came first, so connections that say nothing keep no agent out.
+// A stranger that says nothing is closed after 45 seconds.
+//
+// An agent whose session another connection of its host replaced waits before it dials again
+// as after a dial that failed: one second, and twice as long each time, up to a minute. Two
+// agents with one key therefore do not keep ending each other's session.
+//
 // # Requests whose reply is lost
 //
 // The session sends nothing again by itself. ErrEnded says that the outcome of a
