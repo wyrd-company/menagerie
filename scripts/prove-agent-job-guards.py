@@ -231,7 +231,7 @@ MUTANTS = [
     # What is chosen for a workspace is checked against its host's grant.
     ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
     ("a-create-asks-its-own-host", SELECTION, "s.grantedPolicies(ctx, req.Host)", "s.grantedPolicies(ctx, \"local\")", "TestACreateIsForTheHostThatItNames"),
-    ("a-create-needs-its-hosts-answer", SELECTION, "\tallowed, granted, err := s.grantedPolicies(ctx, req.Host)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", "\tallowed, granted, _ := s.grantedPolicies(ctx, req.Host)\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
+    ("a-create-needs-its-hosts-answer", SELECTION, "\tif err != nil {\n\t\treturn nil, err\n\t}\n\tif !granted && len(selected) > 0 {\n", "\tif !granted && len(selected) > 0 {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-create-needs-wyrwood-to-choose", SELECTION, "\tif !granted && len(selected) > 0 {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-saved-selection-needs-wyrwood", SELECTION, "\tif !granted {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-grant-that-cannot-be-read-is-unavailable", REFUSALS, "\t\"wyrwood-unavailable\":      http.StatusServiceUnavailable,\n", "", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
