@@ -1,17 +1,75 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, listCredentials, readTemplateAddress } from "../api/client.ts";
 import type { Credentials } from "../api/types.ts";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 
-/** The credentials a backup repository or a template can name, read once for a screen. */
-export function useCredentials() {
-  const [credentials, setCredentials] = useState<Credentials | null>(null);
+/** Show the catalog at once and only trust host restrictions from a read after the credential check. */
+export function useCredentialCatalog<T>(list: () => Promise<T>, loadOnMount = true) {
+  const [items, setItems] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [credentials, setCredentials] = useState<Credentials | null>(null);
+  const [credentialsError, setCredentialsError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const generation = useRef(0);
+  const presented = useRef(false);
+  const invalidate = useCallback(() => ++generation.current, []);
+  const load = useCallback(
+    ({ keepCatalog = false } = {}) => {
+      const current = invalidate();
+      let verified = false;
+      void Promise.resolve().then(() => {
+        if (current === generation.current) setChecking(true);
+      });
+      const initial =
+        keepCatalog && presented.current
+          ? Promise.resolve()
+          : list().then(
+              (value) => {
+                if (current !== generation.current || verified) return;
+                presented.current = true;
+                setItems(value);
+                setCredentials(null);
+                setError(null);
+              },
+              (e: unknown) => {
+                if (current === generation.current && !verified) setError(message(e));
+              },
+            );
+      const refresh = listCredentials()
+        .then(async (checked) => {
+          if (current !== generation.current) return;
+          const value = await list();
+          if (current !== generation.current) return;
+          presented.current = true;
+          verified = true;
+          setItems(value);
+          setCredentials(checked);
+          setCredentialsError(null);
+          setError(null);
+        })
+        .catch((e: unknown) => {
+          if (current !== generation.current) return;
+          setCredentialsError(message(e));
+        })
+        .finally(() => {
+          if (current === generation.current) setChecking(false);
+        });
+      return Promise.all([initial, refresh]);
+    },
+    [list, invalidate],
+  );
   useEffect(() => {
-    listCredentials().then(setCredentials, (e: unknown) => setError(message(e)));
-  }, []);
-  return { credentials, error };
+    if (loadOnMount) void load();
+    return () => {
+      invalidate();
+    };
+  }, [load, loadOnMount, invalidate]);
+  return { items, setItems, error, credentials, credentialsError, checking, load };
+}
+
+export function hostsLackingCredential(names: string[], credentials: Credentials | null) {
+  return credentials ? names.filter((name) => !credentials.unavailableOn.includes(name)) : [];
 }
 
 /** How long typing pauses before an address is read. */

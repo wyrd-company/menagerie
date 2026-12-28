@@ -1,21 +1,16 @@
 # Menagerie web UI
 
-The browser UI of the workspace service: the workspace list, the create
-interview and the upgrade interview. It is a React and TypeScript single-page
-app built with Vite. The Go workspace service serves the build and owns every
-route under `/api` and `/auth`; the UI holds no state of its own besides the
-current interview session. The workspace list also applies a reviewed backup
-branch and follows commit jobs. Job consoles show elapsed time and configured
-time limits.
+The workspace service serves this React and TypeScript app and owns every route under `/api` and `/auth`. The browser remembers the workspace list view. The service keeps the workspaces, their jobs and the interview documents.
 
 ## Screens
 
-| Path                          | Screen                                                                         |
-| ----------------------------- | ------------------------------------------------------------------------------ |
-| `/`                           | Every workspace folder, its container state and its job; start, stop, rebuild. |
-| `/create`                     | Choose an approved template and a workspace name, then answer the interview.   |
-| `/workspaces/{name}/upgrade`  | Choose the template version, then answer the questions the upgrade asks.       |
-| any of these with `?job={id}` | The same screen following that job's events.                                   |
+| Path                               | Screen                                                                                                                                        |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                                | Every workspace, its container state and its job. With several hosts, switch between host groups and an alphabetical list with a host filter. |
+| `/hosts`                           | See each host, approve pending keys, set up new hosts, and review takeovers.                                                                  |
+| `/create`                          | Choose the host when there is more than one, choose a template and a backup repository, name the workspace, and answer the interview.         |
+| `/workspaces/{name}/upgrade`       | Choose the template version, then answer its interview.                                                                                       |
+| A workspace route with `?job={id}` | Follow that job's events.                                                                                                                     |
 
 ## Contracts
 

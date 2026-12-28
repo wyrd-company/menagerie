@@ -14,7 +14,7 @@ require (
 	github.com/openbao/openbao/api/v2 v2.7.1
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/wyrd-company/devcontainer-builder v0.5.0
-	github.com/wyrd-company/wyrwood v0.7.3
+	github.com/wyrd-company/wyrwood v0.7.4
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.38.0

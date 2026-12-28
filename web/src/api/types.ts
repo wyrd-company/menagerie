@@ -11,6 +11,78 @@ export interface ActiveJob {
   state: string;
 }
 
+export interface Hosts {
+  controllerHostKey: string;
+  hosts: Host[];
+  pending: PendingHost[];
+}
+
+export interface Host {
+  name: string;
+  fingerprint: string | null;
+  connected: boolean;
+  reportedAt: string | null;
+  updateNeeded: boolean;
+  menagerieVersion: string | null;
+  architecture: string | null;
+  freeBytes: number | null;
+  credentials: {
+    githubApps: Omit<GitHubAppChoice, "hosts">[];
+    sshKeys: Omit<SSHKeyChoice, "hosts">[];
+    sshAgent: string | null;
+  } | null;
+  workspaces: string[];
+  nameTaken: string[];
+  takeover: Takeover | null;
+}
+
+export interface TakeoverContents {
+  workspaces: string[];
+  templates: string[];
+  backupRepositories: string[];
+  policySettings: boolean;
+}
+
+export interface TakenName {
+  name: string;
+  host: string;
+}
+
+export type Takeover =
+  | {
+      state: "waiting";
+      offerId: string;
+      brings: TakeoverContents;
+      nameTaken: TakenName[];
+      confirmed: boolean;
+      lacksCredentials: {
+        kind: "template" | "backup-repository";
+        name: string;
+        credential: BackupCredential;
+      }[];
+      problem: string | null;
+    }
+  | (TakeoverContents & {
+      state: "done";
+      offerId: string;
+      at: string;
+      replaced: string[];
+      unfinishedCreates: string[];
+      nameTaken: TakenName[];
+      kept: {
+        kind: "template" | "backup-repository" | "policy-settings";
+        name: string;
+        message: string;
+      }[];
+    });
+
+export interface PendingHost {
+  name: string;
+  fingerprint: string;
+  address: string;
+  replaces: boolean;
+}
+
 export interface Workspace {
   name: string;
   host: { name: string; connected: boolean; reportedAt: string | null };
@@ -150,7 +222,8 @@ export type Operation =
   | "apply-branch"
   | "delete"
   | "apply-policies"
-  | "move-backup";
+  | "move-backup"
+  | "remove-copy";
 
 export interface ErrorBody {
   kind: string;

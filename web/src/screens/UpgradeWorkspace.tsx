@@ -1,3 +1,4 @@
+import { hostErrorMessage } from "../hosts/hostErrors.ts";
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, listTemplates, listWorkspaces, startJob } from "../api/client.ts";
 import type { Template, Workspace } from "../api/types.ts";
@@ -146,7 +147,11 @@ function StartUpgrade({ workspace }: { workspace: string }) {
       {error ? (
         <div className="notice notice-bad" role="alert">
           <p>
-            <span className="mono">{error.kind}</span> {error.message}
+            {hostErrorMessage(error.kind) ?? (
+              <>
+                <span className="mono">{error.kind}</span> {error.message}
+              </>
+            )}
           </p>
           {error.body?.activeJobId ? (
             <Link href={paths.list(error.body.activeJobId)}>Show the running job</Link>

@@ -66,7 +66,6 @@ for (const [name, message] of [
     await page.getByLabel("Workspace name").fill("sample-key-refused");
     await page.getByRole("button", { name: "Begin interview" }).click();
     const alert = page.getByRole("alert");
-    await expect(alert).toContainText("wyrwood-unavailable");
     await expect(alert).toContainText(message);
     await expect(page.getByLabel("Workspace name")).toHaveValue("sample-key-refused");
     await expect(page.getByRole("button", { name: "Begin interview" })).toBeEnabled();

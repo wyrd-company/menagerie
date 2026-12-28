@@ -225,7 +225,7 @@ test.describe("as a manager", () => {
     const jobId = jobs.jobs[0]!.jobId;
     await page.goto("/");
     const link = page
-      .getByRole("region", { name: "Jobs since Menagerie started" })
+      .getByRole("region", { name: "Recent jobs" })
       .locator(`a[href="/?job=${encodeURIComponent(jobId)}"]`);
     // The list's reads finish with the session, or they meet the 401 before the stream does.
     await expect(link).toBeVisible();

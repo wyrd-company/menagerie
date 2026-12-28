@@ -129,7 +129,8 @@ function stubApi(repositories: BackupRepository[], offered: Credentials = creden
         return Response.json({
           settings: { required: [], groups: [], revision: 0 },
           policies: [],
-          grant: true,
+          unavailableOn: [],
+          grant: { agents: [], policies: [], actions: [] },
         });
       return Response.json(
         { error: { kind: "not-found", message: "not stubbed" } },
@@ -315,9 +316,54 @@ it("removes only a repository no workspace backs up to", async () => {
 
 it("asks for a backup repository on create when several are registered", async () => {
   stubApi([used, idle]);
-  render(<CreateWorkspace jobId={null} />);
+  render(
+    <CreateWorkspace
+      jobId={null}
+      requestedHost={null}
+      hosts={{
+        data: {
+          controllerHostKey: "",
+          pending: [],
+          hosts: [
+            {
+              name: "local",
+              connected: true,
+              fingerprint: null,
+              architecture: null,
+              freeBytes: null,
+              reportedAt: null,
+              updateNeeded: false,
+              menagerieVersion: null,
+              credentials: null,
+              workspaces: [],
+              nameTaken: [],
+              takeover: null,
+            },
+          ],
+        },
+        error: null,
+        refresh: async () => {},
+      }}
+    />,
+  );
   expect(await screen.findByRole("radio", { name: /Client backups/ })).not.toBeChecked();
   expect(screen.getByRole("radio", { name: /Example backups/ })).not.toBeChecked();
   await userEvent.click(screen.getByRole("button", { name: "Begin interview" }));
   expect(await screen.findByText("Choose a backup repository.")).toBeInTheDocument();
+});
+
+it("reads credentials before showing missing credentials and names hosts that did not answer separately", async () => {
+  const calls = stubApi([{ ...used, unusableOn: ["away", "unanswered"] }], {
+    ...credentials,
+    unavailableOn: ["unanswered"],
+  });
+  render(<BackupRepositoriesScreen />);
+  expect(await screen.findByText("Missing credential on away.")).toBeVisible();
+  expect(screen.getByText("Did not answer the credential check: unanswered.")).toBeVisible();
+  expect(screen.queryByText("Missing credential on away, unanswered.")).not.toBeInTheDocument();
+  expect(calls.slice(0, 3).map((call) => call.path)).toEqual([
+    "/api/backup-repositories",
+    "/api/credentials",
+    "/api/backup-repositories",
+  ]);
 });
