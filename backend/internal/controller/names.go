@@ -136,6 +136,8 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 	case isBeingCreated:
 		from = creating
 	}
+	// gone is the workspace that had the name until now, by its ID.
+	gone := ""
 	if from != free {
 		report, found, err := tx.Report(on, name)
 		if err != nil {
@@ -150,7 +152,7 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 			if err := tx.RemoveWorkspace(name); err != nil {
 				return out, err
 			}
-			from = free
+			from, gone = free, id
 		case to == held && from == creating:
 			if err := tx.EndCreate(name); err != nil {
 				return out, err
@@ -177,7 +179,13 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 		return out, nil
 	}
 	found := reports[i]
-	if err := tx.AddWorkspace(name, found.Host); err != nil {
+	// It is the workspace that its host knows, also for a database that is put back later. The one
+	// that has just gone is over, whatever another host says of a folder that was copied with its ID.
+	known := found.WorkspaceID
+	if known == gone {
+		known = ""
+	}
+	if err := tx.AddFoundWorkspace(name, found.Host, known); err != nil {
 		return out, err
 	}
 	if len(found.BoundNames) > 0 {

@@ -760,3 +760,106 @@ func TestAWorkspaceThatIsFoundWhenItsNameGetsFreeBacksUpNowhere(t *testing.T) {
 		}
 	})
 }
+
+// TestAFoundWorkspaceIsTheOneThatItsHostKnows has a host report a folder with the ID that a
+// controller gave it earlier, whose data this one does not have. The workspace that is found keeps
+// that ID, unless this controller has a use of its own for it.
+func TestAFoundWorkspaceIsTheOneThatItsHostKnows(t *testing.T) {
+	known, copied, old := idOf("known"), idOf("copied"), idOf("old")
+	has := func(id string) agentprotocol.WorkspaceReport {
+		out := agentprotocol.ReportedWorkspace{Workspace: sample, State: "stopped"}
+		if id != "" {
+			out.WorkspaceID = &id
+		}
+		return agentprotocol.WorkspaceReport{Report: out}
+	}
+	gone := agentprotocol.WorkspaceReport{Report: agentprotocol.ReportedWorkspace{Workspace: sample, State: agentprotocol.StateNoFolder}}
+	for name, c := range map[string]struct {
+		// before is what this controller has, and happens what its hosts say.
+		before  func(r *rig)
+		happens func(r *rig, here, there *peer)
+		// on is the host that has the name then, and is its ID, "" for a new one.
+		on, is string
+	}{
+		"nobody has it":             {happens: func(_ *rig, here, _ *peer) { here.sends(has(known)) }, on: controllertest.Host, is: known},
+		"its host does not know it": {happens: func(_ *rig, here, _ *peer) { here.sends(has("")) }, on: controllertest.Host},
+		"another workspace has it": {before: func(r *rig) {
+			r.changes(func(tx *store.Tx) error { return tx.AddFoundWorkspace("another", otherHost, known) })
+		}, happens: func(_ *rig, here, _ *peer) { here.sends(has(known)) }, on: controllertest.Host},
+		"another host has a folder of the name": {happens: func(_ *rig, here, there *peer) {
+			here.sends(has(known))
+			there.sends(has(copied))
+		}, on: controllertest.Host, is: known},
+		"the name was another host's": {happens: func(_ *rig, here, there *peer) {
+			here.sends(has(known))
+			there.sends(has(copied))
+			here.sends(gone)
+		}, on: otherHost, is: copied},
+		"the name was another host's, whose data were copied": {happens: func(_ *rig, here, there *peer) {
+			here.sends(has(known))
+			there.sends(has(known))
+			here.sends(gone)
+		}, on: otherHost},
+		"the data are of an earlier one": {before: func(r *rig) {
+			r.changes(func(tx *store.Tx) error {
+				return errors.Join(tx.AddFoundWorkspace(sample, controllertest.Host, old), tx.SetWorkspaceBackupRepository(sample, r.backups))
+			})
+		}, happens: func(_ *rig, here, _ *peer) {
+			report := has(known)
+			report.Report.EndedWorkspaceID = &old
+			here.sends(report)
+		}, on: controllertest.Host, is: known},
+		"a create has the name until it fails": {happens: func(r *rig, here, _ *peer) {
+			asked := r.ask("create", sample)
+			_, a := next[agentprotocol.StartJob](here)
+			here.sends(has(known))
+			if exists, creating := here.assignedTo(), r.creating(sample); exists == known || !creating {
+				r.Errorf("while it is created it is %q, creating %t", exists, creating)
+			}
+			a.with(nil, &agentprotocol.Error{Kind: "workspace-exists", Message: "there is a folder"})
+			if s := <-asked; s.err == nil {
+				r.Error("the create began")
+			}
+		}, on: controllertest.Host, is: known},
+	} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				r.backups, r.several = r.repositories("old")[0].ID, true
+				peers := map[string]*peer{controllertest.Host: r.peerOn(controllertest.Host), otherHost: r.peerOn(otherHost)}
+				if c.before != nil {
+					c.before(r)
+				}
+				c.happens(r, peers[controllertest.Host], peers[otherHost])
+				synctest.Wait()
+				var on, id, backups string
+				r.changes(func(tx *store.Tx) (err error) {
+					if on, err = tx.Host(sample); err != nil {
+						return err
+					}
+					if id, err = tx.WorkspaceID(sample); err != nil {
+						return err
+					}
+					b, _, err := tx.WorkspaceBackupRepository(sample)
+					backups = b.ID
+					return err
+				})
+				if on != c.on || id == "" || c.is != "" && id != c.is || c.is == "" && slices.Contains([]string{known, copied, old}, id) {
+					r.Errorf("the workspace on %s is %q, not %q on %s", on, id, c.is, c.on)
+				}
+				if backups != "" {
+					r.Errorf("a workspace that was found backs up to %q", backups)
+				}
+				if got := peers[c.on].assignedTo(); got != id {
+					r.Errorf("its host is told that it is %q, not %q", got, id)
+				}
+			})
+		})
+	}
+}
+
+// creating says whether a create has the name.
+func (r *rig) creating(name string) (creating bool) {
+	r.Helper()
+	r.changes(func(tx *store.Tx) (err error) { _, creating, err = tx.Creating(name); return err })
+	return creating
+}

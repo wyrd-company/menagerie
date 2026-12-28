@@ -75,7 +75,15 @@ For a backup alone, run `docker compose up -d menagerie` and start any workspace
 
 ## Recover a lost database
 
-Stop the affected container and restore the volume from backup when possible. If you restore only a database, set aside the current file and any `-wal` and `-shm` files of that database before putting the backup in place. Match the original owner and mode before restarting. If you are also restoring the workspace root, finish restoring all workspace folders before starting the agent. Once the agent recognizes one workspace's Git repository, Menagerie can treat the workspaces still missing as deleted. Keep the volume and key files of the role you still have. Without an `agent.db` backup, keep the controller's data and let it send assignments to the agent again. Check which bindings and keys the agent could recover from the workspace definitions and containers.
+If the whole volume is lost, stop the affected container and restore the volume from backup. If only one database is lost, put back that one and keep the other, which is newer than its backup:
+
+1. Stop Menagerie.
+2. Set aside the current file of the lost database with any `-wal` and `-shm` files. Menagerie makes a new database when it starts without one, and `restart: unless-stopped` can start it before you do.
+3. Put the backup in place under the original name, with the original owner and mode. For a `menagerie.db` whose controller has agents on other hosts, follow [Recover an older controller database](#recover-an-older-controller-database) before you start Menagerie. Otherwise start it now.
+4. In **Workspaces**, check the backup repository of every workspace. One that shows **No backup repository** is not backed up: attach its repository with [**Move backups**](manage-backups.md#move-a-workspaces-backups).
+5. Verify a backup of each workspace. [Commit from inside the workspace](manage-workspaces.md#commit-from-inside-a-workspace) if its socket is enabled: that pushes the backup branch even without a change. Otherwise make a change and wait for the next scheduled commit if you use `auto-commit`. Check the workspace's branch on the Git server.
+
+If you are also restoring the workspace root, finish restoring all workspace folders before starting the agent. Once the agent recognizes one workspace's Git repository, Menagerie can treat the workspaces still missing as deleted. Keep the volume and key files of the role you still have. Without an `agent.db` backup, keep the controller's data and let it send assignments to the agent again. Check which bindings and keys the agent could recover from the workspace definitions and containers.
 
 ### Recover an older controller database
 

@@ -122,6 +122,7 @@ Download both [compose.yml](examples/compose.yml) and [config.yml](examples/conf
 | --- | --- |
 | Workspace root mounted at the same path on host and container | Devcontainers bind-mount their workspace folder through the host Docker daemon, so the host and container paths must match `workspace-root`. |
 | Workspace socket folder mounted at the same path on host and container | Each devcontainer mounts its own socket subfolder from `workspace-socket.folder`. Omit both the mount and config key to run without workspace sockets. |
+| Seccomp profiles that templates name, at the path in the template | Needed when a template's `securityOpt`, or `--security-opt` in its `runArgs`, names a profile file outside the workspace root (`seccomp=/path/to/profile.json`). Menagerie reads the file inside its own container and sends its content to Docker. On every workspace host, mount the file's folder read-only at that path and make the file readable by the workspace root's owner. |
 | `/var/run/docker.sock` | Allows the workspace service to manage devcontainers and throwaway containers for hooks and `initializeCommand`. |
 | Wyrwood consumer directory at `/run/wyrwood` | Provides `vault.sock` and `ssh-agent.sock` at `wyrwood-directory`. Use long-form `type: bind` with `create_host_path: false` so Docker never creates a missing directory as root. |
 | `SSH_AUTH_SOCK=/run/wyrwood/ssh-agent.sock` | Required when using an SSH Git identity; omit when using only GitHub Apps. |
