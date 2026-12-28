@@ -137,6 +137,8 @@ If you enabled `workspace-socket`, create its folder before the first start, own
 sudo install -d -m 0700 -o "$(stat -c %u /srv/menagerie/workspaces)" -g "$(stat -c %g /srv/menagerie/workspaces)" /srv/menagerie/sockets
 ```
 
+### Create and bind the workspace host container
+
 Create the Wyrwood consumer directory once, create the container, bind it in Wyrwood, and start it:
 
 ```sh

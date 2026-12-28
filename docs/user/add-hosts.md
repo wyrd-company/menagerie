@@ -44,7 +44,7 @@ For a host that already runs Menagerie, use [Join an existing install to a contr
 
 4. Set `controller.name` to a stable name before you start the agent. Without it Menagerie uses the name from Docker Engine. A name that belongs to an approved host makes this key a replacement for that host. Changing the name later makes a different host that needs its own approval.
 
-5. [Create the container, bind it in Wyrwood, and start it](install.md#prepare-the-host-and-start-menagerie). Read the fingerprint of the agent's key on the workspace host:
+5. [Create the container, bind it in Wyrwood, and start it](install.md#create-and-bind-the-workspace-host-container). Read the fingerprint of the agent's key on the workspace host:
 
    ```sh
    docker compose logs menagerie

@@ -25,7 +25,7 @@ A failed job displays its stable error `kind` and descriptive message at the end
 | `timed-out` | The job passed a configured [time limit](configure-operations.md#configure-job-time-limits-and-webhook-alerts). Any running hook container was killed and removed. Choose **Start** to reuse or **Rebuild** to recreate a half-built container. |
 | `host-prerequisites-missing` | The host lacks bind sources outside the workspace folder or Docker networks listed in `runArgs`. Create the listed prerequisites on the host, then choose **Start** to finish the create. |
 | `provisioning-invalid` | The `customizations.menagerie` block is invalid, lacks `--name` in `runArgs`, uses Compose, collides with another workspace's container name or Xolotl key, or violates workspace name rules. Fix the template or recreate under a valid name; see the [Provisioning declaration reference](reference/provisioning-declaration.md). |
-| `provisioning-unavailable` | Provisioning configuration lacks `wyrwood`, `xolotl`, or `xolotl.key-policy`, or Wyrwood could not be read. Update `config.yml`, restart Menagerie, and retry **Start** or **Delete**. |
+| `provisioning-unavailable` | Provisioning configuration lacks `wyrwood`, `xolotl`, or `xolotl.key-policy`, or Wyrwood could not be read. Update the workspace agent's `config.yml`, restart that agent, and retry **Start** or **Delete**. |
 | `binding-outside-grant` | Wyrwood refused to manage or remove a binding outside the operator key's grant. Widen the operator key's grant or remove the binding in Wyrwood, then retry **Start**, **Apply again**, or **Delete**. |
 | `policy-outside-grant` | A selected policy is outside the operator key's grant. Widen the grant in Wyrwood or remove the policy from the workspace's selection. |
 | `binding-changed` | Wyrwood reported concurrent edits to the binding across retries. Retry **Apply again** or **Start**. |
@@ -165,7 +165,7 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | `unknown-copy` | The host has no folder of that name that you can remove so: there is none, or its name is that of one of the host's own workspaces, which you delete instead. |
 | `host-in-use` | The host still has a workspace, or it is the host of the Menagerie that you are signed in to, which is neither removed nor replaced while that Menagerie also works on its workspaces. |
 | `host-unavailable` | No connected host could run the repository check. Follow the message to check the credential or retry when the host answers. |
-| `unauthenticated` | Missing or cleared session cookie (a Menagerie restart signs all users out). |
+| `unauthenticated` | Missing or cleared session cookie. Restarting the controller signs all users out. |
 | `cross-origin-request` | State-changing request failed `Sec-Fetch-Site` or `Origin` verification. |
 
 ### When a host is away

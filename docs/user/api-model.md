@@ -12,7 +12,7 @@ For endpoint-by-endpoint details, see the [Workspace HTTP API reference](referen
 
 Menagerie authenticates browser and API callers through OpenID Connect authorization code flow with PKCE (`S256`) at `/auth/login`, checking that the signed-in user belongs to the `menagerie_managers` group:
 
-- **Cookie names and lifetime:** With an `https://` `oidc.redirect-url`, the session cookie is `__Host-menagerie-session` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, session-scoped). With `http://`, it is `menagerie-session` without `Secure`. Sessions live only in memory, so restarting Menagerie signs every client out and returns `401 unauthenticated` until re-authenticated.
+- **Cookie names and lifetime:** With an `https://` `oidc.redirect-url`, the session cookie is `__Host-menagerie-session` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, session-scoped). With `http://`, it is `menagerie-session` without `Secure`. Sessions live only in the controller's memory, so restarting it signs every client out and returns `401 unauthenticated` until re-authenticated.
 - **Public routes:** Only `GET /healthz`, `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout`, and `GET /auth/signed-out` work without a session.
 - **Cross-origin protection:** All non-safe methods (`POST`, `PUT`, `PATCH`, `DELETE`) pass through `CrossOriginProtection`. Requests carrying `Sec-Fetch-Site` other than `same-origin`/`none`, or an `Origin` header whose host differs from `Host` (and is not the configured `oidc.redirect-url` origin), are rejected with `403 cross-origin-request`. Non-browser clients sending matching `Origin` and `Sec-Fetch-Site: same-origin` headers (or omitting both headers) are accepted.
 
