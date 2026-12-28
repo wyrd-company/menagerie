@@ -4,6 +4,7 @@ import type {
   BackupRepository,
   Credentials,
   ErrorBody,
+  Hosts,
   InterviewReply,
   Job,
   Operation,
@@ -90,6 +91,22 @@ async function errorFrom(response: Response): Promise<ApiError> {
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
   return (await (await request(path, init)).json()) as T;
+}
+
+export const listHosts = () => json<Hosts>("/api/hosts");
+
+const approvalsPath = (name: string) => `/api/hosts/${encodeURIComponent(name)}/approvals`;
+
+export async function approveHost(name: string, fingerprint: string): Promise<void> {
+  await request(approvalsPath(name), { method: "POST", body: JSON.stringify({ fingerprint }) });
+}
+
+export async function rejectHost(name: string, fingerprint: string): Promise<void> {
+  await request(`${approvalsPath(name)}/${encodeURIComponent(fingerprint)}`, { method: "DELETE" });
+}
+
+export async function removeHost(name: string): Promise<void> {
+  await request(`/api/hosts/${encodeURIComponent(name)}`, { method: "DELETE" });
 }
 
 export async function listWorkspaces(): Promise<Workspace[]> {

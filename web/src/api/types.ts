@@ -11,6 +11,37 @@ export interface ActiveJob {
   state: string;
 }
 
+export interface Hosts {
+  controllerHostKey: string;
+  hosts: Host[];
+  pending: PendingHost[];
+}
+
+export interface Host {
+  name: string;
+  fingerprint: string | null;
+  connected: boolean;
+  reportedAt: string | null;
+  updateNeeded: boolean;
+  menagerieVersion: string | null;
+  architecture: string | null;
+  freeBytes: number | null;
+  credentials: {
+    githubApps: Omit<GitHubAppChoice, "hosts">[];
+    sshKeys: Omit<SSHKeyChoice, "hosts">[];
+    sshAgent: string | null;
+  } | null;
+  workspaces: string[];
+  nameTaken: string[];
+}
+
+export interface PendingHost {
+  name: string;
+  fingerprint: string;
+  address: string;
+  replaces: boolean;
+}
+
 export interface Workspace {
   name: string;
   host: { name: string; connected: boolean; reportedAt: string | null };

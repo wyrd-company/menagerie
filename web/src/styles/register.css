@@ -47,7 +47,7 @@
   min-width: 0;
 }
 
-.entry-name h2 {
+.entry-heading {
   font-family: var(--font-mono);
   font-size: 0.95rem;
   font-weight: 600;

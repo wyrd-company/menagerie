@@ -7,7 +7,16 @@ import {
   mintT3CodePairingToken,
   startJob,
 } from "../api/client.ts";
-import type { Job, Operation, T3CodePairingToken, Template, Workspace } from "../api/types.ts";
+import type {
+  Host,
+  Job,
+  Operation,
+  T3CodePairingToken,
+  Template,
+  Workspace,
+} from "../api/types.ts";
+import { HostStatus, ReportTime, freeSpace } from "../hosts/HostStatus.tsx";
+import type { useHosts } from "../hosts/useHosts.ts";
 import { JobPanel } from "../jobs/JobPanel.tsx";
 import { WorkspacePolicies, policyStatus, policyStatusClass } from "./WorkspacePolicies.tsx";
 import { own } from "../own.ts";
@@ -102,8 +111,37 @@ function AppliedLine({ ws }: { ws: Workspace }) {
   );
 }
 
-export function WorkspaceList({ jobId }: { jobId: string | null }) {
+const workspaceViewKey = "menagerie.workspace-view";
+
+export function WorkspaceList({
+  jobId,
+  hostFilter,
+  hosts,
+}: {
+  jobId: string | null;
+  hostFilter: string | null;
+  hosts: ReturnType<typeof useHosts>;
+}) {
   const { workspaces, templates, jobs, error, loading, refresh, reload } = useFleet();
+  const [view, setView] = useState(() =>
+    localStorage.getItem(workspaceViewKey) === "name" ? "name" : "host",
+  );
+  const approved = hosts.data?.hosts ?? [];
+  const showHosts = approved.length > 1 || new Set(workspaces?.map((ws) => ws.host.name)).size > 1;
+  const grouped = showHosts && view === "host" && !hostFilter;
+  const sorted = [...(workspaces ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const byHost = new Map(approved.map((host) => [host.name, [] as Workspace[]]));
+  for (const workspace of sorted) {
+    const group = byHost.get(workspace.host.name);
+    if (group) group.push(workspace);
+    else byHost.set(workspace.host.name, [workspace]);
+  }
+  const filtered = showHosts && hostFilter ? (byHost.get(hostFilter) ?? []) : sorted;
+  const setWorkspaceView = (next: "host" | "name") => {
+    setView(next);
+    localStorage.setItem(workspaceViewKey, next);
+    if (next === "host" && hostFilter) navigate(paths.list(jobId ?? undefined), { replace: true });
+  };
   const [policyWorkspace, setPolicyWorkspace] = useState<string | null>(null);
   const [pending, setPending] = useState<Record<string, Operation>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, RowError>>({});
@@ -177,7 +215,7 @@ export function WorkspaceList({ jobId }: { jobId: string | null }) {
         ...(branchName === undefined ? {} : { branch: branchName }),
         ...(backupRepositoryId === undefined ? {} : { backupRepositoryId }),
       });
-      navigate(paths.list(job.jobId));
+      navigate(paths.list(job.jobId, hostFilter ?? undefined));
     } catch (e) {
       const err = e instanceof ApiError ? e : new ApiError(0, null, String(e));
       const rowError: RowError = { message: err.message };
@@ -189,13 +227,287 @@ export function WorkspaceList({ jobId }: { jobId: string | null }) {
     }
   };
 
+  const renderWorkspace = (ws: Workspace) => {
+    const active = ws.activeJob;
+    const host = approved.find((host) => host.name === ws.host.name);
+    const away = !(host?.connected ?? ws.host.connected);
+    const busy = away || active !== null || own(pending, ws.name) !== undefined;
+    const Heading = grouped ? "h3" : "h2";
+    // A workspace whose folder is gone still holds a binding or a key, and
+    // only a delete runs on it.
+    const gone = ws.state === "no-folder";
+    const rowError = own(rowErrors, ws.name);
+    const token = own(tokens, ws.name);
+    const isMinting = own(minting, ws.name) !== undefined;
+    return (
+      <li key={ws.name} className={`entry${busy ? " is-busy" : ""}`}>
+        <div className="entry-name">
+          <Heading className="entry-heading mono">{ws.name}</Heading>
+          <p className="entry-container mono" title={ws.containerId ?? undefined}>
+            {ws.containerId
+              ? `container ${ws.containerId.slice(0, 12)}`
+              : gone
+                ? "folder gone"
+                : "no container"}
+          </p>
+          <AppliedLine ws={ws} />
+          <p
+            className="entry-backup"
+            title={ws.backupRepository ? ws.backupRepository.url : undefined}
+          >
+            {ws.backupRepository
+              ? `Backs up to ${ws.backupRepository.name}`
+              : "No backup repository"}
+          </p>
+          {ws.needsUpgrade ? (
+            <p className="entry-upgrade">
+              Needs upgrade
+              {current(ws) ? ` · ${current(ws)} current` : null}
+            </p>
+          ) : null}
+          <p className="entry-policies mono" aria-label={`Policies for ${ws.name}`}>
+            {ws.policies.length ? ws.policies.join(" · ") : "No policies"}
+          </p>
+        </div>
+        {showHosts && !grouped ? (
+          <div className="entry-host">
+            <span className="mono">{ws.host.name}</span>
+            <HostStatus host={host ?? { connected: ws.host.connected, updateNeeded: false }} />
+          </div>
+        ) : null}
+        <div className="entry-state">
+          {away ? (
+            <>
+              <StatusBadge state="stopped" label="Not known" />
+              <span className="muted">
+                Last report: <StatusBadge state={ws.state} /> <ReportTime at={ws.host.reportedAt} />
+              </span>
+            </>
+          ) : (
+            <StatusBadge state={ws.state} />
+          )}
+          <span className={policyStatusClass(ws)}>{policyStatus(ws)}</span>
+          {ws.needsChoice.length ? (
+            <p className="entry-choice">Needs a choice: {ws.needsChoice.join(", ")}</p>
+          ) : null}
+          {active ? (
+            <Link className="busy-link" href={paths.list(active.jobId, hostFilter ?? undefined)}>
+              {own(operationLabel, active.operation) ?? active.operation} · {active.state}
+            </Link>
+          ) : null}
+        </div>
+        <div className="entry-actions" role="group" aria-label={`Actions for ${ws.name}`}>
+          <button
+            type="button"
+            disabled={away || gone}
+            aria-expanded={policyWorkspace === ws.name}
+            onClick={() => setPolicyWorkspace((current) => (current === ws.name ? null : ws.name))}
+          >
+            {policyWorkspace === ws.name ? "Close policies" : "Policies"}
+          </button>
+          <button
+            type="button"
+            disabled={busy || gone || ws.state === "running"}
+            onClick={() => void run(ws.name, "start")}
+          >
+            Start
+          </button>
+          <button
+            type="button"
+            disabled={busy || ws.state !== "running"}
+            onClick={() => void run(ws.name, "stop")}
+          >
+            Stop
+          </button>
+          {confirming === ws.name ? (
+            <span className="confirm">
+              <button
+                type="button"
+                className="danger"
+                disabled={busy}
+                autoFocus
+                onClick={() => void run(ws.name, "rebuild")}
+              >
+                Confirm rebuild
+              </button>
+              <button type="button" className="ghost" onClick={() => setConfirming(null)}>
+                Keep
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={busy || gone}
+              onClick={() => {
+                setApplying(null);
+                setDeleting(null);
+                setConfirming(ws.name);
+              }}
+            >
+              Rebuild
+            </button>
+          )}
+          {applying === ws.name ? (
+            <form
+              className="apply-branch"
+              aria-label={`Apply a branch to ${ws.name}`}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!busy && branch.trim()) void run(ws.name, "apply-branch", branch.trim());
+              }}
+            >
+              <input
+                type="text"
+                className="mono"
+                name="branch"
+                aria-label="Branch"
+                placeholder="branch"
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+              />
+              <button type="submit" className="primary" disabled={busy || !branch.trim()}>
+                Apply
+              </button>
+              <button type="button" className="ghost" onClick={() => setApplying(null)}>
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <button type="button" disabled={busy || gone} onClick={() => openApply(ws.name)}>
+              Apply branch
+            </button>
+          )}
+          {busy || gone || (!ws.needsUpgrade && ws.appliedVersion !== null) ? (
+            <span className="button disabled" aria-disabled="true">
+              Upgrade
+            </span>
+          ) : (
+            <Link className="button" href={paths.upgrade(ws.name)}>
+              Upgrade
+            </Link>
+          )}
+          <button
+            type="button"
+            disabled={away || isMinting || ws.state !== "running"}
+            onClick={() => void mint(ws.name)}
+          >
+            {isMinting ? "Minting…" : "T3 Code token"}
+          </button>
+          <button
+            type="button"
+            disabled={busy || gone || moving === ws.name}
+            onClick={() => openMove(ws.name)}
+          >
+            Move backups
+          </button>
+          <button
+            type="button"
+            disabled={busy || deleting === ws.name}
+            onClick={() => openDelete(ws.name)}
+          >
+            Delete
+          </button>
+        </div>
+        {moving === ws.name ? (
+          <MoveBackup
+            workspace={ws}
+            busy={busy}
+            onMove={(id) => void run(ws.name, "move-backup", undefined, id)}
+            onCancel={() => setMoving(null)}
+          />
+        ) : null}
+        {deleting === ws.name ? (
+          <form
+            className="entry-delete"
+            aria-label={`Delete ${ws.name}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!busy && typedName === ws.name) void run(ws.name, "delete");
+            }}
+          >
+            {gone ? (
+              <p>
+                The folder of <span className="mono">{ws.name}</span> is gone. Delete removes the
+                Wyrwood binding and the Xolotl key that Menagerie holds for it, and any container
+                left of it.
+              </p>
+            ) : (
+              <p>
+                Delete removes the container and the folder of{" "}
+                <span className="mono">{ws.name}</span>. Tracked and new files are backed up first.
+                Ignored files, such as cloned repositories, are not backed up and are lost. Other
+                containers that use files in this folder may stop working after deletion.
+              </p>
+            )}
+            <input
+              type="text"
+              className="mono"
+              name="workspace-name"
+              aria-label="Type the workspace's name"
+              placeholder={ws.name}
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus
+              value={typedName}
+              onChange={(e) => setTypedName(e.target.value)}
+            />
+            <span className="entry-delete-actions">
+              <button type="submit" className="danger" disabled={busy || typedName !== ws.name}>
+                Delete workspace
+              </button>
+              <button type="button" className="ghost" onClick={() => setDeleting(null)}>
+                Keep
+              </button>
+            </span>
+          </form>
+        ) : null}
+        {!away && policyWorkspace === ws.name ? (
+          <WorkspacePolicies workspace={ws} onSaved={refresh} />
+        ) : null}
+        {ws.applyFailure && policyWorkspace !== ws.name ? (
+          <p className="entry-error">{ws.applyFailure.message}</p>
+        ) : null}
+        {token ? (
+          <PairingToken
+            token={token}
+            onDismiss={() => setTokens(({ [ws.name]: _, ...rest }) => rest)}
+          />
+        ) : null}
+        {rowError ? (
+          <p className="entry-error" role="alert">
+            {rowError.message}
+            {rowError.activeJobId ? (
+              <>
+                {" "}
+                <Link href={paths.list(rowError.activeJobId, hostFilter ?? undefined)}>
+                  Show the running job
+                </Link>
+              </>
+            ) : null}
+          </p>
+        ) : null}
+      </li>
+    );
+  };
+
   return (
     <div className={`fleet${jobId ? " has-console" : ""}`}>
       <section className="register" aria-labelledby="register-title">
         <header className="screen-head">
           <h1 id="register-title">Workspaces</h1>
           <div className="screen-actions">
-            <button type="button" className="ghost" onClick={reload} disabled={loading}>
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                reload();
+                void hosts.refresh();
+              }}
+              disabled={loading}
+            >
               {loading ? "Refreshing…" : "Refresh"}
             </button>
             <Link className="button primary" href={paths.create()}>
@@ -215,7 +527,7 @@ export function WorkspaceList({ jobId }: { jobId: string | null }) {
         {workspaces === null && !error ? (
           <p className="muted">Reading the workspace root…</p>
         ) : null}
-        {workspaces !== null && workspaces.length === 0 ? (
+        {workspaces !== null && workspaces.length === 0 && !showHosts ? (
           <div className="empty">
             <p>The workspace root has no folders yet.</p>
             <Link className="button primary" href={paths.create()}>
@@ -224,264 +536,68 @@ export function WorkspaceList({ jobId }: { jobId: string | null }) {
           </div>
         ) : null}
 
-        {workspaces && workspaces.length > 0 ? (
-          <ol className="ledger" aria-label="Workspaces">
-            {workspaces.map((ws) => {
-              const active = ws.activeJob;
-              const busy = active !== null || own(pending, ws.name) !== undefined;
-              // A workspace whose folder is gone still holds a binding or a key, and
-              // only a delete runs on it.
-              const gone = ws.state === "no-folder";
-              const rowError = own(rowErrors, ws.name);
-              const token = own(tokens, ws.name);
-              const isMinting = own(minting, ws.name) !== undefined;
-              return (
-                <li key={ws.name} className={`entry${busy ? " is-busy" : ""}`}>
-                  <div className="entry-name">
-                    <h2 className="mono">{ws.name}</h2>
-                    <p className="entry-container mono" title={ws.containerId ?? undefined}>
-                      {ws.containerId
-                        ? `container ${ws.containerId.slice(0, 12)}`
-                        : gone
-                          ? "folder gone"
-                          : "no container"}
-                    </p>
-                    <AppliedLine ws={ws} />
-                    <p
-                      className="entry-backup"
-                      title={ws.backupRepository ? ws.backupRepository.url : undefined}
-                    >
-                      {ws.backupRepository
-                        ? `Backs up to ${ws.backupRepository.name}`
-                        : "No backup repository"}
-                    </p>
-                    {ws.needsUpgrade ? (
-                      <p className="entry-upgrade">
-                        Needs upgrade
-                        {current(ws) ? ` · ${current(ws)} current` : null}
-                      </p>
-                    ) : null}
-                    <p className="entry-policies mono" aria-label={`Policies for ${ws.name}`}>
-                      {ws.policies.length ? ws.policies.join(" · ") : "No policies"}
-                    </p>
-                  </div>
-                  <div className="entry-state">
-                    <StatusBadge state={ws.state} />
-                    <span className={policyStatusClass(ws)}>{policyStatus(ws)}</span>
-                    {ws.needsChoice.length ? (
-                      <p className="entry-choice">Needs a choice: {ws.needsChoice.join(", ")}</p>
-                    ) : null}
-                    {active ? (
-                      <Link className="busy-link" href={paths.list(active.jobId)}>
-                        {own(operationLabel, active.operation) ?? active.operation} · {active.state}
-                      </Link>
-                    ) : null}
-                  </div>
-                  <div className="entry-actions" role="group" aria-label={`Actions for ${ws.name}`}>
-                    <button
-                      type="button"
-                      disabled={gone}
-                      aria-expanded={policyWorkspace === ws.name}
-                      onClick={() =>
-                        setPolicyWorkspace((current) => (current === ws.name ? null : ws.name))
-                      }
-                    >
-                      {policyWorkspace === ws.name ? "Close policies" : "Policies"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || gone || ws.state === "running"}
-                      onClick={() => void run(ws.name, "start")}
-                    >
-                      Start
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || ws.state !== "running"}
-                      onClick={() => void run(ws.name, "stop")}
-                    >
-                      Stop
-                    </button>
-                    {confirming === ws.name ? (
-                      <span className="confirm">
-                        <button
-                          type="button"
-                          className="danger"
-                          autoFocus
-                          onClick={() => void run(ws.name, "rebuild")}
-                        >
-                          Confirm rebuild
-                        </button>
-                        <button type="button" className="ghost" onClick={() => setConfirming(null)}>
-                          Keep
-                        </button>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy || gone}
-                        onClick={() => {
-                          setApplying(null);
-                          setDeleting(null);
-                          setConfirming(ws.name);
-                        }}
-                      >
-                        Rebuild
-                      </button>
-                    )}
-                    {applying === ws.name ? (
-                      <form
-                        className="apply-branch"
-                        aria-label={`Apply a branch to ${ws.name}`}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void run(ws.name, "apply-branch", branch.trim());
-                        }}
-                      >
-                        <input
-                          type="text"
-                          className="mono"
-                          name="branch"
-                          aria-label="Branch"
-                          placeholder="branch"
-                          autoComplete="off"
-                          spellCheck={false}
-                          autoFocus
-                          value={branch}
-                          onChange={(e) => setBranch(e.target.value)}
-                        />
-                        <button type="submit" className="primary" disabled={busy || !branch.trim()}>
-                          Apply
-                        </button>
-                        <button type="button" className="ghost" onClick={() => setApplying(null)}>
-                          Cancel
-                        </button>
-                      </form>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy || gone}
-                        onClick={() => openApply(ws.name)}
-                      >
-                        Apply branch
-                      </button>
-                    )}
-                    {busy || gone || (!ws.needsUpgrade && ws.appliedVersion !== null) ? (
-                      <span className="button disabled" aria-disabled="true">
-                        Upgrade
-                      </span>
-                    ) : (
-                      <Link className="button" href={paths.upgrade(ws.name)}>
-                        Upgrade
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isMinting || ws.state !== "running"}
-                      onClick={() => void mint(ws.name)}
-                    >
-                      {isMinting ? "Minting…" : "T3 Code token"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || gone || moving === ws.name}
-                      onClick={() => openMove(ws.name)}
-                    >
-                      Move backups
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || deleting === ws.name}
-                      onClick={() => openDelete(ws.name)}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                  {moving === ws.name ? (
-                    <MoveBackup
-                      workspace={ws}
-                      busy={busy}
-                      onMove={(id) => void run(ws.name, "move-backup", undefined, id)}
-                      onCancel={() => setMoving(null)}
-                    />
-                  ) : null}
-                  {deleting === ws.name ? (
-                    <form
-                      className="entry-delete"
-                      aria-label={`Delete ${ws.name}`}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (typedName === ws.name) void run(ws.name, "delete");
-                      }}
-                    >
-                      {gone ? (
-                        <p>
-                          The folder of <span className="mono">{ws.name}</span> is gone. Delete
-                          removes the Wyrwood binding and the Xolotl key that Menagerie holds for
-                          it, and any container left of it.
-                        </p>
-                      ) : (
-                        <p>
-                          Delete removes the container and the folder of{" "}
-                          <span className="mono">{ws.name}</span>. Tracked and new files are backed
-                          up first. Ignored files, such as cloned repositories, are not backed up
-                          and are lost. Other containers that use files in this folder may stop
-                          working after deletion.
-                        </p>
-                      )}
-                      <input
-                        type="text"
-                        className="mono"
-                        name="workspace-name"
-                        aria-label="Type the workspace's name"
-                        placeholder={ws.name}
-                        autoComplete="off"
-                        spellCheck={false}
-                        autoFocus
-                        value={typedName}
-                        onChange={(e) => setTypedName(e.target.value)}
-                      />
-                      <span className="entry-delete-actions">
-                        <button
-                          type="submit"
-                          className="danger"
-                          disabled={busy || typedName !== ws.name}
-                        >
-                          Delete workspace
-                        </button>
-                        <button type="button" className="ghost" onClick={() => setDeleting(null)}>
-                          Keep
-                        </button>
-                      </span>
-                    </form>
-                  ) : null}
-                  {policyWorkspace === ws.name ? (
-                    <WorkspacePolicies workspace={ws} onSaved={refresh} />
-                  ) : null}
-                  {ws.applyFailure && policyWorkspace !== ws.name ? (
-                    <p className="entry-error">{ws.applyFailure.message}</p>
-                  ) : null}
-                  {token ? (
-                    <PairingToken
-                      token={token}
-                      onDismiss={() => setTokens(({ [ws.name]: _, ...rest }) => rest)}
-                    />
-                  ) : null}
-                  {rowError ? (
-                    <p className="entry-error" role="alert">
-                      {rowError.message}
-                      {rowError.activeJobId ? (
-                        <>
-                          {" "}
-                          <Link href={paths.list(rowError.activeJobId)}>Show the running job</Link>
-                        </>
-                      ) : null}
-                    </p>
-                  ) : null}
-                </li>
-              );
-            })}
+        {showHosts ? (
+          <div className="workspace-views">
+            <div className="workspace-toggle" role="group" aria-label="Workspace view">
+              <button type="button" aria-pressed={grouped} onClick={() => setWorkspaceView("host")}>
+                By host
+              </button>
+              <button
+                type="button"
+                aria-pressed={!grouped}
+                onClick={() => setWorkspaceView("name")}
+              >
+                By name
+              </button>
+            </div>
+            {!grouped ? (
+              <label className="host-filter">
+                Host
+                <select
+                  value={hostFilter ?? ""}
+                  onChange={(event) => {
+                    setWorkspaceView("name");
+                    navigate(paths.list(jobId ?? undefined, event.target.value || undefined), {
+                      replace: true,
+                    });
+                  }}
+                >
+                  <option value="">All hosts</option>
+                  {hostFilter && !byHost.has(hostFilter) ? <option>{hostFilter}</option> : null}
+                  {[...byHost.keys()].map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+        {workspaces !== null && grouped ? (
+          <div className="workspace-groups">
+            {[...byHost].map(([name, group]) => (
+              <section key={name} aria-labelledby={`workspaces-on-${name}`}>
+                <WorkspaceGroupHeader
+                  name={name}
+                  host={approved.find((host) => host.name === name)}
+                />
+                {group.length ? (
+                  <ol className="ledger" aria-label={`Workspaces on ${name}`}>
+                    {group.map(renderWorkspace)}
+                  </ol>
+                ) : (
+                  <p className="empty">No workspaces on this host.</p>
+                )}
+              </section>
+            ))}
+          </div>
+        ) : workspaces !== null && filtered.length ? (
+          <ol className={`ledger${showHosts ? " with-hosts" : ""}`} aria-label="Workspaces">
+            {filtered.map(renderWorkspace)}
           </ol>
+        ) : workspaces !== null && hostFilter && showHosts ? (
+          <p className="empty">
+            No workspaces on {hostFilter}. Choose All hosts to see other workspaces.
+          </p>
         ) : null}
 
         <RecentJobs jobs={jobs} openJobId={jobId} />
@@ -490,7 +606,7 @@ export function WorkspaceList({ jobId }: { jobId: string | null }) {
       {jobId ? (
         <aside className="console-dock" aria-label="Selected job">
           <div className="dock-close">
-            <Link href={paths.list()} className="ghost button">
+            <Link href={paths.list(undefined, hostFilter ?? undefined)} className="ghost button">
               Close
             </Link>
           </div>
@@ -498,6 +614,37 @@ export function WorkspaceList({ jobId }: { jobId: string | null }) {
         </aside>
       ) : null}
     </div>
+  );
+}
+
+function WorkspaceGroupHeader({ name, host }: { name: string; host?: Host }) {
+  return (
+    <header className="workspace-group-head">
+      <div className="host-title">
+        <h2 id={`workspaces-on-${name}`} className="mono">
+          {name}
+        </h2>
+        {host ? (
+          <>
+            <HostStatus host={host} />
+            <span className="group-figures">
+              {host.architecture ? <span>{host.architecture}</span> : null}
+              {host.freeBytes !== null ? <span>{freeSpace(host.freeBytes)} free</span> : null}
+            </span>
+            {!host.connected && host.reportedAt ? (
+              <span className="muted">
+                Last heard from <ReportTime at={host.reportedAt} />
+              </span>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+      {host?.connected ? (
+        <Link className="button" href={paths.create(undefined, name)}>
+          New workspace
+        </Link>
+      ) : null}
+    </header>
   );
 }
 
@@ -535,7 +682,7 @@ function RecentJobs({ jobs, openJobId }: { jobs: Job[]; openJobId: string | null
   return (
     <section className="recent" aria-labelledby="recent-title">
       <h2 id="recent-title" className="eyebrow">
-        Jobs since Menagerie started
+        Recent jobs
       </h2>
       <ol>
         {jobs.map((job) => (

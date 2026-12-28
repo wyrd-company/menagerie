@@ -143,6 +143,7 @@ func (s *Server) mountUI(ui fs.FS) {
 	s.mux.Handle("GET /assets/", http.FileServerFS(ui))
 	s.mux.HandleFunc("GET /{$}", index)
 	s.mux.HandleFunc("GET /create", index)
+	s.mux.HandleFunc("GET /hosts", index)
 	s.mux.HandleFunc("GET /policies", index)
 	s.mux.HandleFunc("GET /templates", index)
 	s.mux.HandleFunc("GET /backup-repositories", index)

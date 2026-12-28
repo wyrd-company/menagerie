@@ -63,7 +63,13 @@ describe("a commit job", () => {
         ),
       ),
     );
-    render(<WorkspaceList jobId={null} />);
+    render(
+      <WorkspaceList
+        jobId={null}
+        hostFilter={null}
+        hosts={{ data: null, error: null, refresh: async () => {} }}
+      />,
+    );
     expect(await screen.findByText(/committing · running/)).toBeInTheDocument();
   });
 });

@@ -5,12 +5,15 @@ import { UpgradeWorkspace } from "./screens/UpgradeWorkspace.tsx";
 import { PoliciesScreen } from "./screens/Policies.tsx";
 import { TemplatesScreen } from "./screens/Templates.tsx";
 import { BackupRepositoriesScreen } from "./screens/BackupRepositories.tsx";
+import { HostsScreen } from "./screens/Hosts.tsx";
+import { useHosts } from "./hosts/useHosts.ts";
 import { WorkspaceList } from "./screens/WorkspaceList.tsx";
 import mark from "./brand/mark.svg";
 import { Link } from "./ui/Link.tsx";
 
 const titles = {
   list: "Workspaces",
+  hosts: "Hosts",
   policies: "Policies",
   templates: "Templates",
   backups: "Backup repositories",
@@ -23,6 +26,8 @@ export const REPORT_ISSUE_URL = "https://github.com/wyrd-company/menagerie/issue
 
 export function App() {
   const route = useRoute();
+  const hosts = useHosts(route.screen);
+  const waiting = hosts.data?.pending.length ?? 0;
 
   useEffect(() => {
     const name = route.screen === "upgrade" ? `Upgrade ${route.workspace}` : titles[route.screen];
@@ -64,6 +69,15 @@ export function App() {
           >
             Policies
           </Link>
+          <Link href={paths.hosts()} aria-current={route.screen === "hosts" ? "page" : undefined}>
+            Hosts
+            {waiting ? (
+              <span className="host-nav-count">
+                {waiting}
+                <span className="sr-only"> waiting for approval</span>
+              </span>
+            ) : null}
+          </Link>
         </nav>
         <form method="post" action="/auth/logout" className="signout">
           <button type="submit" className="ghost">
@@ -72,10 +86,13 @@ export function App() {
         </form>
       </header>
       <main id="main" tabIndex={-1}>
+        {route.screen === "hosts" ? <HostsScreen {...hosts} /> : null}
         {route.screen === "policies" ? <PoliciesScreen /> : null}
         {route.screen === "templates" ? <TemplatesScreen /> : null}
         {route.screen === "backups" ? <BackupRepositoriesScreen /> : null}
-        {route.screen === "list" ? <WorkspaceList jobId={route.jobId} /> : null}
+        {route.screen === "list" ? (
+          <WorkspaceList jobId={route.jobId} hostFilter={route.host} hosts={hosts} />
+        ) : null}
         {route.screen === "create" ? <CreateWorkspace jobId={route.jobId} /> : null}
         {route.screen === "upgrade" ? (
           <UpgradeWorkspace key={route.workspace} workspace={route.workspace} jobId={route.jobId} />
