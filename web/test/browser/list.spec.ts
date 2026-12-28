@@ -79,7 +79,7 @@ test("starts a stopped workspace and streams its job to completion", async ({ pa
   );
   await expect(console.getByRole("log", { name: "Job log" })).toContainText("initialize: ok");
   await expect(entry(page, "sample-beta").locator(".status")).toHaveText("Running");
-  await expect(page.getByRole("region", { name: "Jobs since Menagerie started" })).toContainText(
+  await expect(page.getByRole("region", { name: "Recent jobs" })).toContainText(
     "sample-beta start",
   );
   await shot(page, "list-job-succeeded");
@@ -204,7 +204,7 @@ test("replays a job's history on reload without doubling lines", async ({ page, 
   expect(await log.getByRole("listitem").count()).toBeGreaterThan(before);
 });
 
-test("explains a job that a Menagerie restart dropped", async ({ page, request }) => {
+test("explains when Menagerie no longer knows a job", async ({ page, request }) => {
   await page.goto("/");
   await entry(page, "sample-beta").getByRole("button", { name: "Start" }).click();
   await expect(page.getByRole("region", { name: "Job console" }).locator(".outcome")).toContainText(

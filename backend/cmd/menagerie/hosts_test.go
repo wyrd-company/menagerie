@@ -195,6 +195,11 @@ func (s *site) ready() {
 	for _, h := range s.Hosts {
 		s.connected(h)
 	}
+	s.registers()
+}
+
+func (s *site) registers() {
+	s.Helper()
 	if !strings.Contains(s.ask(http.MethodGet, "/api/templates", "", http.StatusOK), `"workspace-kit"`) {
 		registerTemplate(s.T, s.browser, s.Site, "Workspace kit", s.Template, s.Key)
 	}

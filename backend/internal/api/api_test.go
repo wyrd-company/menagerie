@@ -648,7 +648,7 @@ func TestUIRoutes(t *testing.T) {
 		"assets/app.js": {Data: []byte("console.log(1)")},
 	}
 	f := newFixture(t, ui)
-	for _, path := range []string{"/", "/create", "/workspaces/alpha/upgrade"} {
+	for _, path := range []string{"/", "/create", "/hosts", "/workspaces/alpha/upgrade"} {
 		resp, data := f.do(t, "GET", path, "")
 		if resp.StatusCode != 200 || string(data) != "<!doctype html>index" {
 			t.Errorf("%s: %d %q", path, resp.StatusCode, data)

@@ -288,6 +288,28 @@ export function createFixture(options: { distDir: string }) {
       return json(res, 200, policySettings);
     }
 
+    if (pathname === "/api/hosts" && method === "GET") {
+      return json(res, 200, {
+        controllerHostKey: "SHA256:sample-controller",
+        hosts: [
+          {
+            name: "local",
+            fingerprint: null,
+            connected: true,
+            reportedAt: null,
+            updateNeeded: false,
+            menagerieVersion: null,
+            architecture: "amd64",
+            freeBytes: null,
+            credentials: null,
+            workspaces: world.workspaces.map((workspace) => workspace.name),
+            nameTaken: [],
+            takeover: null,
+          },
+        ],
+        pending: [],
+      });
+    }
     if (pathname === "/api/workspaces" && method === "GET") {
       if (!dockerAvailable)
         return fail(res, 503, "docker-unavailable", "The Docker daemon is not reachable.");

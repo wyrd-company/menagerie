@@ -107,7 +107,13 @@ describe.each(names)("a workspace or state named %s", (name) => {
         ),
       ),
     );
-    render(<WorkspaceList jobId={null} />);
+    render(
+      <WorkspaceList
+        jobId={null}
+        hostFilter={null}
+        hosts={{ data: null, error: null, refresh: async () => {} }}
+      />,
+    );
     expect(await screen.findByRole("button", { name: "Start" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Rebuild" })).toBeEnabled();
     expect(screen.queryByRole("alert")).toBeNull();
