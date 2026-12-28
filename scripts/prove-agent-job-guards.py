@@ -229,7 +229,7 @@ MUTANTS = [
     ("a-create-has-its-data-first", REQUESTS, "\tif err := tx.BeginCreate(req.asked, template.ID, backups.ID); err != nil {\n\t\treturn nil, err\n\t}\n\tif err := tx.SetCreateSelection(req.Workspace, req.Policies, req.allowed); err != nil {\n\t\treturn nil, selectionError(err)\n\t}\n", "\t_ = backups\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     ("a-folder-has-its-name-before-it-is-found", REQUESTS, "\tcase there && report.HasFolder() && (on == \"\" || on == req.asked.Host):\n", "\tcase false && there && report.HasFolder():\n", "TestACreateTakesItsNameBeforeItsHostIsAsked"),
     # What is chosen for a workspace is checked against its host's grant.
-    ("a-selection-asks-its-own-host", SELECTION, "\thost, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)\n", "\thost, err := s.opts.Hosts.Hosts()[0], error(nil)\n", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
+    ("a-selection-asks-its-own-host", SELECTION, "s.grantedPolicies(r.Context(), host)", "s.grantedPolicies(r.Context(), s.opts.Hosts.Hosts()[0])", "TestWorkspacePolicySelectionUsesItsOwnHostsGrant"),
     ("a-create-asks-its-own-host", SELECTION, "s.grantedPolicies(ctx, req.Host)", "s.grantedPolicies(ctx, \"local\")", "TestACreateIsForTheHostThatItNames"),
     ("a-create-needs-its-hosts-answer", SELECTION, "\tif err != nil {\n\t\treturn nil, err\n\t}\n\tif !granted && len(selected) > 0 {\n", "\tif !granted && len(selected) > 0 {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),
     ("a-create-needs-wyrwood-to-choose", SELECTION, "\tif !granted && len(selected) > 0 {\n", "\tif false && !granted {\n", "TestAPolicySelectionIsRefusedBeforeAnyJob"),

@@ -78,7 +78,7 @@ MUTANTS = [
     ("its-connection-is-closed", "backend/internal/backup/gitclient/bound.go", "\t\t_ = conn.Close()\n\t})\n", "\t})\n", "TestABoundConnectionSendsNothingAfterItsContext"),
     ("nothing-is-sent-later", "backend/internal/backup/gitclient/bound.go", "\t\t\t_ = tcp.SetLinger(0)\n", "\t\t\t_ = tcp\n", "TestABoundConnectionSendsNothingAfterItsContext"),
     ("a-failure-is-no-answer", OFFERS, "\t\tcase <-time.After(offerAgain):\n", "\t\tcase <-time.After(offerAgain):\n\t\t\treturn false\n", MADE),
-    ("an-answer-that-is-not-stored-is-none", OFFERS, "\t}); err != nil {\n\t\treturn false\n\t}\n\t// A job that begins", "\t}); false && err != nil {\n\t\treturn false\n\t}\n\t// A job that begins", MADE),
+    ("an-answer-that-is-not-stored-is-none", OFFERS, "\t\t}); err != nil {\n\t\t\treturn false\n\t\t}\n\t\ta.settled", "\t\t}); false && err != nil {\n\t\t\treturn false\n\t\t}\n\t\ta.settled", MADE),
     # The controller takes it once.
     ("a-taken-offer-is-answered-again", TAKES, "before.Offer == p.OfferID && before.Report != nil {", "before.Offer == p.OfferID && before.Report != nil && false {", ONCE),
     ("only-the-key-of-the-host-offers", TAKES, "err != nil || !speaks {\n\t\t\t\t\treturn err\n\t\t\t\t}\n\t\t\t\tnow, taken", "err != nil {\n\t\t\t\t\treturn err\n\t\t\t\t}\n\t\t\t\tspeaks = true\n\t\t\t\tnow, taken", "TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts"),
@@ -91,7 +91,7 @@ MUTANTS = [
     ("a-change-lets-it-go-on", TAKES, "\t\tcase <-is.stirred:\n", "\t\tcase <-make(chan struct{}):\n", NAMES),
     ("a-lacking-credential-waits", TAKES, " && len(now.Lacks) == 0", "", CREDENTIALS),
     ("what-a-host-cannot-say-waits", TAKES, ' && now.Problem == "" {', " {", CREDENTIALS),
-    ("which-is-not-that-it-lacks-one", TAKES, "\tcase o.answer.SSHAgent != nil:\n", "\tcase false && o.answer.SSHAgent != nil:\n", CREDENTIALS),
+    ("which-is-not-that-it-lacks-one", TAKES, "\tcase of.Key != \"\" && o.answer.SSHAgent != nil:\n", "\tcase false && of.Key != \"\" && o.answer.SSHAgent != nil:\n", CREDENTIALS),
     ("a-host-is-asked-again", TAKES, "\t\tcase <-ask.C:\n\t\t\toffers = c.offersOf(ctx, s)\n", "\t\tcase <-ask.C:\n", CREDENTIALS),
     ("one-that-the-url-chooses-does-not-wait", TAKES, "\t\tif of.IsZero() {\n\t\t\treturn\n\t\t}\n", "", CREDENTIALS),
     # Meanwhile the host is left alone.
