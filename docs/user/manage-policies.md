@@ -8,7 +8,7 @@ When `provisioning.wyrwood` is configured, Menagerie manages each workspace's Wy
 
 ## Configure required policies and policy groups
 
-1. Open **Policies** to view every policy covered by Menagerie's Wyrwood operator key grant (**Inside grant**) and any referenced policy that is no longer inside the grant (**Outside grant**).
+1. Open **Policies** to see which policies are available. Each workspace host has its own Wyrwood operator key grant. **Inside grant** means at least one connected host's grant covers that policy. Check the hosts listed as lacking the policy before making it required or adding it to a group. A referenced policy that falls outside the available grants shows **Outside grant**.
 2. Check **Required** on any policy that every workspace must include. Removing **Required** leaves the policy on existing workspaces while allowing managers to deselect it.
 3. Choose **Add group** to define a choice rule:
    - Enter a unique group name.
@@ -18,7 +18,7 @@ When `provisioning.wyrwood` is configured, Menagerie manages each workspace's Wy
 
 ![The Policies screen showing required policies and grant status](assets/policies.png)
 
-If another manager saved settings after you opened the screen, Menagerie refuses the stale save and preserves your edits; choose **Reload settings** to fetch the latest revision and re-apply your changes. If you need a policy marked **Outside grant**, widen Menagerie's operator key grant in Wyrwood first (see [Prepare the host for workspace provisioning](install.md#prepare-the-host-for-workspace-provisioning)).
+If another manager saved settings after you opened the screen, Menagerie refuses the stale save and preserves your edits; choose **Reload settings** to fetch the latest revision and re-apply your changes. If a workspace needs a policy its host lacks, widen the Wyrwood operator key grant for that host (see [Prepare the host for workspace provisioning](install.md#prepare-the-host-for-workspace-provisioning)).
 
 ## Edit and apply a workspace's policies
 

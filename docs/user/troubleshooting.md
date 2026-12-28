@@ -220,7 +220,7 @@ When the message says instead that the folder cannot be read or does not answer,
 | --- | --- |
 | `the workspace root ... is not mounted` | Mount `workspace-root` at the same host and container path. |
 | `this start has to read what the workspaces have, and nothing was changed: ...` | The [workspace root is not the one it was](#the-workspace-root-is-not-the-one-it-was). Mount the right folder and start Menagerie again. |
-| `... is not readable by uid N` | Make `/etc/menagerie/config.yml` readable by the workspace root's owner. |
+| `... is not readable by uid N` | Make `/etc/menagerie/config.yml` readable by the UID that the log names. |
 | `/var/lib/menagerie belongs to uid N ...` | Stop Menagerie and transfer ownership of the volume and its contents with `chown -R <uid>:<gid>`. On an agent, use the workspace root's owner. On a controller, use the non-root UID in the log and a group that lets it read the configuration. |
 | `/var/lib/menagerie/... is a symbolic link` / `is not a folder` | Replace the invalid entry with a real folder owned by the workspace root's owner. |
 | `... belongs to uid N, but Menagerie runs as uid M` | Stop Menagerie and transfer ownership of `/var/lib/menagerie` and its contents to UID `M` so `state/menagerie.db` and `state/agent.db` are preserved; only recreate the volume if discarding existing Menagerie state is intentional. |

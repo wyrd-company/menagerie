@@ -3,7 +3,7 @@ title: Run a controller and add workspace hosts
 product: menagerie
 ---
 
-Use one controller to manage workspaces on several hosts. Each workspace host runs an agent. All roles use the same Menagerie image on Linux with Docker Engine on `amd64` or `arm64`.
+Use one controller to manage workspaces on several hosts. Each workspace host runs an agent. See the [installation guide](install.md) for the image and supported platforms.
 
 ## Choose where Menagerie runs
 
@@ -19,7 +19,7 @@ Put a separate controller on a host without workspaces. It runs as an unprivileg
 
 1. [Configure the identity provider](install.md#configure-the-identity-provider). Put the controller behind a private HTTPS address that matches `oidc.redirect-url`.
 
-2. Download the controller's [compose.yml](examples/controller/compose.yml) and [config.yml](examples/controller/config.yml) into a deployment folder. Set `oidc.issuer`, `oidc.client-id` and `oidc.redirect-url`. Keep `workspace-root`, `controller` and all other agent settings out of this file. The controller's optional settings are `listen` for HTTP, `agents.listen` for agent connections, `template-versions` for template version checks, and `alerts` for notifications.
+2. Download the controller's [compose.yml](examples/controller/compose.yml) and [config.yml](examples/controller/config.yml) into a deployment folder. Set `oidc.issuer`, `oidc.client-id` and `oidc.redirect-url`. Make this file readable by UID 10001 for a new controller, or by the existing data volume's owner for a controller that already has data. Keep `workspace-root`, `controller` and all other agent settings out of this file. The controller's optional settings are `listen` for HTTP, `agents.listen` for agent connections, `template-versions` for template version checks, and `alerts` for notifications.
 
 3. The example publishes port 8080 on loopback for your reverse proxy. It uses `agents.listen: ":8022"` inside the container. In Compose's `.env` file, set `MENAGERIE_AGENT_BIND` to a private IP address on the controller host that the agents can reach. Allow TCP port 8022 from those hosts. Keep that port off the public internet.
 
@@ -32,11 +32,35 @@ Put a separate controller on a host without workspaces. It runs as an unprivileg
 
 5. Sign in at the controller's HTTPS address and open **Hosts**. There are no approved hosts yet. The controller makes `state/controller-key` in its data volume and logs its SHA256 fingerprint when it starts listening for agents. Keep the private key in the volume backup. If it is lost, the controller makes another and every agent refuses it until you set `controller.host-key` to the new fingerprint and restart that agent. Verify the new fingerprint in the controller's own log before changing the agents.
 
+## Add agents to an existing single-host install
+
+Keep `oidc`, `workspace-root` and the existing mounts. Add the SSH listener to `config.yml`:
+
+```yaml
+agents:
+  listen: ":8022"
+```
+
+In `compose.yml`, add this entry to the Menagerie service's existing `ports` list. Set `MENAGERIE_AGENT_BIND` in Compose's `.env` file to the host's private address that the new agents can reach.
+
+```yaml
+- "${MENAGERIE_AGENT_BIND}:8022:8022"
+```
+
+Run `docker compose up -d` and check the controller log for the listener and fingerprint. The local workspaces stay on the existing host and its agent needs no approval. Follow the next section to add each other host.
+
 ## Add a workspace host
 
 For a host that already runs Menagerie, use [Join an existing install to a controller](join-controller.md#join-an-existing-install) to keep its workspaces and settings.
 
-1. On the workspace host, prepare and mount the workspace root. Follow [Configure Wyrwood and Git identities](install.md#configure-wyrwood-and-git-identities) for the credentials this host needs. Give it the GitHub Apps and SSH keys that the templates and backup repositories it will use require.
+1. On the workspace host, mount the disk or share that will hold the workspace root. Create the root as the non-root user that will own the workspaces, or set its owner explicitly. The agent and its template service run as that owner. For a fresh host, replace `alice` with the workspace user's account and run:
+
+   ```sh
+   workspace_user=alice
+   sudo install -d -m 0700 -o "$workspace_user" -g "$(id -gn "$workspace_user")" /srv/menagerie/workspaces
+   ```
+
+   Run a Wyrwood agent on this host, version 0.7.1 or later. Follow [Configure Wyrwood and Git identities](install.md#configure-wyrwood-and-git-identities) for the credentials this host needs. Give it the GitHub Apps and SSH keys that the templates and backup repositories it will use require.
 
 2. Download the agent's [compose.yml](examples/agent/compose.yml) and [config.yml](examples/agent/config.yml) into a deployment folder. Use [the host mount table](install.md#prepare-the-host-and-start-menagerie) to match the workspace root, the optional workspace socket folder, and the Wyrwood consumer directory. Create the workspace socket folder if you keep `workspace-socket`. Use the same absolute workspace root path in the config, on the host and inside the container.
 
@@ -69,3 +93,9 @@ Use this when the agent's key has been lost or you need to retire it. Keep the w
 Delete the host's workspaces before removing it. Removal is refused while it has a workspace, including a create in progress. If the host also has folders whose names belong to workspaces elsewhere, [remove those folders first](join-controller.md#remove-a-folder-that-lost-its-name) if you want Menagerie to delete them. Otherwise they stay on the host without backups.
 
 Stop the agent, then find the host in **Hosts** and choose **Remove host**. Confirm and check that the host is gone from the list. If you start its agent again, its key needs approval again. To see what a disconnected host retains, see [When a host is away](troubleshooting.md#when-a-host-is-away).
+
+### Replace a host that will not return
+
+An away host keeps its workspace names, and you cannot remove the host while it has any workspaces. If you have a replacement machine, configure its agent with the same `controller.name` and approve its key as a replacement. The controller keeps its registrations and the host's workspace records. Restore the workspace root and the agent's data from host backups if you have them. The new host needs its own Docker Engine, Wyrwood binding and credentials. Key approval alone brings back neither workspace files nor running containers. Git branches hold only committed files.
+
+If the replacement has an empty root, the controller keeps the old records until the agent can verify the root or you accept it. Accepting an empty replacement root gives up the records and settings of the missing workspaces. Follow [Accept another folder as the workspace root](troubleshooting.md#accept-another-folder-as-the-workspace-root) only after deciding which data to restore. See the [open issue about recovering a lost host](https://github.com/wyrd-company/menagerie/issues/248).

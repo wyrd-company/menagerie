@@ -189,7 +189,7 @@ volumes:
 
 ## Upgrade Menagerie
 
-[Back up each host's data and configuration](backup-menagerie.md) first. On a workspace host, check that the workspace root is mounted at its configured path. Let running Menagerie jobs finish before you recreate the container.
+[Back up each host's data and configuration](backup-menagerie.md) first. On a workspace host, check that the workspace root is mounted at its configured path. Let running Menagerie jobs finish before you recreate the container. An older release refuses to start on a database with a schema it cannot read. To roll back across a schema change, restore the database or volume you backed up before the upgrade.
 
 Set `MENAGERIE_IMAGE` to the target release tag and run:
 
@@ -211,7 +211,7 @@ The first start divides `state/menagerie.db` into a controller database of the s
 2. In `/var/lib/menagerie/state`, set aside any `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm`. Rename `menagerie.db.before-split` to `menagerie.db`, keeping its owner and mode.
 3. Restore the 0.6.2 configuration with both roles and set `MENAGERIE_IMAGE` to `ghcr.io/wyrd-company/menagerie:0.6.2`. Start it with `docker compose up -d`. Sign in and verify that your workspaces and backup repository registrations are present.
 
-The old database lacks later registrations, policy selections and new workspaces' backup repository assignments. Workspace folders and containers stay on the host. When you upgrade again, Menagerie divides the database anew and keeps the newer release's earlier `agent.db` as `agent.db.replaced`. See [Make the agent its own install again](join-controller.md#make-the-agent-its-own-install-again) for the effect on a controller that took over this host.
+The old database lacks later registrations and policy selections. Workspace folders and containers stay on the host. Check for workspaces created after the restored database and reattach their backup repositories with **Move backups** if they have no assignment. When you upgrade again, Menagerie divides the database anew and keeps the newer release's earlier `agent.db` as `agent.db.replaced`. See [Make the agent its own install again](join-controller.md#make-the-agent-its-own-install-again) for the effect on a controller that took over this host.
 
 ### Roll back from 0.6.0 to 0.5.x
 
