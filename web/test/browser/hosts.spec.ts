@@ -265,7 +265,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(waiting.getByRole("button", { name: "Take over the rest" })).toBeEnabled();
       await expectNoHorizontalScroll(page);
       await waiting.screenshot({ path: `evidence/screenshots/takeover-waiting-${suffix}.png` });
-      const finished = page.getByRole("listitem", { name: "build" });
+      const finished = page
+        .getByRole("region", { name: "Approved" })
+        .getByRole("listitem", { name: "build" });
       await finished.getByText(/What came with this host/).click();
       await expect(finished.getByRole("button", { name: "Commit sample-alpha" })).toBeEnabled();
       await expectNoHorizontalScroll(page);

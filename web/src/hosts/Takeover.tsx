@@ -56,6 +56,8 @@ export function TakeoverWaiting({
     } catch (e) {
       if (e instanceof ApiError && e.kind === "takeover-changed") {
         setFailure("More names are taken. Read the updated list before confirming.");
+      } else if (e instanceof ApiError && e.kind === "unknown-offer") {
+        setFailure("This host's takeover changed. Read the updated details before confirming.");
       } else {
         setFailure(e instanceof Error ? e.message : String(e));
       }
@@ -179,8 +181,8 @@ export function TakeoverReport({
           <>
             <h4>Workspaces that kept their names</h4>
             <p>
-              Run Commit on each of these workspaces to put its files at the tip of its backup
-              branch.
+              Run Commit once on each workspace below so its backup branch holds the files from the
+              host that kept the name.
             </p>
             {!reported ? (
               <p role="status">
@@ -256,8 +258,8 @@ export function RemoveCopy({ name, host, holder }: { name: string; host: Host; h
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const { working, error, run } = useHostJob();
-  const ready =
-    hostCanWork(host) && (host.takeover?.state !== "done" || reportedAfter(host, host.takeover));
+  const finishedJoining = host.takeover?.state !== "done" || reportedAfter(host, host.takeover);
+  const ready = hostCanWork(host) && finishedJoining;
   const remove = (event: FormEvent) => {
     event.preventDefault();
     if (ready && typedName === name)
@@ -267,7 +269,10 @@ export function RemoveCopy({ name, host, holder }: { name: string; host: Host; h
   return (
     <div className="notice notice-warn takeover">
       <p>
-        The folder <span className="mono">{name}</span> is not backed up.
+        The folder <span className="mono">{name}</span>{" "}
+        {finishedJoining
+          ? "is not backed up."
+          : "stops backing up when this host finishes joining."}
         {holder ? ` The workspace with that name is on ${holder.name}.` : null}
       </p>
       <button
