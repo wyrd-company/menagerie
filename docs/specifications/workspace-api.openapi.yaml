@@ -1558,6 +1558,7 @@ components:
             - apply-failed
             - delete-unfinished
             - workspace-root-unreadable
+            - name-taken
         message:
           type: string
     StateEvent:

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -181,6 +182,60 @@ func TestAnInstallWorksOnUntilItIsTakenOver(t *testing.T) {
 			h.Errorf("the offer is made again: %s", *hello.Takeover)
 		}
 		h.offered(0)
+	})
+}
+
+// TestAJobOfATakenNameEndsBeforeTheHostHasJoined has a job of each workspace run when the answer
+// comes. The one of the name that another host has is stopped once no other can begin, and the log and
+// the inventory wait for its end, however long that takes. The other one goes on.
+func TestAJobOfATakenNameEndsBeforeTheHostHasJoined(t *testing.T) {
+	handsOver(t, none, func(h *handover) {
+		h.offered(1)
+		pushed, goes := make(chan error, 1), make(chan struct{})
+		goOn := sync.OnceFunc(func() { close(goes) })
+		defer goOn()
+		taken, err := h.jobs.Start("alpha", agentprotocol.OperationCommit, func(ctx context.Context, _ *jobs.Run) error {
+			<-ctx.Done()
+			_, err := h.data.BackedUp(context.WithoutCancel(ctx), "alpha")
+			pushed <- err
+			<-goes
+			return context.Cause(ctx)
+		})
+		h.ok(err)
+		kept, err := h.jobs.Start("beta", agentprotocol.OperationCommit, func(ctx context.Context, _ *jobs.Run) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-goes:
+				return nil
+			}
+		})
+		h.ok(err)
+		synctest.Wait()
+		h.answered(agentprotocol.TakeOverResult{Workspaces: []string{"beta"}, NameTaken: []string{"alpha"}}, nil)
+		if len(pushed) != 1 {
+			h.Fatalf("the job of alpha goes on: %+v, %+v", taken.Snapshot(), taken.Snapshot().Error)
+		}
+		if err := <-pushed; !errors.Is(err, agentstore.ErrNotAssigned) {
+			h.Errorf("as it is stopped another job of alpha could begin: %v", err)
+		}
+		time.Sleep(time.Minute)
+		const says = "alpha is not committed or backed up here any more"
+		if h.lines(says) != 0 || len(h.said()) != 0 {
+			h.Errorf("before it has ended the log says so %d times, and the agent says %q", h.lines(says), h.said())
+		}
+		goOn()
+		<-taken.Done()
+		<-kept.Done()
+		if said := h.said(); h.lines(says) != 1 || !slices.Contains(said, "inventory alpha beta stray") {
+			h.Errorf("after it the log says so %d times, and the agent says %q", h.lines(says), said)
+		}
+		if snap := taken.Snapshot(); snap.State != jobs.Failed || snap.Error.Kind != agent.KindNameTaken || !strings.Contains(snap.Error.Message, "a workspace on another host has the name alpha") {
+			h.Errorf("the job of alpha is %+v, %+v", snap, snap.Error)
+		}
+		if snap := kept.Snapshot(); snap.State != jobs.Succeeded {
+			h.Errorf("the job of beta is %+v, %+v", snap, snap.Error)
+		}
 	})
 }
 

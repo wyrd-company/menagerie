@@ -39,6 +39,8 @@ ONCE = "TestAnOfferIsTakenOnce"
 GOES = "TestAnOfferGoesWithItsHost"
 WORKS = "TestAnInstallWorksOnUntilItIsTakenOver"
 MADE = "TestAnOfferIsMadeUntilItsAnswerIsStored"
+STOPPED = "TestAJobOfATakenNameEndsBeforeTheHostHasJoined"
+SEES = "TestAManagerSeesTheJobsOfAHostThatWaits"
 SENT = "TestARemovalIsSentOnlyWhileTheNameIsAnothers"
 NO_COPY = "TestAFolderThatIsNoCopyStays"
 REPEATED = "TestARemovalOfACopyThatStoppedCanBeRepeated"
@@ -62,6 +64,10 @@ MUTANTS = [
     ("nothing-is-reported-before", EVENTS, "\tif s.Hello().Takeover == nil {\n\t\ta.looks.starting(s)\n", "\tif true {\n\t\ta.looks.starting(s)\n", WORKS),
     ("everything-is-after", EVENTS, "s.Hello().Takeover != nil && a.handsOver(ctx, s) {\n", "s.Hello().Takeover != nil && a.handsOver(ctx, s) && false {\n", WORKS),
     ("a-taken-name-is-backed-up-no-more", STORED, "DELETE FROM assignments WHERE workspace = ?", "DELETE FROM assignments WHERE workspace = ? AND 0", WORKS, AGENT),
+    ("its-job-is-stopped", OFFERS, "\t\t\ta.opts.Jobs.Stop(name, ", "\t\t\t_ = fmt.Sprint(name, ", STOPPED),
+    ("and-its-push-does-not-land-later", OFFERS, "\t\t\ta.opts.Jobs.Stop(name, ", "\t\t\t_ = fmt.Sprint(name, ", "TestABackupThatRunsAtTheAnswerEndsWithIt", "backend/cmd/menagerie"),
+    ("which-has-ended-before-the-host-joins", OFFERS, "\tover.Wait()\n", "", STOPPED),
+    ("and-says-why", "backend/internal/jobs/limits.go", "\tcase err != nil && j.stopped != nil:\n", "\tcase false && err != nil && j.stopped != nil:\n", "TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn"),
     ("a-failure-is-no-answer", OFFERS, "\t\tcase <-time.After(offerAgain):\n", "\t\tcase <-time.After(offerAgain):\n\t\t\treturn false\n", MADE),
     ("an-answer-that-is-not-stored-is-none", OFFERS, "\t}); err != nil {\n\t\treturn false\n\t}\n\ta.mu.Lock()\n", "\t}); false && err != nil {\n\t\treturn false\n\t}\n\ta.mu.Lock()\n", MADE),
     # The controller takes it once.
@@ -87,17 +93,17 @@ MUTANTS = [
     ("policies-that-wait-stay", SESSIONS, "\t\tcase <-p.joined:\n\t\t\tassign()\n", "\t\tcase <-p.joined:\n\t\t\t_ = assign\n", ALONE),
     ("nobody-waits-for-policies-there", COMMANDS, "\t\t\trefusal = ErrOffline\n", "\t\t\t<-p.assigned\n\t\t\trefusal = ErrOffline\n", ALONE),
     ("its-next-inventory-is-the-first", TAKES, "\t\t\t\tc.reports.forget(host)\n", "", "TestPoliciesThatJoinAreAppliedAlsoTheSecondTime"),
+    ("its-jobs-are-seen", SESSIONS, "p != nil && p.offered || c.holds", "false && p != nil || c.holds", SEES),
+    ("to-their-end", SESSIONS, "p != nil && p.offered || c.holds", "p != nil && !p.hasJoined() || c.holds", SEES),
+    ("only-while-it-offers-something", SESSIONS, "p != nil && p.offered || c.holds", "p != nil || c.holds", SEES),
+    ("they-are-not-the-other-workspaces", COMMANDS, "return job.host == host && job.workspace == workspace", "return job.workspace == workspace", SEES),
+    ("nor-do-its-policies-wait-for-them", CONTROLLER + "/life.go", "\t\t\t\tif c.holds(c.ctx, job.host, job.workspace) {\n", "\t\t\t\tif true {\n", SEES),
     # What is taken.
     ("settings-of-a-manager-stay", TAKES, "\tif here.Revision == 0 {\n", "\tif true {\n", RULES),
     ("nor-do-they-reach-other-hosts", TAKES, "\t\tif !others {\n", "\t\tif !others || true {\n", RULES),
     ("a-create-elsewhere-counts", DATA, "FROM workspaces WHERE host != ? LIMIT 1", "FROM workspaces WHERE host != ? AND creating = 0 LIMIT 1", RULES, CONTROLLER),
     ("required-policies-join", DATA, "\t\thas = with(w.Policies, settings.Required)\n", "\t\thas = with(w.Policies, nil)\n", RULES, CONTROLLER),
     ("which-is-another-selection", DATA, "\t\t\trevision++\n", "", RULES, CONTROLLER),
-    ("its-jobs-are-seen", SESSIONS, "p != nil && p.offered || c.holds", "false && p != nil || c.holds", SEES),
-    ("to-their-end", SESSIONS, "p != nil && p.offered || c.holds", "p != nil && !p.hasJoined() || c.holds", SEES),
-    ("only-while-it-offers-something", SESSIONS, "p != nil && p.offered || c.holds", "p != nil || c.holds", SEES),
-    ("they-are-not-the-other-workspaces", COMMANDS, "return job.host == host && job.workspace == workspace", "return job.workspace == workspace", SEES),
-    ("nor-do-its-policies-wait-for-them", CONTROLLER + "/life.go", "\t\t\t\tif c.holds(c.ctx, job.host, job.workspace) {\n", "\t\t\t\tif true {\n", SEES),
     ("a-selection-of-a-binding-is-not-here", DATA, "revision, w.Imported, w.Name)", "revision, true, w.Name)", RULES, CONTROLLER),
     ("the-newer-version-stays", TAKES, "return here.ID, tx.TakeVersion(here.ID, brought, applied.Newer)", "return here.ID, tx.TakeVersion(here.ID, brought, func(a, b string) bool { return true })", RULES),
     ("a-newer-version-is-taken", TAKES, "return here.ID, tx.TakeVersion(here.ID, brought, applied.Newer)", "return here.ID, nil", RULES),

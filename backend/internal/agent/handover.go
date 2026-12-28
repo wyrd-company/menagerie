@@ -8,11 +8,14 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/retry"
 )
 
@@ -23,6 +26,10 @@ type HandOver struct {
 	// Settled stores what the controller answered, so that no later process offers it again.
 	Settled func(ctx context.Context, taken agentprotocol.TakeOverResult) error
 }
+
+// KindNameTaken is the error kind of a job that was stopped because another host has the name of
+// its workspace.
+const KindNameTaken = "name-taken"
 
 // offerAgain is how long the agent waits before it repeats an offer that the controller could
 // not answer.
@@ -67,9 +74,6 @@ func (a *Agent) handsOver(ctx context.Context, s *agentsession.Session) bool {
 		}
 	}
 	a.opts.Logf("menagerie: the controller has taken over what this install had registered, with the workspaces: %s", orNone(taken.Workspaces))
-	for _, name := range taken.NameTaken {
-		a.opts.Logf("menagerie: %s is not committed or backed up here any more, because a workspace on another host has the name; its folder and its container stay as they are", name)
-	}
 	for _, k := range taken.Kept {
 		a.opts.Logf("menagerie: the controller kept what it had of %s: %s", k.Name, k.Message)
 	}
@@ -79,6 +83,18 @@ func (a *Agent) handsOver(ctx context.Context, s *agentsession.Session) bool {
 		return offer.Settled(context.WithoutCancel(ctx), taken)
 	}); err != nil {
 		return false
+	}
+	// A job that begins from here on finds no assignment of such a name. One that had found it may
+	// be about to push, over the branch that is the other workspace's now, so it ends first.
+	var over sync.WaitGroup
+	for _, name := range taken.NameTaken {
+		over.Go(func() {
+			a.opts.Jobs.Stop(name, jobs.Error{Kind: KindNameTaken, Message: fmt.Sprintf("the job was stopped, because a workspace on another host has the name %s and its backup branch; the folder here stays as it is, and is not backed up any more", name)})
+		})
+	}
+	over.Wait()
+	for _, name := range taken.NameTaken {
+		a.opts.Logf("menagerie: %s is not committed or backed up here any more, because a workspace on another host has the name; its folder and its container stay as they are", name)
 	}
 	a.mu.Lock()
 	a.handOver = nil

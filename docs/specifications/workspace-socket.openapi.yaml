@@ -102,7 +102,7 @@ components:
               properties:
                 kind:
                   type: string
-                  examples: [commit-failed, backup-failed, timed-out, internal-error]
+                  examples: [commit-failed, backup-failed, name-taken, timed-out, internal-error]
     RefusalEnvelope:
       type: object
       required: [error]

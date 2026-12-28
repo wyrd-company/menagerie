@@ -54,6 +54,7 @@ type Host struct {
 	UserKey ssh.PublicKey
 
 	mu         sync.Mutex
+	before     func(command string)
 	commands   []string
 	offered    []string
 	authorized map[string]bool
@@ -239,6 +240,17 @@ func (f *Host) Commands() []string {
 	return append([]string(nil), f.commands...)
 }
 
+// Wait waits until every Git command that has begun is over.
+func (f *Host) Wait() { f.sessions.Wait() }
+
+// Before has does called before each Git command runs, with the client connected and nothing
+// answered yet, nil for nothing.
+func (f *Host) Before(does func(command string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.before = does
+}
+
 func (f *Host) serve(l net.Listener, config *ssh.ServerConfig) {
 	for {
 		conn, err := l.Accept()
@@ -285,6 +297,7 @@ func (f *Host) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 		}
 		f.mu.Lock()
 		f.commands = append(f.commands, payload.Command)
+		before := f.before
 		f.mu.Unlock()
 		program, repo, ok := strings.Cut(payload.Command, " ")
 		repo = strings.Trim(repo, "'")
@@ -293,6 +306,9 @@ func (f *Host) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 			return
 		}
 		_ = req.Reply(true, nil)
+		if before != nil {
+			before(payload.Command)
+		}
 		cmd := exec.Command("git", strings.TrimPrefix(program, "git-"), repo)
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
 		cmd.Stdout, cmd.Stderr = channel, channel.Stderr()

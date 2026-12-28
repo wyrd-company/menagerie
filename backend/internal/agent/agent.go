@@ -91,7 +91,8 @@
 // inventory and no report of a workspace, because nothing here is to be found by the controller
 // before it was handed over. The events of its jobs it sends. With the answer it stores that the
 // offer is settled, and from then on it is an agent as any other. A workspace whose name another
-// host has loses its assignment in that step: nothing here commits it any more.
+// host has loses its assignment in that step, and a job of it that runs is stopped: nothing here
+// commits it or pushes to its branch any more.
 //
 // # What the controller decides
 //

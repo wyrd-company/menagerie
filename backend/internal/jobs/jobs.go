@@ -283,6 +283,21 @@ func (m *Manager) Active(workspace string) (*Job, bool) {
 	return job, ok
 }
 
+// Stop cancels the workspace's unfinished job, and returns once it has ended, with all that it was
+// doing, and has given back the workspace's slot. It fails with why, unless it succeeds
+// nevertheless because it had done its work by then. Without such a job it returns at once.
+func (m *Manager) Stop(workspace string, why Error) {
+	job, ok := m.Active(workspace)
+	if !ok {
+		return
+	}
+	job.mu.Lock()
+	job.stopped = &why
+	job.mu.Unlock()
+	job.cancel(errors.New(why.Message))
+	<-job.done
+}
+
 // All returns every job of this process, in the order they started.
 func (m *Manager) All() []*Job {
 	m.mu.Lock()
@@ -328,6 +343,8 @@ type Job struct {
 	deadline *time.Time
 	limit    *Limit
 	timedOut *Error
+	// stopped is why someone stopped it (Manager.Stop), nil while nobody has.
+	stopped *Error
 	// final says that the runner's final step has begun (Run.Final), or the runner has
 	// returned: no time limit counts from then on, so the outcome is the step's.
 	final bool

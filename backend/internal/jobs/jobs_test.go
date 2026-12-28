@@ -566,3 +566,50 @@ func TestAFreeSlotIsTaken(t *testing.T) {
 		m.Wait()
 	}
 }
+
+// TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn stops the job of a workspace. Whoever does so goes
+// on once the runner has returned and the slot is free, and the job fails with the reason that was
+// given, unless it had done its work by then.
+func TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn(t *testing.T) {
+	why := Error{Kind: "name-taken", Message: "another host has the name"}
+	for name, tt := range map[string]struct {
+		returns func(ctx context.Context) error
+		state   State
+		error   *Error
+	}{
+		"it fails for the end of its context":  {func(ctx context.Context) error { return context.Cause(ctx) }, Failed, &why},
+		"it ends as one that nobody waits for": {func(context.Context) error { return ErrEnded }, Failed, &why},
+		"it had done its work":                 {func(context.Context) error { return nil }, Succeeded, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewManager(t.Context(), Options{})
+			m.Stop("alpha", why)
+			began, returned := make(chan struct{}), false
+			job, err := m.Start("alpha", "commit", func(ctx context.Context, _ *Run) error {
+				close(began)
+				<-ctx.Done()
+				returned = true
+				return tt.returns(ctx)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := m.Start("beta", "commit", func(ctx context.Context, _ *Run) error { <-ctx.Done(); return ctx.Err() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-began
+			m.Stop("alpha", why)
+			snap := job.Snapshot()
+			if !returned || snap.State != tt.state || (snap.Error == nil) != (tt.error == nil) || snap.Error != nil && *snap.Error != *tt.error {
+				t.Errorf("returned %t, and the job is %+v, %+v", returned, snap, snap.Error)
+			}
+			if _, busy := m.Active("alpha"); busy {
+				t.Error("the workspace is busy")
+			}
+			if state := other.Snapshot().State; state != Running {
+				t.Errorf("the job of another workspace is %s", state)
+			}
+		})
+	}
+}
