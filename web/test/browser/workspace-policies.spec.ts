@@ -73,11 +73,12 @@ for (const [name, message] of [
     await expectNoHorizontalScroll(page);
     await shot(page, `task-24-create-key-${name}`);
     // The same key failure can happen before the form has its policy list.
+    let policyMessage: string = message;
     await page.route("**/api/policies", async (route) => {
       await route.fulfill({
         status: 503,
         contentType: "application/json",
-        body: JSON.stringify({ error: { kind: "wyrwood-unavailable", message } }),
+        body: JSON.stringify({ error: { kind: "wyrwood-unavailable", message: policyMessage } }),
       });
     });
     await page.reload();
@@ -85,5 +86,9 @@ for (const [name, message] of [
     await expect(page.getByRole("button", { name: "Retry policies" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Begin interview" })).toBeDisabled();
     await shot(page, `task-24-create-key-${name}-load`);
+    policyMessage = "Could not read the operator key again.";
+    await page.getByRole("button", { name: "Retry policies" }).click();
+    await expect(alert).toContainText(policyMessage);
+    await expect(page.getByRole("status").filter({ hasText: policyMessage })).toHaveCount(0);
   });
 }

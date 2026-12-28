@@ -34,7 +34,7 @@ export function CheckNotice({
         {checking ? checkingText : retry}
       </button>
       <span className="sr-only" role="status">
-        {checking ? checkingText : asked ? (message ?? checkedText) : ""}
+        {checking ? checkingText : asked && !alert ? (message ?? checkedText) : ""}
       </span>
     </div>
   );

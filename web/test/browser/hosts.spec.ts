@@ -201,11 +201,23 @@ test("groups by host first, remembers By name, and filters by host", async ({ pa
     .getByRole("list", { name: "Workspaces", exact: true })
     .getByRole("listitem")
     .filter({ hasText: "sample-beta" });
-  for (const width of [1100, 1280, 1360, 1440, 1920]) {
+  const connected = page
+    .locator(".entry-host .status-label")
+    .getByText("Connected", { exact: true });
+  for (const width of [721, 820, 1024, 1100, 1280, 1360, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     const badge = await updateRow.getByText("Needs an update").boundingBox();
     const state = await updateRow.locator(".entry-state").boundingBox();
     expect(badge!.x + badge!.width).toBeLessThan(state!.x);
+    const connectedLines = await connected.evaluateAll((labels) =>
+      labels.map((label) => {
+        const text = document.createRange();
+        text.selectNodeContents(label);
+        return text.getClientRects().length;
+      }),
+    );
+    expect(connectedLines.length).toBeGreaterThan(0);
+    expect(connectedLines, `Connected lines at ${width}px`).toEqual(connectedLines.map(() => 1));
   }
   await page.getByRole("combobox", { name: "Host" }).selectOption("build");
   await expect(rows).toHaveText(["sample-gamma"]);
@@ -1264,6 +1276,67 @@ test("an approval announces success without interrupting the host name being typ
   await name.press("End");
   await name.pressSequentially("-office");
   await expect(name).toHaveValue("new-office");
+});
+
+test("holding Enter while acknowledging new names does not confirm the takeover", async ({
+  page,
+}) => {
+  let names = [{ name: "shared", host: "office" }];
+  await page.clock.install();
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({
+      json: {
+        ...data,
+        pending: [],
+        hosts: [
+          office,
+          {
+            ...build,
+            takeover: {
+              state: "waiting",
+              offerId: "build",
+              brings: {
+                workspaces: ["notes"],
+                templates: [],
+                backupRepositories: [],
+                policySettings: false,
+              },
+              nameTaken: names,
+              confirmed: false,
+              lacksCredentials: [],
+              problem: null,
+            },
+          },
+        ],
+      },
+    }),
+  );
+  const reply = holdReply();
+  await page.route("**/api/hosts/build/takeover", async (route) => {
+    await reply.promise;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto("/hosts");
+  const confirm = page.getByRole("button", { name: "Take over the rest" });
+  await expect(confirm).toBeEnabled();
+  names = [...names, { name: "extra", host: "office" }];
+  await page.clock.runFor(5_100);
+  const acknowledge = page.getByRole("button", { name: "I’ve read the updated list" });
+  await expect(acknowledge).toBeVisible();
+  await acknowledge.focus();
+  await page.keyboard.down("Enter");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(confirm).toBeEnabled();
+  const request = page.waitForRequest("**/api/hosts/build/takeover");
+  await page.keyboard.press("Enter");
+  expect((await request).postDataJSON()).toEqual({
+    offerId: "build",
+    nameTaken: ["shared", "extra"],
+  });
+  reply.release();
 });
 
 test("a host poll that never answers times out so later polls can finish", async ({ page }) => {

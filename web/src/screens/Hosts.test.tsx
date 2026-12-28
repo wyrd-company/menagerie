@@ -207,6 +207,48 @@ const finish = {
   kept: [{ kind: "template", name: "Kit", message: "This host called it Old kit." }],
 } satisfies NonNullable<Hosts["hosts"][number]["takeover"]>;
 
+test.each(["Keep host", "Dismiss reminder"])(
+  "%s keeps pending keys blocked until they are reviewed",
+  async (action) => {
+    const user = userEvent.setup();
+    const call = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (path) =>
+        path === "/api/jobs"
+          ? Response.json({ jobs: [] })
+          : Response.json({ error: { kind: "unknown-host", message: "Gone." } }, { status: 404 }),
+      );
+    const hosts = [{ ...old, takeover: finish, reportedAt: "2026-12-28T09:00:04Z" }, keeping];
+    const refresh = async () => {};
+    const { rerender } = render(
+      <HostsScreen data={{ ...data, hosts }} error={null} refresh={refresh} />,
+    );
+    await user.click(screen.getAllByRole("button", { name: "Approve host" })[0]!);
+    rerender(
+      <HostsScreen
+        data={{ ...data, hosts, pending: data.pending.slice(1) }}
+        error={null}
+        refresh={refresh}
+      />,
+    );
+
+    if (action === "Keep host") {
+      const host = screen.getByRole("listitem", { name: "old" });
+      await user.click(within(host).getByRole("button", { name: "Remove host" }));
+    }
+    await user.click(screen.getByRole("button", { name: action }));
+    const approve = screen.getByRole("button", { name: "Approve host" });
+    const reject = screen.getByRole("button", { name: "Reject" });
+    expect(approve).toBeDisabled();
+    expect(reject).toBeDisabled();
+    await user.click(approve);
+    expect(call.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Review pending keys" }));
+    expect(approve).toBeEnabled();
+    expect(reject).toBeEnabled();
+  },
+);
+
 test("reads the new list after a takeover changes and confirms just the names shown", async () => {
   const user = userEvent.setup();
   const call = vi
@@ -386,7 +428,11 @@ test.each([true, false])(
       expect(screen.queryByRole("button", { name: "Commit shared" })).not.toBeInTheDocument(),
     );
     if (stored)
-      expect(localStorage.getItem("menagerie.takeover.recorded")).toContain('"handled":["shared"]');
+      await waitFor(() =>
+        expect(localStorage.getItem("menagerie.takeover.recorded")).toContain(
+          '"handled":["shared"]',
+        ),
+      );
     rerender(
       <HostsScreen data={{ ...initial, hosts: [keeping] }} error={null} refresh={refresh} />,
     );

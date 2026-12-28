@@ -45,11 +45,11 @@ const noJobs: Job[] = [];
 export function HostsScreen({ data, error, refresh }: Props) {
   const [adding, setAdding] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
+  const [reviewKeys, setReviewKeys] = useState(false);
   const [outcome, setOutcome] = useState<{
     text: string;
     failed?: boolean;
     trigger?: HTMLButtonElement;
-    reviewKeys?: boolean;
     confirmed?: HostAction["confirmed"];
   } | null>(null);
   const [jobs, setJobs] = useState(noJobs);
@@ -89,7 +89,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
   }, [outcome]);
 
   const perform: Perform = async (action) => {
-    if (active.current || (action.pendingKey && outcome?.reviewKeys)) return false;
+    if (active.current || (action.pendingKey && reviewKeys)) return false;
     active.current = true;
     setWorking(action.id);
     let next;
@@ -98,6 +98,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
       next = { text: action.success, confirmed: action.confirmed };
     } catch (e) {
       const staleKey = action.pendingKey && e instanceof ApiError && e.kind === "unknown-host";
+      if (staleKey) setReviewKeys(true);
       next = {
         text: staleKey
           ? `The key for ${action.pendingKey} is no longer waiting. If the host returns, compare its fingerprint again.`
@@ -105,7 +106,6 @@ export function HostsScreen({ data, error, refresh }: Props) {
             ? (hostErrorMessage(e.kind) ?? e.message)
             : String(e),
         failed: true,
-        reviewKeys: !!staleKey,
       };
     }
     setOutcome({ ...next, trigger: action.trigger });
@@ -167,16 +167,17 @@ export function HostsScreen({ data, error, refresh }: Props) {
       >
         {result ? <p>{result}</p> : null}
       </div>
-      {outcome?.reviewKeys ? (
+      {reviewKeys ? (
         <button
           type="button"
           disabled={working !== null}
-          onClick={(event) =>
+          onClick={(event) => {
+            setReviewKeys(false);
             setOutcome({
               trigger: event.currentTarget,
               text: "Pending keys can be reviewed again. Compare the fingerprint before approving.",
-            })
-          }
+            });
+          }}
         >
           Review pending keys
         </button>
@@ -192,7 +193,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
                 existing={data.hosts.find((host) => host.name === pending.name)}
                 perform={perform}
                 working={working}
-                reviewKeys={outcome?.reviewKeys ?? false}
+                reviewKeys={reviewKeys}
               />
             ))}
           </ul>
