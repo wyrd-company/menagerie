@@ -30,10 +30,14 @@ const (
 // key, or the controller's host key. Without the file it generates a key and
 // writes it there, for its owner alone, and created is true. A file that holds
 // no key, or cannot be read, is an error that names it, and is kept: another key in its
-// place would be one that nobody on the other side knows.
+// place would be one that nobody on the other side knows. So is a link to a file that is not
+// there, as when the mount with the key is missing.
 func LoadOrCreateKey(path string) (key ssh.Signer, created bool, err error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, there := os.Lstat(path); !errors.Is(there, fs.ErrNotExist) {
+			return nil, false, fmt.Errorf("SSH key: %s is there, and leads to no file: %w", path, err)
+		}
 		created = true
 		data, err = createKey(path)
 	}

@@ -384,15 +384,18 @@ func TestAKeyIsKept(t *testing.T) {
 	if data, _ := os.ReadFile(path); string(data) != "no key" {
 		t.Errorf("the file was replaced with %q", data)
 	}
-	// Neither is one that cannot be read taken for one that is not there.
-	if err := errors.Join(os.Remove(path), os.Symlink(path, path)); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := LoadOrCreateKey(path); err == nil || !strings.Contains(err.Error(), path) {
-		t.Errorf("a file that cannot be read: %v", err)
-	}
-	if to, err := os.Readlink(path); err != nil || to != path {
-		t.Errorf("the file that cannot be read was replaced: %q, %v", to, err)
+	// Neither is one that cannot be read taken for one that is not there, nor a link into a
+	// mount that is missing.
+	for what, target := range map[string]string{"a file that cannot be read": path, "a link to nothing": filepath.Join(t.TempDir(), "missing", "key")} {
+		if err := errors.Join(os.Remove(path), os.Symlink(target, path)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := LoadOrCreateKey(path); err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if to, err := os.Readlink(path); err != nil || to != target {
+			t.Errorf("%s was replaced: %q, %v", what, to, err)
+		}
 	}
 }
 
