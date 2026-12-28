@@ -175,6 +175,23 @@ func look(path string) (version int, whole bool, err error) {
 	return version, marks > 0, nil
 }
 
+// NameIn is the name of the host in the agent's database at path, "" for none and without a
+// database. It changes nothing in it.
+func NameIn(path string) (name string, err error) {
+	if there, err := Exists(path); err != nil || !there {
+		return "", err
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return "", failed(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow(`SELECT coalesce(name, '') FROM host`).Scan(&name); err != nil {
+		return "", failed(err)
+	}
+	return name, nil
+}
+
 // Store is an agent's data.
 type Store struct {
 	db   *sql.DB
@@ -358,7 +375,7 @@ func (s *Store) Name(ctx context.Context) (name string, err error) {
 	return name, err
 }
 
-// SetName records the name that Docker gives the host.
+// SetName records the name of the host.
 func (s *Store) SetName(ctx context.Context, name string) error {
 	return s.Update(ctx, func(t *Tx) error {
 		_, err := t.exec(`UPDATE host SET name = ?`, name)

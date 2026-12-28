@@ -147,11 +147,17 @@ func before(t testing.TB, path string) facts {
 // database that owns it.
 func after(t testing.TB, h *host) facts {
 	t.Helper()
+	return afterOn(t, h, "local")
+}
+
+// afterOn is after for a host that the service has named.
+func afterOn(t testing.TB, h *host, name string) facts {
+	t.Helper()
 	f := facts{}
 	decided := open(t, h.controller())
 	defer decided.Close()
 	for of, query := range map[string]string{"template": registrations, "version": versions, "repository": repositories, "settings": settings, "import": imports, "policy": selected,
-		"workspace": `SELECT name, creating, coalesce(template, '-'), coalesce(backup_repository, '-'), coalesce(applied_version, '-'), coalesce(applied_commit, '-'), selection_revision, selection_imported FROM workspaces WHERE host = 'local'`,
+		"workspace": `SELECT name, creating, coalesce(template, '-'), coalesce(backup_repository, '-'), coalesce(applied_version, '-'), coalesce(applied_commit, '-'), selection_revision, selection_imported FROM workspaces WHERE host = '` + name + `'`,
 		"named":     `SELECT name, policy_values, coalesce(xolotl_key, '-') FROM workspaces`,
 	} {
 		f.query(t, decided, of, query)

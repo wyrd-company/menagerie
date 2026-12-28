@@ -71,13 +71,15 @@ type named interface {
 }
 
 // ownHost names the host of this process, and returns the name that the controller has
-// for it. It is the one Docker Engine gives, or the last one that it gave while it does
-// not answer. A name that another host has is not taken.
+// for it. It is the one Docker Engine gives, or the last one that it had while Docker Engine does
+// not answer. A name that another host has is not taken. The agent's data keep the name that the
+// host has at the controller: by it a later start knows whose agent this process was.
 func ownHost(ctx context.Context, held *agentstore.Store, decided *store.Store, docker named) (string, error) {
 	name, err := held.Name(ctx)
 	if err != nil {
 		return "", err
 	}
+	called := cmp.Or(name, store.LocalHost)
 	asked, stop := context.WithTimeout(ctx, nameWait)
 	defer stop()
 	switch given, err := docker.HostName(asked); {
@@ -85,16 +87,18 @@ func ownHost(ctx context.Context, held *agentstore.Store, decided *store.Store, 
 		log.Printf("menagerie: Docker Engine does not name this host: %v", err)
 	case !agentprotocol.ValidName(given):
 		log.Printf("menagerie: Docker Engine names this host %q, which is no name of a host here", given)
-	case given != name:
-		name = given
-		if err := held.SetName(ctx, name); err != nil {
-			return "", err
-		}
+	default:
+		called = given
 	}
-	name = cmp.Or(name, store.LocalHost)
-	has, err := decided.NameOwnHost(ctx, name)
-	if err == nil && has != name {
-		log.Printf("menagerie: another host has the name %s, so this one is still %s", name, has)
+	has, err := decided.NameOwnHost(ctx, called)
+	if err != nil {
+		return "", err
+	}
+	if has != called {
+		log.Printf("menagerie: another host has the name %s, so this one is still %s", called, has)
+	}
+	if has != name {
+		err = held.SetName(ctx, has)
 	}
 	return has, err
 }
