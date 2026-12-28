@@ -3,6 +3,7 @@ package controller_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing/synctest"
@@ -75,6 +76,9 @@ func (r *rig) peerOn(host string) *peer {
 					if _, ok := params.(agentprotocol.Credentials); ok {
 						p.mu.Lock()
 						defer p.mu.Unlock()
+						if p.mute {
+							return nil, errors.New("not said in this test")
+						}
 						return p.offers, nil
 					}
 					if p.quiet {

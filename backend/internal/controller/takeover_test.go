@@ -659,12 +659,15 @@ func TestAnOfferWaitsForACredential(t *testing.T) {
 			})
 		})
 	}
-	t.Run("one that its URL chooses is not looked for", func(t *testing.T) {
-		amongPeers(t, func(r *rig) {
-			r.changes(registers(template(store.Credential{})))
-			r.joins("site-b", brings).taken()
+	for name, mute := range map[string]bool{"one that its URL chooses is not looked for": false, "nor does it matter what the host cannot say": true} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				r.mute = mute
+				r.changes(registers(template(store.Credential{})))
+				r.joins("site-b", brings).taken()
+			})
 		})
-	})
+	}
 }
 
 // TestAHostThatWaitsIsLeftAlone has the host of an offer that waits say what it has, and a manager

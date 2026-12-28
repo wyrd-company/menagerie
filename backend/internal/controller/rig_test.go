@@ -96,6 +96,8 @@ type rig struct {
 	found func()
 	// unlocated is why the host of a workspace cannot be told, nil when it can.
 	unlocated error
+	// mute has no peer say which credentials its host offers.
+	mute bool
 	// stopPeers disconnect the peers of the test.
 	stopPeers []func()
 }
