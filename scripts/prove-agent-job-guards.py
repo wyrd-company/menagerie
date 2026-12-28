@@ -151,7 +151,7 @@ MUTANTS = [
     ("asks-for-the-events-it-lacks", SESSIONS, "\t\tif !lacks {\n", "\t\tif after >= 0 || !lacks {\n", "TestTheStreamGoesOnAcrossACut"),
     ("a-restarted-controller-asks-too", SESSIONS, "\t\tif !lacks {\n", "\t\tif after == 0 || !lacks {\n", "TestARestartedControllerGetsTheJobsBack"),
     ("only-its-own-hosts-jobs", SESSIONS, "if job == nil || job.host != host || job.process != process {", "if false {", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
-    ("only-its-own-workspaces", SESSIONS, "operation == agentprotocol.OperationRemoveCopy || p != nil && p.offered || c.holds(ctx, host, workspace)", "p == nil || p != nil", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
+    ("only-its-own-workspaces", SESSIONS, "operation == agentprotocol.OperationRemoveCopy || agentprotocol.HostBegins(operation) && p != nil && p.offered || c.holds(ctx, host, workspace)", "p == nil || p != nil", "TestTheEventsOfAnotherHostsJobAreLeftOut"),
     # What the API says of a job is of one moment.
     ("shown-with-its-first-event", COMMANDS, "\t_, known := job.look()\n\treturn job, known\n", "\t_, _ = job.look()\n\treturn job, true\n", "TestALostStartRunsOnce"),
     ("the-active-job-has-not-ended", COMMANDS, "known && !snap.State.Terminal() &&", "known &&", "TestAJobIsShownAsItsAgentHasIt"),

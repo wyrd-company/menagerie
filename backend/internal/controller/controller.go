@@ -395,7 +395,7 @@ func (c *Controller) tell(ctx context.Context, host, process, id, workspace stri
 func (c *Controller) find(ctx context.Context, host, process, id, workspace, operation string) *Job {
 	job, listed := c.job(id)
 	p := c.on(host)
-	if !listed && (operation == agentprotocol.OperationRemoveCopy || p != nil && p.offered || c.holds(ctx, host, workspace)) {
+	if !listed && (operation == agentprotocol.OperationRemoveCopy || agentprotocol.HostBegins(operation) && p != nil && p.offered || c.holds(ctx, host, workspace)) {
 		job = c.enter(host, process, id, workspace)
 	}
 	if job == nil || job.host != host || job.process != process {

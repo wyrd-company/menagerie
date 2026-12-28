@@ -763,7 +763,6 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 func TestAManagerSeesTheJobsOfAHostThatWaits(t *testing.T) {
 	amongPeers(t, func(r *rig) {
 		r.on("site-c", "alpha")
-		keeps := r.peerOn("site-c")
 		o := r.joins("site-b", agentprotocol.TakeOver{Workspaces: []agentprotocol.OfferedWorkspace{offered("alpha"), offered("beta")}})
 		shown := func(job string) jobs.Snapshot {
 			r.Helper()
@@ -793,10 +792,14 @@ func TestAManagerSeesTheJobsOfAHostThatWaits(t *testing.T) {
 				r.Errorf("the alerts are %q", got)
 			}
 		}
-		// A job says that the workspace root went as it applied policies, which has those of the
-		// workspace applied again, but not of another host's.
-		o.tells(agentprotocol.NewID(), "alpha", "apply-policies", 1, "result", result("failed", workspace.KindUnusable))
-		keeps.idle()
+		// A host begins no job but a commit by itself.
+		for _, operation := range []string{"upgrade", "create", "apply-policies"} {
+			job := agentprotocol.NewID()
+			o.tells(job, "alpha", operation, 1, "state", running)
+			if got := shown(job); got.JobID != "" {
+				r.Errorf("a host speaks for the workspace of another one: %+v", got)
+			}
+		}
 
 		runs, begins := agentprotocol.NewID(), agentprotocol.NewID()
 		o.tells(runs, "alpha", "commit", 1, "state", running)
@@ -818,6 +821,34 @@ func TestAManagerSeesTheJobsOfAHostThatWaits(t *testing.T) {
 			r.Errorf("a host speaks for the workspace of another one: %+v", got)
 		}
 	})
+}
+
+// TestPoliciesThatLostTheirRootAreNotThoseOfAnotherHost has a job apply the policies of a workspace,
+// the name go to another host, and the job end because the workspace root went. The policies would be
+// applied again then, but the workspace of the name is another one by now.
+func TestPoliciesThatLostTheirRootAreNotThoseOfAnotherHost(t *testing.T) {
+	for name, moves := range map[string]bool{"the name goes to another host": true, "the workspace stays": false} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				r.on("site-b", "alpha")
+				had, has := r.peerOn("site-b"), r.peerOn("site-c")
+				job := agentprotocol.NewID()
+				had.tells(job, "alpha", "apply-policies", 1, "state", running)
+				if moves {
+					r.changes(func(tx *store.Tx) error {
+						return errors.Join(tx.RemoveWorkspace("alpha"), tx.AddWorkspace("alpha", "site-c"))
+					})
+				}
+				had.tells(job, "alpha", "apply-policies", 2, "result", result("failed", workspace.KindUnusable))
+				has.idle()
+				if moves {
+					had.idle()
+				} else if again, _ := next[agentprotocol.StartJob](had); again.Operation != agentprotocol.OperationApplyPolicies {
+					r.Errorf("the host is asked for %+v", again)
+				}
+			})
+		})
+	}
 }
 
 // TestAnOfferIsTakenOnce loses the answer in each way that it can be lost. The host hears the same

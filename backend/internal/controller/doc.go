@@ -505,8 +505,9 @@
 // template or a backup repository, for which any connected host may be chosen.
 //
 // The events of its jobs are taken as those of any host, so a manager hears of a backup that
-// fails. That is so also of a job on a folder whose name a workspace of another host has, because
-// the host backs that folder up until its offer is settled, and such an offer waits the longest. A
+// fails. That is so also of a commit of a folder whose name a workspace of another host has,
+// because the host backs that folder up until its offer is settled, and such an offer waits the
+// longest. A commit is all that a host begins by itself, so nothing else is taken on such a name. A
 // job is of the host that runs it, and is in the list with that host. The jobs of a workspace are
 // those of the host that has it.
 //

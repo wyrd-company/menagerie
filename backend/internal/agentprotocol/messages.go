@@ -334,6 +334,11 @@ const (
 	OperationRemoveCopy    = "remove-copy"
 )
 
+// HostBegins says that a host begins jobs of this operation by itself: a commit, on its schedule
+// and when the workspace socket asks for one. A job of any other is one that the controller asked
+// for.
+func HostBegins(operation string) bool { return operation == OperationCommit }
+
 // StartJob starts a job. An agent that knows JobID answers as it did the
 // first time. The error workspace-busy has ActiveJobID.
 type StartJob struct {
