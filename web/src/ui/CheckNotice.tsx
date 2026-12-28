@@ -2,6 +2,7 @@ import { useState } from "react";
 
 export function CheckNotice({
   message,
+  alert = false,
   checking,
   retry,
   checkingText,
@@ -9,6 +10,7 @@ export function CheckNotice({
   onRetry,
 }: {
   message: string | null;
+  alert?: boolean;
   checking: boolean;
   retry: string;
   checkingText: string;
@@ -19,7 +21,7 @@ export function CheckNotice({
   if (!message && !asked) return null;
   return (
     <div className="notice notice-warn">
-      <p>{message ?? checkedText}</p>
+      <p role={alert ? "alert" : undefined}>{message ?? checkedText}</p>
       <button
         type="button"
         aria-disabled={checking}

@@ -511,6 +511,7 @@ function StartCreate({
               ? `${hostName} did not answer the policy check.`
               : policyError || null
           }
+          alert={!selectedUnavailable && !!policyError}
           checking={checkingPolicies}
           retry="Retry policies"
           checkingText="Checking policies…"
