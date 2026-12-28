@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
+	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
@@ -109,5 +112,69 @@ func TestAStartChecksTheTemplatesWithNoRequest(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("a start recorded no version check of the kit within %s, with no request", within)
 		}
+	}
+}
+
+// TestAPartThatDoesNotStartClosesThoseBefore has each part of the agent's start fail in turn. The
+// error is that of the part, and the sockets that were opened before it are closed again.
+func TestAPartThatDoesNotStartClosesThoseBefore(t *testing.T) {
+	// The image has the client of the workspace sockets beside the service.
+	client, err := clientPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(client, []byte("sample client"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(client) })
+	for name, c := range map[string]struct {
+		change func(t *testing.T, cfg *config.Config)
+		says   string
+	}{
+		"the workspace sockets": {func(t *testing.T, cfg *config.Config) {
+			cfg.WorkspaceSocket.Folder = filepath.Join(cfg.WorkspaceSocket.Folder, "absent")
+		}, "workspace-socket.folder"},
+		"the hook runner socket": {func(t *testing.T, cfg *config.Config) {
+			if err := os.WriteFile(cfg.TemplateService.HookRunnerSocket, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "hook runner socket"},
+		"what provisions": {func(_ *testing.T, cfg *config.Config) {
+			cfg.Provisioning = &config.Provisioning{Wyrwood: &config.Wyrwood{Controller: "no address"}}
+		}, "ssh://"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A socket's path is short.
+			short, err := os.MkdirTemp("", "ws")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(short) })
+			root, sockets := filepath.Join(short, "root"), filepath.Join(short, "sockets")
+			if err := errors.Join(os.MkdirAll(filepath.Join(root, "alpha"), 0o755), os.Mkdir(sockets, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+			cfg := &config.Config{WorkspaceRoot: root, WyrwoodDirectory: short, WorkspaceSocket: &config.WorkspaceSocket{Folder: sockets},
+				TemplateService: config.TemplateService{HookRunnerSocket: filepath.Join(short, "hooks.sock")}}
+			c.change(t, cfg)
+			on, err := openHost(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer on.docker.Close()
+			own, err := startAgent(t.Context(), cfg, on, controllertest.AgentData(t))
+			if err == nil {
+				own.close()
+			}
+			if err == nil || !strings.Contains(err.Error(), c.says) {
+				t.Fatalf("the start came to %v, without %q", err, c.says)
+			}
+			for _, socket := range []string{filepath.Join(sockets, "alpha", devcontainer.WorkspaceSocketName), filepath.Join(short, "hooks.sock")} {
+				if conn, err := net.Dial("unix", socket); err == nil {
+					conn.Close()
+					t.Errorf("%s still answers", socket)
+				}
+			}
+		})
 	}
 }

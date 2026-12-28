@@ -269,9 +269,10 @@ func (a *hostAgent) close() {
 }
 
 // startAgent starts what the agent does by itself: scheduled commits, the workspace sockets and
-// the hook runner socket. Its jobs run in ctx.
-func startAgent(ctx context.Context, cfg *config.Config, on onHost, held *agentstore.Store) (own *hostAgent, err error) {
-	own = &hostAgent{}
+// the hook runner socket. Its jobs run in ctx. When a part cannot be started those before it are
+// closed.
+func startAgent(ctx context.Context, cfg *config.Config, on onHost, held *agentstore.Store) (_ *hostAgent, err error) {
+	own := &hostAgent{}
 	defer func() {
 		if err != nil {
 			own.close()
@@ -332,16 +333,19 @@ func startAgent(ctx context.Context, cfg *config.Config, on onHost, held *agents
 // composeController composes the controller on its data. closeAlerts gives the queued alerts
 // the delivery time limit, no more, once the controller has ended.
 func composeController(cfg *config.Config, decided *store.Store) (options controller.Options, closeAlerts func(), err error) {
+	// It is there from the first start on, so that an operator can read its fingerprint
+	// before the first agent of another host is set up.
+	key, _, err := agentsession.LoadOrCreateKey(agentsession.ControllerKeyPath)
+	if err != nil {
+		return options, nil, err
+	}
+	// The last that can fail: from here on it has a worker to be closed.
 	webhook, err := alertWebhook(cfg)
 	if err != nil {
 		return options, nil, err
 	}
 	options = controllerOptions(cfg, decided, webhook)
-	// It is there from the first start on, so that an operator can read its fingerprint
-	// before the first agent of another host is set up.
-	if options.HostKey, _, err = agentsession.LoadOrCreateKey(agentsession.ControllerKeyPath); err != nil {
-		return options, nil, err
-	}
+	options.HostKey = key
 	return options, func() {
 		if webhook != nil {
 			webhook.Close()
