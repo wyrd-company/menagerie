@@ -28,8 +28,8 @@ type JobRequest struct {
 	Operation  string   `json:"operation"`
 	Workspace  string   `json:"workspace"`
 	TemplateID string   `json:"templateId,omitempty"`
-	// Host names the approved host on which a create makes the workspace. It can be left
-	// out while there is one.
+	// Host names the approved host on which a create makes the workspace, for which it can be
+	// left out while there is one, and the one whose folder a remove-copy removes.
 	Host string `json:"host,omitempty"`
 	// BackupRepositoryID names the registered backup repository a create
 	// backs the workspace up to, or a move-backup moves its backups to.
@@ -86,6 +86,7 @@ var operations = map[string]func(tx *store.Tx, req jobRequest) (agentprotocol.Pa
 	agentprotocol.OperationMoveBackup:    existing(moveBackup),
 	agentprotocol.OperationDelete:        deletion,
 	agentprotocol.OperationCreate:        create,
+	agentprotocol.OperationRemoveCopy:    removeCopy,
 }
 
 // checkRequest refuses a request whose members alone say that it cannot be.
@@ -109,6 +110,8 @@ func checkRequest(req JobRequest) error {
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "an upgrade takes no templateId: it applies the current version of the workspace's template")
 	case req.Operation == agentprotocol.OperationApplyBranch && req.Branch == "":
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "branch is required")
+	case req.Operation == agentprotocol.OperationRemoveCopy && req.Host == "":
+		return refuse(http.StatusBadRequest, KindInvalidRequest, "host is required: name the host that has the folder")
 	case req.Operation == agentprotocol.OperationMoveBackup && req.BackupRepositoryID == "":
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "backupRepositoryId is required: name the registered backup repository to move the workspace's backups to")
 	}
@@ -171,6 +174,12 @@ func deletion(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 		return nil, refuse(http.StatusNotFound, KindWorkspaceNotFound, "%v: %s", workspace.ErrNotFound, req.Workspace)
 	}
 	return agentprotocol.NoParameters{}, nil
+}
+
+// removeCopy removes a folder of a host whose name the workspace of another host has.
+func removeCopy(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
+	_, err := controller.Copy(tx, req.asked.Host, req.Workspace)
+	return agentprotocol.RemoveCopyParameters{Volumes: []string{}}, err
 }
 
 // create names a registered template, whose current version its job pins, and

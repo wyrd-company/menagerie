@@ -65,8 +65,10 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		alpha    = `{"workspace":"alpha","workspaceId":"","role":"active",` + template + `,` + backups + `,"policies":["ssh"],"selectionImported":true,"selectionRevision":1,"values":{"team":"alpha"},"xolotlKey":"workspaces/alpha","applied":{"version":"0.9.0","commit":"9999999999999999999999999999999999999999"}}`
 		created  = `{"workspace":"new","workspaceId":"","role":"creating",` + template + `,"backupRepository":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null},"policies":[],"selectionImported":true,"selectionRevision":1,"values":{},"xolotlKey":null,"applied":null}`
 		bare     = `{"workspace":"beta","workspaceId":"","role":"active","template":null,"backupRepository":null,"policies":[],"selectionImported":true,"selectionRevision":0,"values":{},"xolotlKey":null,"applied":null}`
-		current  = `{"version":"1.0.0","tag":"1.0.0","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
-		found    = `[` + current + `,{"version":"1.1.0","tag":"v1.1.0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`
+		// Whose the name is, and nothing else of that workspace.
+		whose   = `{"workspace":"gamma","workspaceId":"","role":"old-copy","template":null,"backupRepository":null,"policies":[],"selectionImported":true,"selectionRevision":0,"values":{},"xolotlKey":null,"applied":null}`
+		current = `{"version":"1.0.0","tag":"1.0.0","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+		found   = `[` + current + `,{"version":"1.1.0","tag":"v1.1.0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`
 	)
 	asked := map[string]bool{}
 	for _, c := range []struct{ request, assignment, parameters string }{
@@ -81,7 +83,12 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		{`{"operation":"upgrade","workspace":"alpha","reanswer":true}`, alpha, `{"template":` + current + `,"reanswer":true}`},
 		{`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"other"}`, alpha, `{"destination":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null}}`},
 		{`{"operation":"create","workspace":"new","templateId":"sample","backupRepositoryId":"other"}`, created, `{"template":` + current + `}`},
+		{`{"operation":"remove-copy","workspace":"gamma","host":"local"}`, whose, `{"volumes":[]}`},
 	} {
+		if c.assignment == whose {
+			// A workspace of another host has the name of a folder of this one.
+			f.moves(t, "gamma", "other-host")
+		}
 		resp, data := f.do(t, "POST", "/api/jobs", c.request)
 		if resp.StatusCode != http.StatusAccepted {
 			t.Errorf("%s: %d %s", c.request, resp.StatusCode, data)

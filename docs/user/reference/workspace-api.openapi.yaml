@@ -746,6 +746,55 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "500":
           $ref: "#/components/responses/Error"
+  /api/hosts/{name}/takeover:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: confirmTakeover
+      summary: >-
+        Take over a host that was a Menagerie of its own although workspaces
+        of other hosts have some of its names. Its folders with these names
+        stay as they are, and nobody backs them up from then on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [offerId, nameTaken]
+              additionalProperties: false
+              properties:
+                offerId:
+                  type: string
+                  description: The `offerId` of the host's takeover.
+                nameTaken:
+                  type: array
+                  description: The names that the manager has read, which stay with the other hosts. Fewer can be taken by now, and not more.
+                  items:
+                    type: string
+      responses:
+        "204":
+          description: Confirmed, or the takeover is done. It goes on once nothing else is in its way.
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          description: "`unknown-host`: no approved host has the name, or `unknown-offer`: the host does not make this offer."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "`takeover-changed`: more names belong to workspaces of other hosts by now. Read the list again."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          $ref: "#/components/responses/Error"
   /api/jobs:
     get:
       operationId: listJobs
@@ -1360,16 +1409,18 @@ components:
       properties:
         operation:
           type: string
-          enum: [start, stop, rebuild, create, upgrade, commit, apply-branch, delete, apply-policies, move-backup]
+          enum: [start, stop, rebuild, create, upgrade, commit, apply-branch, delete, apply-policies, move-backup, remove-copy]
         workspace:
           type: string
+          description: For remove-copy, the name of the folder, which a workspace of another host has.
         host:
           type: string
           description: >-
-            Create only: the name of the approved host on which the workspace is
+            For create, the name of the approved host on which the workspace is
             created. Absent, it is the only approved host, and the create is
             refused as invalid-request when none or several are approved. An
-            empty text counts as absent. A name
+            empty text counts as absent. Required by remove-copy: the host
+            that has the folder. Refused on every other operation. A name
             that no approved host has is unknown-host, and a host that is not
             connected host-offline, both before any job.
         policies:
@@ -1627,6 +1678,7 @@ components:
         - credentials
         - workspaces
         - nameTaken
+        - takeover
       additionalProperties: false
       properties:
         name:
@@ -1697,9 +1749,148 @@ components:
             type: string
         nameTaken:
           type: array
-          description: The names of its folders whose name a workspace of another host has. They are left as they are, and are neither committed nor backed up.
+          description: The names of its folders whose name a workspace of another host has, which is the host in this list whose `workspaces` has it. They are left as they are, and are neither committed nor backed up. A `remove-copy` removes one.
           items:
             type: string
+        takeover:
+          description: What became of what the host had registered as a Menagerie of its own, or null for one that was none.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/WaitingTakeover"
+            - $ref: "#/components/schemas/FinishedTakeover"
+    WaitingTakeover:
+      type: object
+      description: >-
+        An offer of which nothing is taken yet. The workspaces of the host run
+        and are backed up as before, and a job for the host is refused as
+        `takeover-waiting`. It waits while `nameTaken` has names that no
+        manager has confirmed, while `lacksCredentials` has something, and
+        while there is a `problem`.
+      required: [state, offerId, brings, nameTaken, confirmed, lacksCredentials, problem]
+      additionalProperties: false
+      properties:
+        state:
+          const: waiting
+        offerId:
+          type: string
+        brings:
+          type: object
+          description: What managers had registered on the host, by name.
+          required: [workspaces, templates, backupRepositories, policySettings]
+          additionalProperties: false
+          properties:
+            workspaces:
+              type: array
+              description: Those whose name is taken included.
+              items:
+                type: string
+            templates:
+              type: array
+              items:
+                type: string
+            backupRepositories:
+              type: array
+              items:
+                type: string
+            policySettings:
+              type: boolean
+              description: A manager had changed the policy settings there.
+        nameTaken:
+          type: array
+          description: The workspaces that it brings and whose name a workspace of another host has now. Their folders are no longer backed up once the host is taken over.
+          items:
+            $ref: "#/components/schemas/TakenName"
+        confirmed:
+          type: boolean
+          description: A manager has left every name of `nameTaken` to the other hosts.
+        lacksCredentials:
+          type: array
+          description: The registrations here that the host uses too and whose credential it does not offer. Give the host the credential, or choose another one for the registration.
+          items:
+            type: object
+            required: [kind, name, credential]
+            additionalProperties: false
+            properties:
+              kind:
+                enum: [template, backup-repository]
+              name:
+                type: string
+              credential:
+                $ref: "#/components/schemas/RecordedCredential"
+        problem:
+          type: [string, "null"]
+          description: Why the host cannot say which credentials it offers, or null. It is asked again every 30 seconds.
+    FinishedTakeover:
+      type: object
+      description: What was taken from the host, and what was kept instead.
+      required: [state, offerId, at, workspaces, replaced, unfinishedCreates, templates, backupRepositories, policySettings, nameTaken, kept]
+      additionalProperties: false
+      properties:
+        state:
+          const: done
+        offerId:
+          type: string
+        at:
+          type: string
+          format: date-time
+        workspaces:
+          type: array
+          description: The workspaces that the host has here since.
+          items:
+            type: string
+        replaced:
+          type: array
+          description: Those of them that the host had here before as other workspaces. What managers had decided of those here went.
+          items:
+            type: string
+        unfinishedCreates:
+          type: array
+          description: The workspaces whose create had not finished. They were not taken. A folder that is there is found, without a backup repository.
+          items:
+            type: string
+        templates:
+          type: array
+          description: The names of the templates that are new here.
+          items:
+            type: string
+        backupRepositories:
+          type: array
+          description: The names of the backup repositories that are new here.
+          items:
+            type: string
+        policySettings:
+          type: boolean
+          description: The policy settings are those of the host. They are only when nobody had changed them here and no other host had a workspace.
+        nameTaken:
+          type: array
+          description: The folders that stayed as they are, with the hosts whose workspaces had their names then.
+          items:
+            $ref: "#/components/schemas/TakenName"
+        kept:
+          type: array
+          description: What was here and stayed, where the host had it otherwise.
+          items:
+            type: object
+            required: [kind, name, message]
+            additionalProperties: false
+            properties:
+              kind:
+                enum: [template, backup-repository, policy-settings]
+              name:
+                type: string
+              message:
+                type: string
+                description: What was kept, and what the host had, in sentences.
+    TakenName:
+      type: object
+      required: [name, host]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        host:
+          type: string
+          description: The host whose workspace has the name.
     PendingHost:
       type: object
       required: [name, fingerprint, address, replaces]
@@ -1755,6 +1946,10 @@ components:
                 - backup-repository-in-use
                 - unknown-host
                 - host-in-use
+                - takeover-waiting
+                - takeover-changed
+                - unknown-offer
+                - unknown-copy
                 - template-not-registered
                 - version-not-newer
                 - upgrade-not-needed

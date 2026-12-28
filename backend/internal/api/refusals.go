@@ -42,6 +42,8 @@ var statusOf = map[string]int{
 	// made anew. It reaches a manager only then.
 	agentprotocol.KindAssignmentOutdated: http.StatusConflict,
 	"job-not-waiting":                    http.StatusConflict,
+	controller.KindTakeoverWaiting:       http.StatusConflict,
+	controller.KindUnknownCopy:           http.StatusNotFound,
 
 	"template-service-unavailable": http.StatusServiceUnavailable,
 
