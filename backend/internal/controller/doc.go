@@ -343,7 +343,8 @@
 // that a job asked to record. A change that a manager asked for and that relies on an agent's
 // answer, such as the policies that its grant covers or the check of a repository, is refused
 // then; see store.Relying. What an agent says of a job is in memory alone, and goes with the
-// host.
+// host. That a create has ended or was refused gives its name back whoever has the host by
+// then: the command was for that agent alone, and what the host has decides the rest.
 //
 // A key that is approved in place of another gets the host with all its workspaces. The
 // session of the agent before has ended when the one of the new agent begins, so its jobs are
