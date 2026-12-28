@@ -1,6 +1,7 @@
 package firststart
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -483,4 +485,64 @@ func TestAStartWithoutTheHostsRootConcludesNothing(t *testing.T) {
 			t.Errorf("alpha has no backup repository: %v", err)
 		}
 	})
+}
+
+// TestAnAgentThatNobodyToldTakesNoRootForItsOwn starts an agent beside the controller's
+// database, which says which workspaces the host has, also when there are none, and one
+// alone, which has nobody to ask before its first assignments.
+func TestAnAgentThatNobodyToldTakesNoRootForItsOwn(t *testing.T) {
+	assigned := []agentprotocol.Assignment{{Workspace: "alpha", WorkspaceID: "first-alpha", Role: agentprotocol.RoleActive}}
+	for name, c := range map[string]struct {
+		alone, told bool
+		again       bool
+	}{
+		"beside the controller":        {told: true},
+		"beside the controller, again": {told: true, again: true},
+		"alone":                        {alone: true},
+		"alone, again":                 {alone: true, again: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, ctx := newHost(t), context.Background()
+			open := func() *agentstore.Store {
+				t.Helper()
+				if !c.alone {
+					d := h.started("")
+					if err := d.decided.Close(); err != nil {
+						t.Fatal(err)
+					}
+					return d.held
+				}
+				held, err := OpenAgent(ctx, h.options(""), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return held
+			}
+			held := open()
+			if c.again {
+				if err := held.Close(); err != nil {
+					t.Fatal(err)
+				}
+				held = open()
+			}
+			defer held.Close()
+			if told, err := held.Told(ctx); err != nil || told != c.told {
+				t.Fatalf("told: %t, %v", told, err)
+			}
+			if _, err := held.See(ctx, h.root); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := held.Assign(ctx, 1, assigned, "process"); err != nil {
+				t.Fatal(err)
+			}
+			// The root is empty.
+			_, err := held.See(ctx, h.root)
+			if unusable := errors.As(err, new(*workspace.Unusable)); unusable == c.told {
+				t.Errorf("after the first assignments the root is %v", err)
+			}
+			if told, err := held.Told(ctx); err != nil || !told {
+				t.Errorf("the first assignments told: %t, %v", told, err)
+			}
+		})
+	}
 }

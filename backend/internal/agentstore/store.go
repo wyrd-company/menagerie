@@ -11,7 +11,12 @@
 //     next one replaces it whole, and an older one that is still on its way changes
 //     nothing.
 //   - The workspace root as it was last seen: which folder it is and when that was, the workspaces whose
-//     folders are in it, and which workspace each of them is.
+//     folders are in it, and which workspace each of them is. A database that is made anew
+//     beside no other knows none of it. Somebody then has to tell which workspaces the host
+//     has before anything can be missing: the start that takes them over, or the first
+//     assignments, whose workspaces are taken for folders that were there. So an agent that
+//     lost its data, or one that took the place of another, does not take the folder that it
+//     finds for the host's root because it knows of no workspace.
 //   - What this host holds: the container names bound and the Xolotl keys issued here,
 //     the folder a delete began to remove, the name of a workspace's key and the
 //     values its bindings read, once a job named them, the selection revision applied
@@ -58,13 +63,15 @@ const DefaultPath = "/var/lib/menagerie/state/agent.db"
 var migrations = []string{
 	// 1: the host's name, its workspace root and the assignments the controller sent; the
 	// folders that are there, each with the workspace that it is, and the workspaces whose
-	// folder has gone; and what the host holds for each workspace.
+	// folder has gone; and what the host holds for each workspace. told says that somebody
+	// has said which workspaces the host has, or that it has none.
 	`CREATE TABLE host (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		name TEXT CHECK (name != ''),
 		root_identity TEXT CHECK (root_identity != ''),
 		accepting_root TEXT CHECK (accepting_root != ''),
 		root_seen_at INTEGER,
+		told INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0, 1)),
 		assignment_revision INTEGER NOT NULL DEFAULT 0
 	);
 	INSERT INTO host (id) VALUES (1);

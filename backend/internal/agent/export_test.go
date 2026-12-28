@@ -18,5 +18,5 @@ func Hang(a *Agent, looking func(workspace string)) {
 func Reported(a *Agent, reported func()) {
 	a.looks.mu.Lock()
 	defer a.looks.mu.Unlock()
-	a.looks.told = reported
+	a.looks.awaited = reported
 }

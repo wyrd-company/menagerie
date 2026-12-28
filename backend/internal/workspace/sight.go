@@ -278,13 +278,18 @@ const KindUnusable = "workspace-root-unreadable"
 
 // NotTheHosts is the Unusable of a root that is not the known one, and has this mark.
 func (k Known) NotTheHosts(o *Opened, mark Mark) *Unusable {
-	what := fmt.Sprintf("none of the %d workspaces that were in it has its repository there", len(k.Folders))
-	if len(k.Folders) == 1 {
-		what = "the workspace that was in it does not have its repository there"
+	what := fmt.Sprintf("is another folder than before, and none of the %d workspaces that were in it has its repository there", len(k.Folders))
+	switch one := len(k.Folders) == 1; {
+	case k.Identity == "" && one:
+		what = "is not known to be this host's: this host's workspace does not have its repository there"
+	case k.Identity == "":
+		what = fmt.Sprintf("is not known to be this host's: none of this host's %d workspaces has its repository there", len(k.Folders))
+	case one:
+		what = "is another folder than before, and the workspace that was in it does not have its repository there"
 	}
 	again := "make an empty file"
 	if mark.File != "" {
 		again = fmt.Sprintf("remove the file %s, which is older than the last look at the right folder and says nothing, wait a few seconds, and make a new empty file", AcceptName)
 	}
-	return &Unusable{fmt.Sprintf("the workspace root %s is another folder than before, and %s, so Menagerie concludes nothing from it and runs nothing there; mount the right folder again, or, when it was replaced on purpose, %s %s in it, and Menagerie accepts it and forgets the workspaces that are not in it", o.path, what, again, AcceptName)}
+	return &Unusable{fmt.Sprintf("the workspace root %s %s, so Menagerie concludes nothing from it and runs nothing there; mount the right folder again, or, when it was replaced on purpose, %s %s in it, and Menagerie accepts it and forgets the workspaces that are not in it", o.path, what, again, AcceptName)}
 }

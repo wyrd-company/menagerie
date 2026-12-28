@@ -535,3 +535,122 @@ func TestAFolderIsReportedGoneWhateverReportedIt(t *testing.T) {
 		})
 	}
 }
+
+// anew gives the agent a database that no start has told which workspaces the host has, as on
+// a host whose data volume is new.
+func anew(r *rig) {
+	r.ok(r.data.Close())
+	var err error
+	r.data, err = agentstore.Open(r.data.Path() + ".anew")
+	r.ok(err)
+	r.jobs = jobs.NewManager(context.Background(), jobs.Options{Place: agent.Places(r.data, r.root)})
+}
+
+// TestTheFirstAssignmentsSayWhatAnAgentHasToHave has an agent whose data are new, as one that
+// takes the place of another after its key was replaced. It has looked at its root for long
+// when its controller first assigns it workspaces. Only a root that has one of them with its
+// repository is the host's. Nothing is reported as gone before that, and the operator's
+// file is the way out.
+func TestTheFirstAssignmentsSayWhatAnAgentHasToHave(t *testing.T) {
+	assigned := []agentprotocol.Assignment{at("alpha", "one"), at("beta", "one")}
+	creating := at("alpha", "one")
+	creating.Role = agentprotocol.RoleCreating
+	for name, c := range map[string]struct {
+		// has are the workspaces in the root, and docker the folders that Docker made there.
+		has, docker []string
+		first       []agentprotocol.Assignment
+		reported    string
+		is          bool
+	}{
+		"an empty root":                         {nil, nil, assigned, "[alpha=unknown beta=unknown]", false},
+		"the root of another host":              {[]string{"gamma"}, nil, assigned, "[alpha=unknown beta=unknown gamma=unknown]", false},
+		"a root with sources of bind mounts":    {nil, []string{"alpha", "beta/.git"}, assigned, "[alpha=unknown beta=unknown]", false},
+		"its own root":                          {[]string{"alpha", "beta"}, nil, assigned, "[alpha=no-container beta=no-container]", true},
+		"its own root, a workspace is gone":     {[]string{"beta", "gamma"}, nil, assigned, "[beta=no-container gamma=no-container]", true},
+		"a new host":                            {nil, nil, nil, "[]", true},
+		"a new host with folders":               {[]string{"gamma"}, nil, nil, "[gamma=no-container]", true},
+		"a new host on which one is created":    {nil, nil, []agentprotocol.Assignment{creating}, "[]", true},
+		"one is created, a folder has its name": {[]string{"alpha"}, nil, []agentprotocol.Assignment{creating}, "[alpha=no-container]", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting} }, func(r *rig) {
+				r.session()
+				time.Sleep(5 * time.Minute)
+				for _, report := range r.reports() {
+					r.Errorf("before its assignments the host reports %+v", report)
+				}
+				r.again()
+				if got := r.reports(); len(got) != 0 {
+					r.Errorf("so in the next session: %+v", got)
+				}
+				r.assign(c.first...)
+				synctest.Wait()
+				time.Sleep(3 * time.Second)
+				reports := r.reports()
+				if got := said(reports); got != c.reported {
+					r.Errorf("the host reports %q, not %q", got, c.reported)
+				}
+				if problem := rootProblem(r.T, reports); (problem == "") != c.is || !c.is && !strings.Contains(problem, workspace.AcceptName) {
+					r.Errorf("the problem is %q", problem)
+				}
+				if c.is {
+					// What is assigned later is no reason to doubt the root.
+					r.assign(append([]agentprotocol.Assignment{at("later", "one")}, c.first...)...)
+					time.Sleep(3 * time.Second)
+					r.again()
+					reports := r.reports()
+					if got, problem := said(reports), rootProblem(r.T, reports); got != c.reported || problem != "" {
+						r.Errorf("after more assignments the host reports %q, and the problem %q", got, problem)
+					}
+					return
+				}
+				command := start(jobA, "stop", "alpha")
+				command.Assignment = at("alpha", "one")
+				if _, err := ask(r, r.session(), command); kind(err) != workspace.KindUnusable {
+					r.Errorf("a command is answered %v", err)
+				}
+				r.again()
+				r.wants("the next session", c.reported)
+
+				// The right root comes: a disk is mounted.
+				root := r.root.Path()
+				r.ok(os.Rename(root, root+".wrong"), os.Mkdir(root, 0o755))
+				r.makes("alpha")
+				time.Sleep(3 * time.Second)
+				reports = r.reports()
+				if got := said(reports); got != "[alpha=no-container]" || rootProblem(r.T, reports) != "" {
+					r.Errorf("in its own root the host reports %q", got)
+				}
+				if a, err := r.data.BackedUp(r.Context(), "alpha"); err != nil || a.BackupRepository.ID != "one" {
+					r.Errorf("alpha backs up to %+v, %v", a.BackupRepository, err)
+				}
+			}, anew, func(r *rig) {
+				r.makes(c.has...)
+				for _, name := range c.docker {
+					r.ok(os.MkdirAll(r.folder(name), 0o755))
+				}
+			})
+		})
+	}
+}
+
+// TestAnOperatorAcceptsTheRootOfANewAgent makes the file in a root that is empty on purpose.
+func TestAnOperatorAcceptsTheRootOfANewAgent(t *testing.T) {
+	inBubble(t, none, func(r *rig) {
+		r.session()
+		r.assign(at("alpha", "one"))
+		time.Sleep(3 * time.Second)
+		r.wants("its root is empty", "[alpha=unknown]")
+		r.ok(os.WriteFile(r.folder(workspace.AcceptName), nil, 0o644))
+		time.Sleep(3 * time.Second)
+		reports := r.reports()
+		if got := said(reports); got != "[]" || rootProblem(r.T, reports) != "" {
+			r.Errorf("the host reports %q", got)
+		}
+		if _, err := os.Stat(r.folder(workspace.AcceptName)); !errors.Is(err, os.ErrNotExist) {
+			r.Errorf("the file: %v", err)
+		}
+		r.again()
+		r.wants("the next session", "[]")
+	}, anew)
+}

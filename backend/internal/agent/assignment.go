@@ -32,6 +32,7 @@ func (a *Agent) assign(ctx context.Context, _ *agentsession.Session, p agentprot
 	}); err != nil {
 		return out, err
 	}
+	a.looks.assigned()
 	for _, name := range added {
 		a.looks.at(name)
 	}

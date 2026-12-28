@@ -62,6 +62,9 @@ type looks struct {
 	// began, zero while none does.
 	root, problem string
 	listing, good time.Time
+	// told says that the host has heard which workspaces it has. Until the first assignments
+	// say so, no session is told that one is not there; see agentstore.
+	told bool
 	// listed are the workspaces of the last listing.
 	listed []string
 	// latest is what the last look at each workspace found. One that is no longer on the
@@ -79,10 +82,10 @@ type looks struct {
 	sentProblem string
 	whole       bool
 
-	// looking is called as a look begins, with "" for the listing of the root, and told once after a look that was awaited: a
+	// looking is called as a look begins, with "" for the listing of the root, and awaited once after a look that was awaited: a
 	// test's hooks, nil otherwise.
 	looking func(workspace string)
-	told    func()
+	awaited func()
 }
 
 // flight is a look that runs.
@@ -158,11 +161,11 @@ func (l *looks) await(workspace string) {
 	}
 	l.settle(workspace)
 	l.mu.Lock()
-	told := l.told
-	l.told = nil
+	awaited := l.awaited
+	l.awaited = nil
 	l.mu.Unlock()
-	if told != nil {
-		told()
+	if awaited != nil {
+		awaited()
 	}
 }
 
@@ -414,11 +417,27 @@ func problem(message string) *agentprotocol.WorkspaceRootProblem {
 // noAnswer is why a workspace root cannot be used whose listing hangs.
 var noAnswer = &workspace.Unusable{Message: "read workspace root: it does not answer"}
 
+// assigned is called once assignments are stored. The first ones that a host gets let its
+// inventory go.
+func (l *looks) assigned() {
+	l.mu.Lock()
+	first := !l.told
+	l.told = true
+	l.mu.Unlock()
+	if first {
+		l.tell()
+	}
+}
+
 // inventory sends a session everything that is on the host, once all of it has been
 // looked at in this session. While the workspace root cannot be used, each workspace is
-// unknown in it, and it says why.
+// unknown in it, and it says why. A host that has not heard which workspaces it has sends none
+// yet, because what an inventory leaves out is gone.
 func (l *looks) inventory(ctx context.Context, s *agentsession.Session) {
-	if l.lists(ctx) != nil {
+	l.mu.Lock()
+	told := l.told
+	l.mu.Unlock()
+	if !told || l.lists(ctx) != nil {
 		return
 	}
 	timer := time.NewTimer(lookWait)
@@ -498,7 +517,7 @@ func (l *looks) send(workspace string) {
 	}
 	now, there := l.latest[workspace]
 	told, known := l.sent[workspace]
-	if there && known && reflect.DeepEqual(now, told) || !there && !known && l.whole {
+	if there && known && reflect.DeepEqual(now, told) || !there && (!known && l.whole || !l.told) {
 		return
 	}
 	if !there {

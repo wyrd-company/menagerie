@@ -25,13 +25,13 @@ func of(id string) []agentprotocol.Assignment {
 // in is the identity of the root of hosted.
 const in = "1:2"
 
-// hosted is an agent's data whose host has a workspace root.
+// hosted is an agent's data whose host has a workspace root, and which has heard that it had no
+// workspace.
 func hosted(t *testing.T) *Store {
 	t.Helper()
 	s := open(t)
 	must(t, s.Update(t.Context(), func(tx *Tx) error {
-		_, err := tx.exec(`UPDATE host SET root_identity = ?`, in)
-		return err
+		return tx.HasFolders(nil, in)
 	}))
 	return s
 }
@@ -41,7 +41,7 @@ func hosted(t *testing.T) *Store {
 func found(s *Store, name string) error {
 	ctx := context.Background()
 	if err := s.Update(ctx, func(tx *Tx) error {
-		_, err := tx.exec(`UPDATE host SET root_identity = coalesce(root_identity, ?)`, in)
+		_, err := tx.exec(`UPDATE host SET root_identity = coalesce(root_identity, ?), told = 1`, in)
 		return err
 	}); err != nil {
 		return err

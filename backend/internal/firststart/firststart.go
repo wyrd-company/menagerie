@@ -182,7 +182,8 @@ func Run(ctx context.Context, o Options) (*store.Store, *agentstore.Store, error
 	if err != nil {
 		return nil, nil, errors.Join(err, decided.Close())
 	}
-	held, err := OpenAgent(ctx, o, folders)
+	// The controller's database says which these are, also when there are none.
+	held, err := OpenAgent(ctx, o, append([]string{}, folders...))
 	if err != nil {
 		return nil, nil, errors.Join(err, decided.Close())
 	}
@@ -194,7 +195,8 @@ func Run(ctx context.Context, o Options) (*store.Store, *agentstore.Store, error
 
 // OpenAgent opens the agent's database. A new one takes the names and keys that this
 // host's workspaces hold from their definitions and containers. known are the workspaces
-// whose folders are to be there, as far as the caller knows, for a database that is new.
+// whose folders are to be there, for a database that is new. It is nil when the caller cannot
+// know them, as beside no database of the controller: then the first assignments say so.
 func OpenAgent(ctx context.Context, o Options, known []string) (*agentstore.Store, error) {
 	held, err := agentstore.Open(o.Agent)
 	if err != nil {
@@ -281,14 +283,17 @@ func (o Options) ready(ctx context.Context, held *agentstore.Store, folders []st
 		if len(known.Folders) == 0 {
 			known.Folders = folders
 		}
+		told := known.Folders != nil
 		seen, err := o.see(known)
 		if err != nil {
 			return err
 		}
 		if err := o.importProvisioned(ctx, seen.names, seen.still, func(run func(holder) error) (bool, error) {
 			return held.Import(ctx, markProvisioned, whole(seen.still, func(tx *agentstore.Tx) error {
-				if err := tx.HasFolders(known.Folders, seen.host); err != nil {
-					return err
+				if told {
+					if err := tx.HasFolders(known.Folders, seen.host); err != nil {
+						return err
+					}
 				}
 				return run(tx)
 			}))

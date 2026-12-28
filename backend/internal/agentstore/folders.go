@@ -85,20 +85,61 @@ func (t *Tx) HasFolder(name string) error {
 	return err
 }
 
-// HasFolders records the workspaces that a first start took over, and the workspace root in
-// which it found them, "" when it looked at none. Without it a later look has to know the root
-// by them.
+// HasFolders records which workspaces the host has, as the start that took them over knows, or
+// the first assignments, and the workspace root in which that start found them, "" when it
+// looked at none. Without it a later look has to know the root by them.
 func (t *Tx) HasFolders(names []string, root string) error {
 	for _, name := range names {
 		if err := t.HasFolder(name); err != nil {
 			return err
 		}
 	}
+	if _, err := t.exec(`UPDATE host SET told = 1`); err != nil {
+		return err
+	}
 	if root == "" {
 		return nil
 	}
 	_, err := t.exec(`UPDATE host SET root_identity = ?`, root)
 	return err
+}
+
+// Told says that this database has heard which workspaces the host has. Until then, that a
+// folder is not there says nothing: nobody knows whether it should be.
+func (s *Store) Told(ctx context.Context) (told bool, err error) {
+	err = s.Update(ctx, func(t *Tx) error { told, err = t.told(); return err })
+	return told, err
+}
+
+func (t *Tx) told() (told bool, err error) {
+	_, err = t.row(`SELECT told FROM host`, nil, &told)
+	return told, err
+}
+
+// tell has the first assignments say which workspaces the host has, unless that is known. The
+// root that was taken until now was taken for want of any workspace. When there are some, it
+// has to have the repository of one of them, or an operator has to accept it, as any root that
+// is another folder than before. What else is in it proves nothing, and is found again then.
+// Nobody has made the folder of one that is being created.
+func (t *Tx) tell(assignments []agentprotocol.Assignment) error {
+	if told, err := t.told(); err != nil || told {
+		return err
+	}
+	var names []string
+	for _, a := range assignments {
+		if a.Role != agentprotocol.RoleCreating {
+			names = append(names, a.Workspace)
+		}
+	}
+	if len(names) > 0 {
+		if _, err := t.exec(`DELETE FROM folders`); err != nil {
+			return err
+		}
+		if _, err := t.exec(`UPDATE host SET root_identity = NULL, root_seen_at = NULL`); err != nil {
+			return err
+		}
+	}
+	return t.HasFolders(names, "")
 }
 
 // hosts says that a folder is the workspace root of this host, which it is while Open has

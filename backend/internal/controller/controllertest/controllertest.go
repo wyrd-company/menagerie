@@ -104,11 +104,15 @@ func Complete(t testing.TB, opts *agent.Options) {
 	}
 }
 
-// AgentData opens an agent's empty database until the test ends.
+// AgentData opens an agent's empty database until the test ends, as the start of a process
+// with both roles leaves it, which knows that the host has no workspace.
 func AgentData(t testing.TB) *agentstore.Store {
 	t.Helper()
 	data, err := agentstore.Open(filepath.Join(t.TempDir(), "agent.db"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := data.Update(t.Context(), func(tx *agentstore.Tx) error { return tx.HasFolders(nil, "") }); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })
