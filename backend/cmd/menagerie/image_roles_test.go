@@ -116,6 +116,13 @@ func TestImageRoles(t *testing.T) {
 	t.Run("a controller whose data folder is given to someone", func(t *testing.T) {
 		starts(t, "controller.yml", folder(t, "given", 1234), "menagerie: the controller runs as menagerie (uid 1234, gid 1234)", 1234)
 	})
+	t.Run("a controller whose data folder has root's group", func(t *testing.T) {
+		data := folder(t, "half-given", 0)
+		if err := os.Chown(data, 1235, 0); err != nil {
+			t.Fatal(err)
+		}
+		starts(t, "controller.yml", data, "menagerie: the controller runs as menagerie (uid 1235, gid 1235)", 1235)
+	})
 	t.Run("a controller with data of root", func(t *testing.T) {
 		data := folder(t, "roots", 0)
 		writeTo(t, data, "state/menagerie.db", "of root")

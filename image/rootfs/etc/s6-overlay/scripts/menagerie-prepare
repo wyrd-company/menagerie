@@ -46,6 +46,9 @@ case " $roles " in
     fi
     if [ "$uid" = 0 ]; then
       uid=$controller_id gid=$controller_id
+    elif [ "$gid" = 0 ]; then
+      # A folder that was given to a user alone still has root's group.
+      gid=$uid
     fi
     ;;
 esac
