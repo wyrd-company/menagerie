@@ -35,10 +35,10 @@ var ErrOffline = errors.New("the host is not connected")
 // is done or its context ends, so whoever stops sending gives it the time that is left.
 type Alerts interface {
 	// JobFailed is called for a job that ended failed.
-	JobFailed(snap jobs.Snapshot, attempted func(context.Context))
+	JobFailed(host string, snap jobs.Snapshot, attempted func(context.Context))
 	// JobLongRunning is called for a job whose running time passed
 	// Options.LongRunning.
-	JobLongRunning(snap jobs.Snapshot, attempted func(context.Context))
+	JobLongRunning(host string, snap jobs.Snapshot, attempted func(context.Context))
 }
 
 // Options compose a Controller.

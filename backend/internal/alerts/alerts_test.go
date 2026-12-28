@@ -65,13 +65,13 @@ func TestJobFailedPostsThePayload(t *testing.T) {
 	defer srv.Close()
 	logs := &logLines{}
 	w := newWebhook(t, srv.URL+"/hook/"+secret, logs, 0)
-	w.JobFailed(failedSnapshot(), untold)
+	w.JobFailed("sample-host", failedSnapshot(), untold)
 	w.Close()
 	r := <-got
 	if r.Method != http.MethodPost || r.URL.Path != "/hook/"+secret || r.Header.Get("Content-Type") != "application/json" {
 		t.Fatalf("%s %s %s", r.Method, r.URL, r.Header.Get("Content-Type"))
 	}
-	want := `{"event":"job-failed","jobId":"j1","workspace":"alpha","operation":"rebuild","phase":"build","state":"failed",` +
+	want := `{"event":"job-failed","jobId":"j1","workspace":"alpha","host":"sample-host","operation":"rebuild","phase":"build","state":"failed",` +
 		`"error":{"kind":"timed-out","message":"the build phase passed its 45m limit"},"console":"https://menagerie.example.test/?job=j1"}`
 	if body := string(<-bodies); body != want {
 		t.Fatalf("body %s\nwant %s", body, want)
@@ -89,13 +89,13 @@ func TestJobLongRunningCarriesANullError(t *testing.T) {
 	}))
 	defer srv.Close()
 	w := newWebhook(t, srv.URL, &logLines{}, 0)
-	w.JobLongRunning(jobs.Snapshot{JobID: "j2", Workspace: "beta", Operation: "create", Phase: "generate", State: jobs.Running}, untold)
+	w.JobLongRunning("sample-host", jobs.Snapshot{JobID: "j2", Workspace: "beta", Operation: "create", Phase: "generate", State: jobs.Running}, untold)
 	w.Close()
 	var p Payload
 	if err := json.Unmarshal(<-bodies, &p); err != nil {
 		t.Fatal(err)
 	}
-	if p.Event != EventJobLongRunning || p.Error != nil || p.State != jobs.Running || p.Console != "https://menagerie.example.test/create?job=j2" {
+	if p.Event != EventJobLongRunning || p.Host != "sample-host" || p.Error != nil || p.State != jobs.Running || p.Console != "https://menagerie.example.test/create?job=j2" {
 		t.Fatalf("%+v", p)
 	}
 }
@@ -142,7 +142,7 @@ func TestDeliveryFailuresAreLoggedWithoutTheURL(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			logs := &logLines{}
 			w := newWebhook(t, tc.target, logs, 200*time.Millisecond)
-			w.JobFailed(failedSnapshot(), untold)
+			w.JobFailed("sample-host", failedSnapshot(), untold)
 			closed := make(chan struct{})
 			go func() { w.Close(); close(closed) }()
 			select {
@@ -184,9 +184,9 @@ func TestAlertsArriveInTheOrderSent(t *testing.T) {
 	var want []string
 	for i := range QueueSize / 2 {
 		s := jobs.Snapshot{JobID: fmt.Sprintf("j%d", i), Workspace: "alpha", Operation: "start", State: jobs.Running}
-		w.JobLongRunning(s, untold)
+		w.JobLongRunning("sample-host", s, untold)
 		s.State = jobs.Failed
-		w.JobFailed(s, untold)
+		w.JobFailed("sample-host", s, untold)
 		want = append(want, EventJobLongRunning+" "+s.JobID, EventJobFailed+" "+s.JobID)
 	}
 	w.Close()
@@ -225,7 +225,7 @@ func TestAFullQueueDropsTheAlert(t *testing.T) {
 	t.Cleanup(w.Close)
 	releaseHeld := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseHeld)
-	w.JobFailed(failedSnapshot(), untold)
+	w.JobFailed("sample-host", failedSnapshot(), untold)
 	select {
 	case <-arrived:
 	case <-time.After(5 * time.Second):
@@ -235,7 +235,7 @@ func TestAFullQueueDropsTheAlert(t *testing.T) {
 	go func() {
 		defer close(sent)
 		for range QueueSize + 1 {
-			w.JobFailed(failedSnapshot(), untold)
+			w.JobFailed("sample-host", failedSnapshot(), untold)
 		}
 	}()
 	select {
@@ -269,7 +269,7 @@ func TestCloseWaitsOneTimeLimit(t *testing.T) {
 	const limit = 500 * time.Millisecond
 	w := newWebhook(t, srv.URL, logs, limit)
 	for range 5 {
-		w.JobFailed(failedSnapshot(), untold)
+		w.JobFailed("sample-host", failedSnapshot(), untold)
 	}
 	start := time.Now()
 	w.Close()
@@ -288,7 +288,7 @@ func TestCloseEndsDelivery(t *testing.T) {
 	defer srv.Close()
 	w := newWebhook(t, srv.URL, &logLines{}, 0)
 	w.Close()
-	w.JobFailed(failedSnapshot(), untold)
+	w.JobFailed("sample-host", failedSnapshot(), untold)
 	w.Close()
 }
 
@@ -336,7 +336,7 @@ func TestAnAlertSaysOnceItsDeliveryWasTried(t *testing.T) {
 	var mu sync.Mutex
 	tried := map[string]int{}
 	raise := func(w *Webhook, name string) {
-		w.JobFailed(failedSnapshot(), func(context.Context) {
+		w.JobFailed("sample-host", failedSnapshot(), func(context.Context) {
 			mu.Lock()
 			defer mu.Unlock()
 			tried[name]++
@@ -373,7 +373,7 @@ func TestCloseBoundsTheRecordOfAnAttempt(t *testing.T) {
 	const limit = 200 * time.Millisecond
 	w := newWebhook(t, srv.URL, &logLines{}, limit)
 	recording, ended := make(chan struct{}), make(chan struct{})
-	w.JobFailed(failedSnapshot(), func(ctx context.Context) {
+	w.JobFailed("sample-host", failedSnapshot(), func(ctx context.Context) {
 		close(recording)
 		<-ctx.Done()
 		close(ended)
