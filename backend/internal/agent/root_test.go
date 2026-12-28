@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -678,14 +679,112 @@ func TestNothingIsGoneBeforeTheFirstAssignments(t *testing.T) {
 	}, anew)
 }
 
+// deleting has a delete begin in the workspace root as it is at its path, and counts them.
+func deleting(begun *int) func(*rig) agent.Operations {
+	return func(*rig) agent.Operations {
+		return agent.Operations{"delete": func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+			*begun++
+			return func(context.Context, *jobs.Run) error { return nil }, nil
+		}}
+	}
+}
+
+// TestTheRootFromBeforeTheFirstAssignmentsIsForgotten has a new agent see a root without any
+// repository for a while, which nothing speaks against yet. Its first assignments name a
+// workspace, and a command comes right after them, before any look at the workspace has ended.
+// The command finds that the root is not the host's, and nothing that was read there is reported.
+func TestTheRootFromBeforeTheFirstAssignmentsIsForgotten(t *testing.T) {
+	begun := 0
+	inBubble(t, deleting(&begun), func(r *rig) {
+		s, let := r.session(), make(chan struct{})
+		time.Sleep(3 * time.Second)
+		agent.Hang(r.agent, func(name string) {
+			if name == "alpha" {
+				<-let
+			}
+		})
+		r.assign(at("alpha", "one"))
+		command := start(jobA, "delete", "alpha")
+		command.Assignment = at("alpha", "one")
+		if _, err := ask(r, s, command); kind(err) != workspace.KindUnusable || begun != 0 {
+			r.Errorf("the command: %v, and %d began", err, begun)
+		}
+		close(let)
+		synctest.Wait()
+		for _, report := range r.reports() {
+			if all, ok := report.(agentprotocol.Inventory); ok && (len(all.Workspaces) != 1 || all.Workspaces[0].AppliedRecord != nil) {
+				r.Errorf("the host reports %+v", all.Workspaces)
+			}
+		}
+	}, anew, func(r *rig) {
+		// This folder is of another workspace of the name, or what is left of one.
+		r.applies("alpha", "https://git.example.invalid/other", "v9", "9999999999999999999999999999999999999999")
+		r.ok(os.RemoveAll(r.folder("alpha/.git")))
+	})
+}
+
+// TestAListingFromBeforeTheFirstAssignmentsSaysNothingAfterThem has the assignments come while
+// the root is being listed, after the data have said that it is the host's. By the time that
+// listing ends, a look at the workspace has found that it is not, and that stands.
+func TestAListingFromBeforeTheFirstAssignmentsSaysNothingAfterThem(t *testing.T) {
+	begun := 0
+	inBubble(t, deleting(&begun), func(r *rig) {
+		s, reached, let := r.session(), make(chan struct{}), make(chan struct{})
+		lists, then, held := 0, "", atomic.Bool{}
+		agent.Hang(r.agent, func(name string) {
+			switch name {
+			case "":
+				if lists++; lists == 2 {
+					// The one that was under way has ended.
+					then = agent.RootProblem(r.agent)
+				}
+			case agent.Decided:
+				if !held.Swap(true) {
+					close(reached)
+					<-let
+				}
+			}
+		})
+		<-reached
+		r.assign(at("alpha", "one"))
+		synctest.Wait()
+		problem := agent.RootProblem(r.agent)
+		if !strings.Contains(problem, workspace.AcceptName) {
+			r.Fatalf("the look at the workspace finds %q", problem)
+		}
+		command := start(jobA, "delete", "alpha")
+		command.Assignment = at("alpha", "one")
+		answered := make(chan error, 1)
+		go func() { _, err := ask(r, s, command); answered <- err }()
+		synctest.Wait()
+		close(let)
+		if err := <-answered; kind(err) != workspace.KindUnusable || begun != 0 {
+			r.Errorf("the command: %v, and %d began", err, begun)
+		}
+		if then != problem {
+			r.Errorf("once the listing has ended the problem is %q", then)
+		}
+		synctest.Wait()
+		r.wants("the host", "[alpha=unknown]")
+
+		// A listing that begins now does count.
+		root := r.root.Path()
+		r.ok(os.Rename(root, root+".wrong"), os.Mkdir(root, 0o755))
+		r.makes("alpha")
+		time.Sleep(3 * time.Second)
+		if problem := agent.RootProblem(r.agent); problem != "" {
+			r.Errorf("in its own root the problem is %q", problem)
+		}
+		r.wants("the host in its own root", "[alpha=no-container]")
+	}, anew)
+}
+
 // TestNoJobRunsBeforeTheFirstAssignments sends a delete to a new agent before its assignments. In
 // the root that it has by then the folder is not there, which says nothing: a disk can be
 // missing. Once it has assignments, and its root is the host's, the same command runs.
 func TestNoJobRunsBeforeTheFirstAssignments(t *testing.T) {
-	begun := func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
-		return func(context.Context, *jobs.Run) error { return nil }, nil
-	}
-	inBubble(t, func(*rig) agent.Operations { return agent.Operations{"delete": begun} }, func(r *rig) {
+	begun := 0
+	inBubble(t, deleting(&begun), func(r *rig) {
 		s := r.session()
 		time.Sleep(3 * time.Second)
 		command := start(jobA, "delete", "alpha")

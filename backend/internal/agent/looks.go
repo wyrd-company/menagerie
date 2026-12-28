@@ -63,7 +63,9 @@ type looks struct {
 	root, problem string
 	listing, good time.Time
 	// told says that the host has heard which workspaces it has. Until the first assignments
-	// say so, no session is told that one is not there; see agentstore.
+	// say so, no session is told that one is not there; see agentstore. What a look that began
+	// before that saw of the root is not remembered: root and good stay as they are, so each
+	// workspace is unknown, and it ends no problem.
 	told bool
 	// listed are the workspaces of the last listing.
 	listed []string
@@ -82,8 +84,9 @@ type looks struct {
 	sentProblem string
 	whole       bool
 
-	// looking is called as a look begins, with "" for the listing of the root, and awaited once after a look that was awaited: a
-	// test's hooks, nil otherwise.
+	// looking is called as a look begins, with "" for the listing of the root, and with
+	// decided once the data have said whether the root is the host's. awaited is called once
+	// after a look that was awaited. They are a test's hooks, nil otherwise.
 	looking func(workspace string)
 	awaited func()
 }
@@ -97,8 +100,12 @@ type flight struct {
 	answered bool
 }
 
-// inventories is a key of the flights that no workspace has.
-const inventories = "/"
+// These are no workspace's names: inventories is a key of the flights, and decided is for
+// looking.
+const (
+	inventories = "/"
+	decided     = "/decided"
+)
 
 func newLooks(a *Agent) *looks {
 	return &looks{a: a, flights: map[string]*flight{}, latest: map[string]agentprotocol.ReportedWorkspace{},
@@ -235,7 +242,7 @@ func (l *looks) lists(ctx context.Context) error {
 // see lists the workspace root. Its error is a *workspace.Unusable, or that this process ends.
 func (l *looks) see(ctx context.Context) (seen workspace.Sight, err error) {
 	l.mu.Lock()
-	is, fresh := l.root, time.Since(l.good) < agentstore.SeenEvery
+	is, fresh, told := l.root, time.Since(l.good) < agentstore.SeenEvery, l.told
 	l.mu.Unlock()
 	// The data are to have when the root was last there, and whoever opens it by them removes
 	// the file with which an operator accepts another.
@@ -251,12 +258,15 @@ func (l *looks) see(ctx context.Context) (seen workspace.Sight, err error) {
 	}); err != nil {
 		return seen, err
 	}
+	l.begins(decided)
 	if unusable != nil {
 		return seen, unusable
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.root, l.good = seen.Identity, time.Now()
+	if told {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.root, l.good = seen.Identity, time.Now()
+	}
 	return seen, nil
 }
 
@@ -275,6 +285,10 @@ func (l *looks) trouble(why error) {
 	before := l.problem
 	if problem != "" {
 		l.good = time.Time{}
+	} else if l.told && l.good.IsZero() {
+		// The root was seen before the first assignments, or before it went. The next
+		// listing says what it is now.
+		problem = before
 	}
 	if l.problem = problem; before != problem {
 		// It is told with the inventory that says why.
@@ -595,8 +609,7 @@ func (l *looks) look(workspace string) (out agentprotocol.ReportedWorkspace, ok 
 // folder says whether a workspace's folder is there: with the state no-folder when it is
 // not, unknown when the workspace root cannot say so, and "" with its path when it is. The
 // data have it by then, and holding is what they say. It is false when they cannot be read
-// any more, because this process ends. A folder that is not there while nobody has told the
-// host which workspaces it has is unknown, also when that is told before the look has ended.
+// any more, because this process ends.
 func (l *looks) folder(ctx context.Context, name string) (state, path string, holding agentstore.Holding, ok bool) {
 	for {
 		// What the data say before the look decides whether a create has made the folder
@@ -604,11 +617,8 @@ func (l *looks) folder(ctx context.Context, name string) (state, path string, ho
 		if holding, ok = l.holding(ctx, name); !ok {
 			return "", "", holding, false
 		}
-		l.mu.Lock()
-		told := l.told
-		l.mu.Unlock()
 		there, in, known := l.there(ctx, name)
-		if !known || !there && !told {
+		if !known {
 			return agentprotocol.StateUnknown, "", holding, true
 		}
 		recorded := true
