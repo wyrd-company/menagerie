@@ -79,11 +79,12 @@ func (r *Remote) fetchInto(ctx context.Context, folder, workspace, branch string
 	ctx, auth, progress := s.ctx, s.auth, s.progress
 	remote := git.NewRemote(repo.Storer, &config.RemoteConfig{Name: remoteName, URLs: []string{r.URL}})
 	err = remote.FetchContext(ctx, &git.FetchOptions{
-		RemoteName: remoteName,
-		RefSpecs:   []config.RefSpec{config.RefSpec("+" + name.String() + ":" + target.String())},
-		Auth:       auth,
-		Progress:   progress,
-		Force:      true,
+		RemoteName:   remoteName,
+		RefSpecs:     []config.RefSpec{config.RefSpec("+" + name.String() + ":" + target.String())},
+		Auth:         auth,
+		Progress:     progress,
+		Force:        true,
+		ProxyOptions: s.proxy,
 	})
 	switch {
 	case errors.Is(err, git.NoMatchingRefSpecError{}), errors.Is(err, transport.ErrEmptyRemoteRepository):

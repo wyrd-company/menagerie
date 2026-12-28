@@ -65,9 +65,10 @@ func credentialFailure(ctx context.Context, url string, err error) error {
 }
 
 // transportFailure is err, from a push or fetch to url. For any URL that
-// is not SSH or a local path it is a *TransportError instead.
+// is not SSH or a local path it is a *TransportError instead, and for each
+// whose context has ended.
 func transportFailure(ctx context.Context, url string, err error) error {
-	if keepsText(url) {
+	if keepsText(url) && ctx.Err() == nil {
 		return err
 	}
 	if fixed := fixedFailure(ctx, url); fixed != nil {

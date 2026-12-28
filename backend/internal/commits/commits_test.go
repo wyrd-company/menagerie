@@ -18,6 +18,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/backup"
+	"github.com/wyrd-company/menagerie/backend/internal/backup/backuptest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
@@ -399,6 +400,34 @@ func TestScheduleSweepsOnEachTickOnly(t *testing.T) {
 	c, _ := repo.CommitObject(head.Hash())
 	if _, err := c.File("new.txt"); c.Message != AutomaticMessage || err != nil {
 		t.Fatalf("commit %q: %v", c.Message, err)
+	}
+}
+
+// TestABackupThatHangsEndsAtItsTimeLimit has a Git host that accepts the connection of a backup and
+// says nothing. The job ends as its time limit says.
+func TestABackupThatHangsEndsAtItsTimeLimit(t *testing.T) {
+	f, host := newFixture(t), backuptest.New(t)
+	write(t, f.workspace(t, "alpha"), "new.txt", "new\n")
+	relay := host.Relay(t)
+	relay.Hangs(backuptest.FromHost, 0)
+	manager := jobs.NewManager(t.Context(), jobs.Options{Limits: jobs.Limits{Phases: map[string]time.Duration{"backup": 200 * time.Millisecond}}})
+	options := f.options(manager)
+	options.Remote = func(agentprotocol.Assignment) Remote {
+		return &backup.Remote{URL: relay.URL("backups.git"), Auth: backup.AgentAuth(host.AgentPath, relay.KnownHosts)}
+	}
+	job, _, err := New(options).Start("alpha", AutomaticMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-job.Done():
+	case <-time.After(10 * time.Second):
+		t.Error("the job goes on after its time limit")
+		relay.Goes()
+		<-job.Done()
+	}
+	if snap := job.Snapshot(); snap.State != jobs.Failed || snap.Error.Kind != jobs.KindTimedOut || snap.Phase != "backup" {
+		t.Errorf("the job is %+v, %+v", snap, snap.Error)
 	}
 }
 
