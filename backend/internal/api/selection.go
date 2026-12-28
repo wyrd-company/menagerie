@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
@@ -48,6 +49,9 @@ func validPolicies(names []string) bool {
 	return true
 }
 
+// provisionedName is the form of a workspace's name that Wyrwood and Xolotl take too.
+var provisionedName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
 // createPolicies checks the policies a create chooses against the grant of the host it
 // is for, and returns those it could choose.
 func (s *Server) createPolicies(ctx context.Context, req JobRequest) ([]string, error) {
@@ -59,15 +63,17 @@ func (s *Server) createPolicies(ctx context.Context, req JobRequest) ([]string, 
 		return nil, err
 	}
 	selected := slices.Concat(req.Policies, settings.Required)
-	if s.opts.Provisioned && (len(req.Workspace) == 0 || len(req.Workspace) > 63 || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`).MatchString(req.Workspace)) {
+	allowed, granted, err := s.grantedPolicies(ctx, req.Host)
+	// A host whose Wyrwood does not answer has one too.
+	var refused *agentprotocol.Error
+	if provisions := granted || errors.As(err, &refused) && refused.Kind == "wyrwood-unavailable"; provisions && !provisionedName.MatchString(req.Workspace) {
 		return nil, &RequestError{400, "invalid-workspace-name", "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit."}
 	}
-	allowed, granted, err := s.workspacePolicyNames(ctx, req.Workspace)
 	if err != nil {
 		return nil, err
 	}
 	if !granted && len(selected) > 0 {
-		return nil, &RequestError{409, "provisioning-unavailable", "Configure provisioning.wyrwood before choosing workspace policies."}
+		return nil, s.withoutWyrwood(ctx, "choosing workspace policies", req.Host)
 	}
 	if err = store.CheckAllowed(selected, allowed); err != nil {
 		return nil, selectionError(err)
@@ -108,13 +114,18 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, apiError{Kind: "invalid-request", Message: "Send unique policies and a non-negative revision in one JSON document."})
 		return
 	}
-	allowed, granted, err := s.workspacePolicyNames(r.Context(), name)
+	host, err := s.opts.Hosts.WorkspaceHost(r.Context(), name)
+	if err != nil {
+		writeHostError(w, err)
+		return
+	}
+	allowed, granted, err := s.grantedPolicies(r.Context(), host)
 	if err != nil {
 		writeHostError(w, err)
 		return
 	}
 	if !granted {
-		writeError(w, 409, apiError{Kind: "provisioning-unavailable", Message: "Configure provisioning.wyrwood before changing workspace policies."})
+		s.writeRequestError(w, s.withoutWyrwood(r.Context(), "changing workspace policies", host))
 		return
 	}
 	// A selection that is still to be read from the workspace's binding cannot be
@@ -148,14 +159,26 @@ func (s *Server) saveWorkspacePolicies(w http.ResponseWriter, r *http.Request) {
 	}{current.Revision, id})
 }
 
-// workspacePolicyNames asks the host of a workspace, or of one that is to be created
-// there, for the policies that its grant covers now. granted is false for a host
-// without Wyrwood.
-func (s *Server) workspacePolicyNames(ctx context.Context, name string) (names []string, granted bool, err error) {
-	host, err := s.opts.Hosts.WorkspaceHost(ctx, name)
-	if err != nil {
-		return nil, false, err
+// withoutWyrwood refuses what needs provisioning.wyrwood on one of these hosts, none of which has
+// it. It is in the configuration of the host's agent, so the message says which host that is,
+// unless the one agent is in this process.
+func (s *Server) withoutWyrwood(ctx context.Context, before string, hosts ...string) error {
+	on := " on one of the hosts " + strings.Join(hosts, ", ")
+	if len(hosts) == 1 {
+		var is store.Host
+		if err := s.opts.Data.Update(ctx, func(tx *store.Tx) (err error) { is, _, err = tx.Enrolled(hosts[0]); return err }); err != nil {
+			return err
+		}
+		if on = " on host " + is.Name; is.Own {
+			on = ""
+		}
 	}
+	return refuse(http.StatusConflict, "provisioning-unavailable", "Configure provisioning.wyrwood%s before %s.", on, before)
+}
+
+// grantedPolicies asks a host for the policies that its grant covers now. granted is false
+// for a host without Wyrwood.
+func (s *Server) grantedPolicies(ctx context.Context, host string) (names []string, granted bool, err error) {
 	result, err := controller.Ask(ctx, s.opts.Hosts, host, agentprotocol.Policies{})
 	if err != nil {
 		return nil, false, err

@@ -3,11 +3,95 @@
   "title": "Menagerie configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "workspace-root",
-    "wyrwood-directory",
-    "oidc"
+  "anyOf": [
+    {
+      "description": "The controller, which serves the interface and the API.",
+      "required": [
+        "oidc"
+      ]
+    },
+    {
+      "description": "The agent of its host, which does the work on the workspaces there.",
+      "required": [
+        "workspace-root"
+      ]
+    }
   ],
+  "dependentRequired": {
+    "listen": [
+      "oidc"
+    ],
+    "agents": [
+      "oidc"
+    ],
+    "template-versions": [
+      "oidc"
+    ],
+    "alerts": [
+      "oidc"
+    ],
+    "wyrwood-directory": [
+      "workspace-root"
+    ],
+    "template-service": [
+      "workspace-root"
+    ],
+    "runner-image": [
+      "workspace-root"
+    ],
+    "registry-credentials": [
+      "workspace-root"
+    ],
+    "local-env": [
+      "workspace-root"
+    ],
+    "job-limits": [
+      "workspace-root"
+    ],
+    "workspace-socket": [
+      "workspace-root"
+    ],
+    "auto-commit": [
+      "workspace-root"
+    ],
+    "github-apps": [
+      "workspace-root"
+    ],
+    "github-app": [
+      "workspace-root"
+    ],
+    "provisioning": [
+      "workspace-root"
+    ],
+    "workspace-repository": [
+      "workspace-root"
+    ],
+    "controller": [
+      "workspace-root"
+    ],
+    "workspace-root": [
+      "wyrwood-directory"
+    ]
+  },
+  "if": {
+    "required": [
+      "oidc"
+    ]
+  },
+  "then": {
+    "description": "The controller takes no other controller: an agent in its process belongs to it.",
+    "not": {
+      "required": [
+        "controller"
+      ]
+    }
+  },
+  "else": {
+    "description": "An agent alone names the controller it belongs to.",
+    "required": [
+      "controller"
+    ]
+  },
   "not": {
     "description": "github-app and github-apps are two forms of one setting: a configuration has one or the other, not both.",
     "required": [
@@ -39,10 +123,42 @@
         }
       }
     },
+    "controller": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "host-key"
+      ],
+      "description": "The controller that an agent without `oidc` belongs to. The agent dials it, and a manager approves the agent's key there once.",
+      "properties": {
+        "address": {
+          "type": "string",
+          "pattern": "^ssh://[^/?#@]+$",
+          "examples": [
+            "ssh://menagerie.example.test:8022"
+          ],
+          "description": "Where the controller waits for agents, the address of its `agents.listen` as this host reaches it: ssh://host[:port], with port 22 when absent."
+        },
+        "host-key": {
+          "type": "string",
+          "pattern": "^SHA256:[A-Za-z0-9+/]{43}$",
+          "description": "SHA256 fingerprint of the controller's host key, as the controller's log and GET /api/hosts give it. The agent sends nothing to a controller with another key."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+          "examples": [
+            "build-host"
+          ],
+          "description": "The host's name at the controller. Set it, so that the name never changes: absent, it is the name Docker Engine gives its host, and a host whose name changes waits for an approval again, as another host."
+        }
+      }
+    },
     "workspace-root": {
       "type": "string",
       "pattern": "^/.",
-      "description": "Absolute folder whose direct child folders are the workspaces, unless their names start with a dot. Same path in the container and on the host; not the filesystem root."
+      "description": "Makes the process the agent of its host. Absolute folder whose direct child folders are the workspaces, unless their names start with a dot. Same path in the container and on the host; not the filesystem root."
     },
     "workspace-repository": {
       "type": "string",
@@ -53,7 +169,7 @@
     "wyrwood-directory": {
       "type": "string",
       "pattern": "^/",
-      "description": "Absolute Wyrwood consumer directory holding the SSH agent socket."
+      "description": "Required with workspace-root. Absolute Wyrwood consumer directory holding the SSH agent socket."
     },
     "oidc": {
       "type": "object",
@@ -97,7 +213,7 @@
           "description": "Scopes requested at sign-in. They must include openid; the provider must then release the groups claim in the ID token or userinfo."
         }
       },
-      "description": "Identity provider and Menagerie's public OIDC client. The client has no secret: it uses the authorization code flow with PKCE S256."
+      "description": "Makes the process the controller. Identity provider and Menagerie's public OIDC client. The client has no secret: it uses the authorization code flow with PKCE S256."
     },
     "template-service": {
       "type": "object",

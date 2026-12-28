@@ -31,8 +31,6 @@ type Options struct {
 	// Hosts runs every job, on the host of its workspace, has the jobs of every
 	// host, and answers what else needs a host.
 	Hosts *controller.Controller
-	// Provisioned says that a create needs a name that Wyrwood and Xolotl take.
-	Provisioned bool
 	// Registry registers and changes templates.
 	Registry Registry
 	// Backups registers backup repositories. Nil registers none.
@@ -375,8 +373,18 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, &RequestError{400, "invalid-request", "backupRepositoryId is only accepted for create and move-backup."})
 		return
 	}
+	if req.Host != "" && req.Operation != agentprotocol.OperationCreate {
+		s.writeRequestError(w, &RequestError{400, "invalid-request", "host is only accepted for create."})
+		return
+	}
 	asked := jobRequest{JobRequest: req}
 	if req.Operation == agentprotocol.OperationCreate {
+		host, err := s.createHost(r.Context(), req.Host)
+		if err != nil {
+			s.writeRequestError(w, err)
+			return
+		}
+		req.Host, asked.Host = host, host
 		allowed, err := s.createPolicies(r.Context(), req)
 		if err != nil {
 			s.writeRequestError(w, err)

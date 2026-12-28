@@ -93,7 +93,7 @@ func compose(t *testing.T, c composition) (*api.Server, *controller.Controller) 
 	// Its process ends too, so that no look of it goes on for ever.
 	t.Cleanup(func() { disconnect(); exit() })
 	versions := &registry.Registry{Data: c.data, Hosts: hosts}
-	return newServer(c.cfg, c.data, hosts, versions), hosts
+	return newServer(c.data, hosts, versions), hosts
 }
 
 // composeServer is compose's API alone.

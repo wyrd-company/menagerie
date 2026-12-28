@@ -190,6 +190,10 @@ func newFixture(t *testing.T, ui fsFS) *fixture {
 			return f.own.Applied(ctx, command.Assignment.Workspace, command.Assignment.SelectionRevision)
 		}, nil
 	}
+	// The host of the agent in the controller's process, as with one host.
+	if _, err := data.NameOwnHost(t.Context(), "local"); err != nil {
+		t.Fatal(err)
+	}
 	f.network = &controllertest.Network{Name: "local"}
 	f.network.Reach(hostController(t, f, nil))
 	f.connectLocal(t)

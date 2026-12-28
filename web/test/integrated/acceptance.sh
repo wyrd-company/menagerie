@@ -35,19 +35,6 @@ image=menagerie:test
 # under a minute on the shared host, most of it Wyrwood and Pocket ID.
 ready_attempts=${MENAGERIE_ACCEPTANCE_READY_ATTEMPTS:-600}
 
-# fetch <url base> <archive> <member>: download a release archive into
-# <scratch>/bin, check it against the release's checksums and extract one
-# executable.
-fetch() {
-  local base=$1 archive=$2 member=$3 dir
-  dir=$(mktemp -d)
-  curl -fsSL -o "$dir/$archive" "$base/$archive"
-  curl -fsSL -o "$dir/checksums.txt" "$base/checksums.txt"
-  (cd "$dir" && grep " $archive\$" checksums.txt | sha256sum -c -) >>"$scratch/logs/binaries.txt"
-  tar -xzf "$dir/$archive" -C "$scratch/bin" "$member"
-  rm -rf "$dir"
-}
-
 suite_env() {
   printf '%s\n' -c "$scratch/bin/wyrwood" -c "$scratch/bin/bao" \
     -e "MENAGERIE_IMAGE=$image" -e MENAGERIE_WYRWOOD=/menagerie-work/bin/wyrwood \
@@ -56,15 +43,11 @@ suite_env() {
 
 case "$cmd" in
   up)
-    : "${WYRWOOD_VERSION:?set WYRWOOD_VERSION}" "${OPENBAO_VERSION:?set OPENBAO_VERSION}"
-    mkdir -p "$scratch/logs" "$scratch/bin" "$scratch/evidence"
+    mkdir -p "$scratch/logs" "$scratch/evidence"
     [ ! -s "$state/run" ] || { echo "$state already holds a run; run down first" >&2; exit 2; }
     git -C "$repo" rev-parse HEAD >"$scratch/source-head.txt"
     git -C "$repo" status --porcelain >"$scratch/source-status.txt"
-    fetch "https://github.com/wyrd-company/wyrwood/releases/download/$WYRWOOD_VERSION" \
-      "wyrwood_${WYRWOOD_VERSION}_linux_x86_64.tar.gz" wyrwood
-    fetch "https://github.com/openbao/openbao/releases/download/v$OPENBAO_VERSION" \
-      "openbao_${OPENBAO_VERSION}_linux_amd64.tar.gz" bao
+    "$repo/scripts/fetch-services.sh" "$scratch/bin" >"$scratch/logs/binaries.txt"
     od -An -N8 -tx1 /dev/urandom | tr -d ' \n' >"$scratch/owner"
     DIND_PUBLISH="$port $control $pocket" "$isolated" up "$state" "$(cat "$scratch/owner")" | tee "$scratch/logs/daemon.txt"
     "$isolated" build "$state" -t "$image" >"$scratch/logs/image-build.log" 2>&1 ||

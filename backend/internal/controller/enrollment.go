@@ -162,7 +162,7 @@ func (c *Controller) enroll(ctx context.Context, h enrolling, key PendingKey) (k
 		is := standing{noHost, unknown}
 		switch {
 		case !found:
-		case host.Own:
+		case host.Own && !c.opts.Alone:
 			is.name = ownHost
 		case key.Fingerprint != "" && host.Key == key.Fingerprint:
 			is = standing{thisKeys, approved}
@@ -180,6 +180,11 @@ func (c *Controller) enroll(ctx context.Context, h enrolling, key PendingKey) (k
 		case d.refusal != nil:
 			return d.refusal
 		case h == isApproved && is.key != approved:
+			if c.opts.Alone {
+				if err := tx.EndOwn(key.Name); err != nil {
+					return err
+				}
+			}
 			return tx.SetKey(key.Name, key.Fingerprint)
 		case h == isRemoved && found:
 			// In this transaction, so that no other host gets a workspace of such a name
@@ -229,7 +234,8 @@ func (c *Controller) approved(ctx context.Context, peer agentsession.Peer) (bool
 // Approve makes a pending key that of the host with its name, which is a new host when
 // there is none. An earlier key of the host is retired: its session ends, and it is unknown
 // from then on. A key that is not pending is ErrUnknownKey, unless the host has it already.
-// The controller's own host takes none, which is a *HostInUseError.
+// The host of the agent in the controller's process takes none, which is a *HostInUseError. Once
+// the process has no agent, it does, and is an own host no more.
 func (c *Controller) Approve(ctx context.Context, name, fingerprint string) error {
 	_, err := c.enroll(ctx, isApproved, PendingKey{Name: name, Fingerprint: fingerprint})
 	return err
@@ -243,8 +249,8 @@ func (c *Controller) Reject(ctx context.Context, name, fingerprint string) error
 }
 
 // RemoveHost removes a host, connected or not. Its session ends, and its key is unknown from
-// then on. A host with a workspace, one that is being created included, and the controller's own
-// are a *HostInUseError. It does nothing when there is no such host.
+// then on. A host with a workspace, one that is being created included, and that of the agent in
+// the controller's process are a *HostInUseError. It does nothing when there is no such host.
 func (c *Controller) RemoveHost(ctx context.Context, name string) error {
 	_, err := c.enroll(ctx, isRemoved, PendingKey{Name: name})
 	return err

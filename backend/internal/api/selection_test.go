@@ -128,10 +128,14 @@ func TestCreatePolicyRefusalsHappenBeforeAJob(t *testing.T) {
 	if response := policyCall(f.server, "POST", "/api/jobs", `{"operation":"create","workspace":"new","policies":["one"]}`); response.Code != 503 || !strings.Contains(response.Body.String(), "wyrwood-unavailable") {
 		t.Fatal(response.Body.String())
 	}
-	source.fail = nil
-	f.server.opts.Provisioned = true
-	if response := policyCall(f.server, "POST", "/api/jobs", `{"operation":"create","workspace":"Uppercase","policies":["one"]}`); response.Code != 400 || !strings.Contains(response.Body.String(), "invalid-workspace-name") {
-		t.Fatal(response.Body.String())
+	// The name is refused before what Wyrwood says, and before what is chosen, as long as the host
+	// has one, whether it answers or not.
+	for _, fail := range []error{errors.New("unavailable"), nil} {
+		source.fail = fail
+		for _, name := range []string{"Uppercase", "-new", "a.b", strings.Repeat("a", 64)} {
+			response := policyCall(f.server, "POST", "/api/jobs", `{"operation":"create","workspace":"`+name+`","policies":["outside"]}`)
+			assertRefusal(t, response.Code, response.Body.Bytes(), 400, "invalid-workspace-name", "", "A provisioned workspace name must be 1 to 63 lowercase letters, digits, _ or -, starting with a letter or digit.")
+		}
 	}
 	f.usePolicies(t, nil)
 	if response := policyCall(f.server, "POST", "/api/jobs", `{"operation":"create","workspace":"new","policies":["one"]}`); response.Code != 409 || !strings.Contains(response.Body.String(), "provisioning-unavailable") {

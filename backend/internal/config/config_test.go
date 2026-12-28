@@ -423,7 +423,7 @@ func TestParseRejects(t *testing.T) {
 		{"two documents", valid + "---\n" + valid, "single YAML document"},
 		{"relative root", strings.Replace(valid, "/srv/workspaces/", "srv/workspaces", 1), "workspace-root must be an absolute path"},
 		{"filesystem root", strings.Replace(valid, "/srv/workspaces/", "/", 1), "workspace-root must not be the filesystem root"},
-		{"missing root", strings.Replace(valid, "workspace-root: /srv/workspaces/\n", "", 1), "workspace-root is required"},
+		{"missing root", strings.Replace(valid, "workspace-root: /srv/workspaces/\n", "", 1), "wyrwood-directory is a key of an agent, and without workspace-root this process is only the controller"},
 		{"relative wyrwood", strings.Replace(valid, "/run/wyrwood/containers/example", "wyrwood", 1), "wyrwood-directory must be an absolute path"},
 		{"relative socket", valid + "template-service:\n  socket: template.sock\n", "template-service.socket must be an absolute path"},
 		{"missing issuer", strings.Replace(valid, "  issuer: https://id.example.test\n", "", 1), "oidc.issuer is required"},

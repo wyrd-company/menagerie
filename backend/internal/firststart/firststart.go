@@ -4,8 +4,10 @@
 //   references: [menagerie-data-loss, provisioning-declaration]
 // ---
 
-// Package firststart readies the data of a process that is both the controller and the
-// agent of its host, before either runs.
+// Package firststart readies the data of a process before it runs: those of the controller, of
+// the agent of its host, or of both.
+//
+// # Both roles in one process
 //
 // Up to an earlier release one database held what both have now. Such a database, and a
 // new one, first takes over what earlier releases keep elsewhere on the host: the
@@ -81,6 +83,45 @@
 // The copy is the way back to the release that wrote the database: stop Menagerie,
 // remove menagerie.db with its -wal and -shm files, give the copy its name, and start
 // that release.
+//
+// # One role alone
+//
+// A process that has one role opens the database of that role. What it finds of the other one
+// is of a time when it had both, and stays as it is. The table says what becomes of a start by
+// what it finds. A start that stops has changed nothing of what the data say. SQLite may have put
+// the log of a process that was killed into the database's file, as whenever one is opened:
+//
+//	menagerie.db  The controller alone  An agent alone
+//	missing       makes a new one       goes on
+//	undivided     stops                 stops
+//	divided       goes on               stops
+//
+// Only a start with both roles divides an earlier database, because the agent's part would be
+// lost. An agent alone stops where there are data of a controller: they have the backup
+// repository of each workspace here, which its new controller does not know.
+//
+// Without menagerie.db, an agent alone has this agent.db then:
+//
+//	agent.db  agent.db.new  Then agent.db
+//	missing   missing       is new
+//	missing   a part        is new
+//	missing   whole         is agent.db.new
+//	missing   damaged       stops
+//	there     missing       stays
+//	there     a part        stays
+//	there     whole         is agent.db.new
+//	there     damaged       stops
+//
+// A controller alone leaves the host that was its own in its data, with the mark. As long as no
+// key was approved for that host, a start with both roles goes on as if nothing had happened.
+// Once one was, the host has an agent of its own, and a start with both roles stops: the
+// workspaces are that host's, so the agent here would commit and back up none of them. The data
+// keep that it was the own host, until it is removed. It also stops for an approved host that has
+// the name of this one, which is the one in agent.db, or that of Docker Engine without it.
+//
+// A menagerie.db that a controller alone makes has the mark of the import of the configuration's
+// workspace-repository. There is nothing of an earlier release that it could take over, and what a
+// later start with both roles would import into is by then what other hosts have.
 package firststart
 
 import (
@@ -124,6 +165,8 @@ type Runtime interface {
 	Definition(folder string) (devcontainer.Definition, error)
 	ContainerHolder(ctx context.Context, name string) (folder string, found bool, err error)
 	ContainerNames(ctx context.Context, folder string) ([]string, error)
+	// HostName is the name that Docker Engine gives its host.
+	HostName(ctx context.Context) (string, error)
 }
 
 // Workspaces lists the workspace folders under the root. *workspace.Root
@@ -169,8 +212,11 @@ func (o Options) reach(step string) error {
 	return o.reached(step)
 }
 
-// Run opens both databases, ready for the controller and the agent.
+// Run opens both databases, ready for the controller and the agent of one process.
 func Run(ctx context.Context, o Options) (*store.Store, *agentstore.Store, error) {
+	if err := o.stillOwn(ctx); err != nil {
+		return nil, nil, err
+	}
 	if err := o.settle(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -342,13 +388,21 @@ func (o Options) settle(ctx context.Context) error {
 	if !whole {
 		return remove(unfinished)
 	}
+	if err := o.putInPlace(unfinished, there); err != nil {
+		return err
+	}
+	return o.reach(stepInPlace)
+}
+
+// putInPlace has a whole agent.db.new be agent.db. there says that there is one already.
+func (o Options) putInPlace(unfinished string, there bool) error {
 	if err := o.setAside(there); err != nil {
 		return err
 	}
 	if err := store.Settle(unfinished, o.Agent); err != nil {
 		return fmt.Errorf("the agent's data: %w", err)
 	}
-	return o.reach(stepInPlace)
+	return nil
 }
 
 func (o Options) divide(ctx context.Context, unfinished string) error {

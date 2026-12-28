@@ -19,9 +19,12 @@ import (
 // Host is what the data have of a host.
 type Host struct {
 	Name string
-	// Own says that it is the one of the agent in the controller's own process, which has
-	// no key.
+	// Own says that it is the one of the agent in the controller's own process, or was when
+	// the process still had one, and has no key.
 	Own bool
+	// WasOwn says that it was the own one until a key was approved for it: it has an agent of its
+	// own since, and is never the own one again.
+	WasOwn bool
 	// Key is the fingerprint of the key that was approved for it, "" for its own host.
 	Key string
 	// Protocol is the version of the protocol that its agent spoke when it was last
@@ -53,7 +56,7 @@ func (t *Tx) Enrolled(name string) (Host, bool, error) {
 func (t *Tx) AllEnrolled() ([]Host, error) { return t.enrolled(`1`) }
 
 func (t *Tx) enrolled(which string, args ...any) (hosts []Host, err error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT name, own, coalesce(key, ''), coalesce(protocol, 0), described, reported_at FROM hosts WHERE `+which+` ORDER BY name`, args...)
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT name, own, was_own, coalesce(key, ''), coalesce(protocol, 0), described, reported_at FROM hosts WHERE `+which+` ORDER BY name`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("Menagerie's data: %w", err)
 	}
@@ -61,7 +64,7 @@ func (t *Tx) enrolled(which string, args ...any) (hosts []Host, err error) {
 	for rows.Next() {
 		var h Host
 		var described, reported sql.NullString
-		if err := rows.Scan(&h.Name, &h.Own, &h.Key, &h.Protocol, &described, &reported); err != nil {
+		if err := rows.Scan(&h.Name, &h.Own, &h.WasOwn, &h.Key, &h.Protocol, &described, &reported); err != nil {
 			return nil, fmt.Errorf("Menagerie's data: %w", err)
 		}
 		if described.Valid {
@@ -86,6 +89,14 @@ func (t *Tx) enrolled(which string, args ...any) (hosts []Host, err error) {
 // one that it had before is not its key any more. It fails for the controller's own host.
 func (t *Tx) SetKey(name, key string) error {
 	_, err := t.exec(`INSERT INTO hosts (name, key) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET key = excluded.key, protocol = NULL`, name, key)
+	return err
+}
+
+// EndOwn has the host of the agent in the controller's own process be one as any other, of which
+// it keeps that it was the own one. A controller without an agent does so in the transaction that
+// gives the host a key. It does nothing for a host that is not the own one.
+func (t *Tx) EndOwn(name string) error {
+	_, err := t.exec(`UPDATE hosts SET own = 0, was_own = 1 WHERE name = ? AND own = 1`, name)
 	return err
 }
 

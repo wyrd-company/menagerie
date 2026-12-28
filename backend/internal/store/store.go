@@ -170,7 +170,7 @@ var migrations = []string{
 	);`,
 	// 10: what the agent of the host holds goes to its own database, which is written
 	// before this commits. The hosts, of which own is that of the agent in this
-	// process, with the fingerprint of the key that was approved for each other one, the
+	// process and was_own the one that was it until it got an agent of its own, with the fingerprint of the key that was approved for each other one, the
 	// version of the protocol that its agent spoke when it was refused for that, what it
 	// last said that it is, when it last reported something, and why its workspace root
 	// cannot be used; each workspace's ID, which no
@@ -182,6 +182,7 @@ var migrations = []string{
 	`CREATE TABLE hosts (
 		name TEXT PRIMARY KEY CHECK (name != ''),
 		own INTEGER NOT NULL DEFAULT 0 CHECK (own IN (0, 1)),
+		was_own INTEGER NOT NULL DEFAULT 0 CHECK (was_own IN (0, 1) AND NOT (was_own = 1 AND own = 1)),
 		key TEXT CHECK (key IS NULL OR key != '' AND own = 0),
 		protocol INTEGER,
 		described TEXT,
@@ -287,8 +288,10 @@ type Store struct {
 
 // Open opens the database at path, and creates it with its folder when there
 // is none. It upgrades an older schema in one transaction, refuses one written by
-// a newer Menagerie, and returns ErrUndivided for one that is to be divided first.
-func Open(path string) (*Store, error) {
+// a newer Menagerie, and returns ErrUndivided for one that is to be divided first. A database
+// that it creates has the marks of the imports nothing, in the transaction that creates it: where
+// it is made, there is nothing of an earlier release that they could take over.
+func Open(path string, nothing ...int) (*Store, error) {
 	version, err := versionOf(path)
 	if err != nil {
 		return nil, err
@@ -296,13 +299,13 @@ func Open(path string) (*Store, error) {
 	if version > 0 && version <= undividedVersion {
 		return nil, fmt.Errorf("%w: %s", ErrUndivided, path)
 	}
-	return openAt(path, len(migrations), version == 0)
+	return openAt(path, len(migrations), version == 0, nothing...)
 }
 
 // openAt opens the database and brings its schema to a version. The division of a
 // database replaces a table that others refer to, so a new one, which goes through it
 // with nothing in it, does so with the foreign keys off.
-func openAt(path string, to int, fresh bool) (*Store, error) {
+func openAt(path string, to int, fresh bool, marks ...int) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("Menagerie's data: %w", err)
 	}
@@ -311,7 +314,7 @@ func openAt(path string, to int, fresh bool) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		err = (&Store{db: db, path: path}).migrate(to)
+		err = (&Store{db: db, path: path}).migrate(to, marks...)
 		if err := errors.Join(err, db.Close()); err != nil {
 			return nil, err
 		}
@@ -383,8 +386,9 @@ func (s *Store) version() (version int, err error) {
 	return version, nil
 }
 
-// migrate brings the schema to a version in one transaction.
-func (s *Store) migrate(to int) error {
+// migrate brings the schema to a version in one transaction, in which it also adds the marks of
+// imports.
+func (s *Store) migrate(to int, marks ...int) error {
 	version, err := s.version()
 	if err != nil || version >= to {
 		return err
@@ -396,6 +400,11 @@ func (s *Store) migrate(to int) error {
 	defer func() { _ = tx.Rollback() }()
 	if err := upgrade(tx, version, to); err != nil {
 		return fmt.Errorf("Menagerie's data %s: %w", s.path, err)
+	}
+	for _, id := range marks {
+		if _, err := tx.Exec(marked, id, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			return fmt.Errorf("Menagerie's data %s: %w", s.path, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("Menagerie's data %s: upgrade the schema: %w", s.path, err)
@@ -498,6 +507,9 @@ func (t *Tx) exec(query string, args ...any) (sql.Result, error) {
 	return result, nil
 }
 
+// marked records that an import has run.
+const marked = `INSERT INTO imports (id, done_at) VALUES (?, ?)`
+
 // Import runs fn and records the import's mark in one transaction, unless the
 // mark is already there. It says whether fn ran.
 func (s *Store) Import(ctx context.Context, id int, fn func(*Tx) error) (bool, error) {
@@ -514,7 +526,7 @@ func (s *Store) Import(ctx context.Context, id int, fn func(*Tx) error) (bool, e
 			return err
 		}
 		ran = true
-		_, err := tx.exec(`INSERT INTO imports (id, done_at) VALUES (?, ?)`, id, time.Now().UTC().Format(time.RFC3339))
+		_, err := tx.exec(marked, id, time.Now().UTC().Format(time.RFC3339))
 		return err
 	})
 	return ran && err == nil, err

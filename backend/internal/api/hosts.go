@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	// KindUnknownHost refuses to approve or reject a key that is not pending for the host.
+	// KindUnknownHost refuses to approve or reject a key that is not pending for the host, and a
+	// create for a host that is not approved.
 	KindUnknownHost = "unknown-host"
 	// KindHostInUse refuses to remove a host that has a workspace, and to remove or replace
-	// the controller's own.
+	// that of the agent in the controller's process.
 	KindHostInUse = "host-in-use"
 )
 

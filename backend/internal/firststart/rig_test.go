@@ -31,7 +31,12 @@ type host struct {
 	unreadable  map[string]bool
 	containers  map[string][]string
 	holders     map[string]string
-	repository  string
+	// docker is what Docker Engine says that its host is called.
+	docker struct {
+		name string
+		err  error
+	}
+	repository string
 
 	mu  sync.Mutex
 	log []string
@@ -195,6 +200,8 @@ func (h *host) ContainerHolder(_ context.Context, name string) (string, bool, er
 	folder, found := h.holders[name]
 	return folder, found, nil
 }
+
+func (h *host) HostName(context.Context) (string, error) { return h.docker.name, h.docker.err }
 
 func (h *host) ContainerNames(_ context.Context, folder string) ([]string, error) {
 	h.waits()

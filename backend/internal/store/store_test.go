@@ -155,3 +155,34 @@ func TestAnImportRunsOnceAndWholeOrNotAtAll(t *testing.T) {
 		t.Fatalf("the import ran %d times", calls)
 	}
 }
+
+// A new database has the marks that its maker gives it from the first on, or it is not made.
+func TestANewDatabaseHasItsMarks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "menagerie.db")
+	if s, err := Open(path, 6, 6); err == nil {
+		t.Fatalf("a mark that is there twice is taken: %v", s.Close())
+	}
+	if stage, err := StageOf(path); err != nil || stage != Missing {
+		t.Errorf("a database is left without its marks: %v, %v", stage, err)
+	}
+	for range 2 {
+		s, err := Open(path, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[int]bool{5: true, 6: false} {
+			if lacks, err := s.Lacks(t.Context(), id); err != nil || lacks != want {
+				t.Errorf("it lacks the mark %d: %t, %v", id, lacks, err)
+			}
+		}
+		must(t, s.Close())
+	}
+	// One that is there already gets none.
+	if s, err := Open(path, 5); err != nil {
+		t.Error(err)
+	} else if lacks, err := s.Lacks(t.Context(), 5); err != nil || !lacks {
+		t.Errorf("a database that was there got a mark: %v", err)
+	} else {
+		must(t, s.Close())
+	}
+}

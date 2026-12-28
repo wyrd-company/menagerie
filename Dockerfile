@@ -31,8 +31,10 @@ COPY backend ./backend
 COPY web/embed.go ./web/
 COPY docs/specifications/agent-protocol.go docs/specifications/agent-protocol.message.schema.json ./docs/specifications/
 COPY --from=web /src/web/dist ./web/dist
+# The version that the service tells its controller or its agents.
+ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags='-s -w' -o /out/ ./backend/cmd/menagerie ./backend/cmd/menagerie-folders ./backend/cmd/workspace-commit
+    go build -trimpath -ldflags="-s -w -X main.builtVersion=$VERSION" -o /out/ ./backend/cmd/menagerie ./backend/cmd/menagerie-folders ./backend/cmd/workspace-commit
 
 # The template service. curl-sys finds no system libcurl here, so it builds
 # curl with rustls into the binary; the binary needs only the C runtime.

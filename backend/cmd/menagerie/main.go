@@ -4,8 +4,9 @@
 //   references: configuration
 // ---
 
-// Command menagerie is the workspace service: it serves the workspace API
-// and drives workspace devcontainers.
+// Command menagerie is the workspace service. The configuration decides which roles it has: the
+// controller, which serves the interface and the workspace API, the agent, which drives the
+// workspace devcontainers of its host, or both.
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -64,11 +66,12 @@ import (
 
 func main() {
 	configPath := flag.String("config", config.DefaultPath, "configuration file")
+	printRoles := flag.Bool("print-roles", false, "print the roles that the configuration gives this process, controller and agent, and exit")
 	printRoot := flag.Bool("print-workspace-root", false, "print the configured workspace root and exit")
 	printWyrwood := flag.Bool("print-wyrwood-directory", false, "print the configured Wyrwood consumer directory and exit")
 	flag.Parse()
-	if *printRoot || *printWyrwood {
-		if err := printPaths(os.Stdout, *configPath, *printRoot, *printWyrwood); err != nil {
+	if *printRoles || *printRoot || *printWyrwood {
+		if err := printConfigured(os.Stdout, *configPath, *printRoles, *printRoot, *printWyrwood); err != nil {
 			fmt.Fprintln(os.Stderr, "menagerie:", err)
 			os.Exit(1)
 		}
@@ -80,19 +83,35 @@ func main() {
 	}
 }
 
-// printPaths writes the configured paths the image's start-up needs, one
-// per line, from a configuration that loads and validates. It starts no
-// service and opens no connection.
-func printPaths(w io.Writer, configPath string, root, wyrwood bool) error {
+// printConfigured writes what the image's start-up needs to know, one thing per line, from a
+// configuration that loads and validates. The line of a path is empty for a process that is no
+// agent. It starts no service and opens no connection.
+func printConfigured(w io.Writer, configPath string, roles, root, wyrwood bool) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
 	}
-	if root {
-		fmt.Fprintln(w, filepath.Clean(cfg.WorkspaceRoot))
+	if roles {
+		var has []string
+		if cfg.IsController() {
+			has = append(has, "controller")
+		}
+		if cfg.IsAgent() {
+			has = append(has, "agent")
+		}
+		fmt.Fprintln(w, strings.Join(has, " "))
 	}
-	if wyrwood {
-		fmt.Fprintln(w, filepath.Clean(cfg.WyrwoodDirectory))
+	for _, path := range []struct {
+		print bool
+		of    string
+	}{{root, cfg.WorkspaceRoot}, {wyrwood, cfg.WyrwoodDirectory}} {
+		if !path.print {
+			continue
+		}
+		if path.of != "" {
+			path.of = filepath.Clean(path.of)
+		}
+		fmt.Fprintln(w, path.of)
 	}
 	return nil
 }
@@ -102,122 +121,263 @@ func run(configPath string) error {
 	if err != nil {
 		return err
 	}
-	root, err := workspace.NewRoot(cfg.WorkspaceRoot)
-	if err != nil {
-		return err
-	}
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation())
-	if err != nil {
-		return fmt.Errorf("docker client: %w", err)
-	}
-	defer docker.Close()
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	switch {
+	case !cfg.IsAgent():
+		return runController(ctx, cfg)
+	case !cfg.IsController():
+		return runAgent(ctx, cfg)
+	}
+	return runBoth(ctx, cfg)
+}
 
-	opts, err := runtimeOptions(cfg)
+// runBoth runs the controller with the agent of this host, which speak over a pipe in memory.
+func runBoth(ctx context.Context, cfg *config.Config) error {
+	on, err := openHost(cfg)
 	if err != nil {
 		return err
 	}
-	decided, held, err := openData(ctx, cfg, root, devcontainer.New(docker, opts))
+	defer on.docker.Close()
+	decided, held, err := firststart.Run(ctx, dataOptions(cfg, on))
 	if err != nil {
 		return err
 	}
 	defer decided.Close()
 	defer held.Close()
-	webhook, err := alertWebhook(cfg)
+	ofController, closeAlerts, err := composeController(cfg, decided)
 	if err != nil {
 		return err
 	}
-	if webhook != nil {
-		// Queued alerts get the delivery time limit, no more.
-		defer webhook.Close()
+	defer closeAlerts()
+	own, err := startAgent(ctx, cfg, on, held)
+	if err != nil {
+		return err
 	}
+	defer own.close()
+	name, err := ownHost(ctx, held, decided, own.runtime)
+	if err != nil {
+		return err
+	}
+	hosts, disconnect, err := connectAgent(ctx, name, ofController, own.options)
+	if err != nil {
+		return err
+	}
+	defer disconnect()
+	return serveManagers(ctx, cfg, decided, hosts, own.failed)
+}
+
+// runController runs the controller alone. All that it has of a host comes from the agents that
+// connect to it.
+func runController(ctx context.Context, cfg *config.Config) error {
+	decided, err := firststart.RunController(ctx, dataOptions(cfg, onHost{}))
+	if err != nil {
+		return err
+	}
+	defer decided.Close()
+	options, closeAlerts, err := composeController(cfg, decided)
+	if err != nil {
+		return err
+	}
+	defer closeAlerts()
+	options.Alone = true
+	if cfg.Agents == nil {
+		log.Print("menagerie: agents.listen is absent and this process has no agent, so no host can connect and no workspace can be created")
+	}
+	connected, end := context.WithCancel(context.WithoutCancel(ctx))
+	hosts, err := controller.New(connected, options)
+	if err != nil {
+		end()
+		return err
+	}
+	defer func() {
+		end()
+		hosts.Wait()
+	}()
+	return serveManagers(ctx, cfg, decided, hosts, nil)
+}
+
+// runAgent runs the agent of this host for a controller elsewhere.
+func runAgent(ctx context.Context, cfg *config.Config) error {
+	on, err := openHost(cfg)
+	if err != nil {
+		return err
+	}
+	defer on.docker.Close()
+	held, err := firststart.RunAgent(ctx, dataOptions(cfg, on))
+	if err != nil {
+		return err
+	}
+	defer held.Close()
+	own, err := startAgent(ctx, cfg, on, held)
+	if err != nil {
+		return err
+	}
+	defer own.close()
+	name, err := hostName(ctx, held, own.runtime, cfg.Controller.Name)
+	if err != nil {
+		return err
+	}
+	dial, err := agentsession.Enroll(agentsession.SSH{Address: cfg.Controller.HostPort(), HostKey: cfg.Controller.HostKey, Name: name}, agentsession.AgentKeyPath, log.Printf)
+	if err != nil {
+		return err
+	}
+	defer dialController(ctx, own.options, dial.Dial)()
+	log.Printf("menagerie: this is the agent of the host %s, whose controller is at %s", name, dial.Address)
+	select {
+	case err := <-own.failed:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// onHost is what an agent works with on its host.
+type onHost struct {
+	root    *workspace.Root
+	docker  *dockerclient.Client
+	options devcontainer.Options
+}
+
+func openHost(cfg *config.Config) (on onHost, err error) {
+	if on.root, err = workspace.NewRoot(cfg.WorkspaceRoot); err != nil {
+		return on, err
+	}
+	if on.options, err = runtimeOptions(cfg); err != nil {
+		return on, err
+	}
+	if on.docker, err = dockerclient.NewClientWithOpts(dockerclient.FromEnv, dockerclient.WithAPIVersionNegotiation()); err != nil {
+		return on, fmt.Errorf("docker client: %w", err)
+	}
+	return on, nil
+}
+
+// hostAgent is the agent of this host, which works on its own and is ready to connect.
+type hostAgent struct {
+	options agent.Options
+	runtime *devcontainer.Runtime
+	// failed receives why a part of it stopped by itself.
+	failed <-chan error
+	parts  []func()
+}
+
+// close ends its parts, the last one first.
+func (a *hostAgent) close() {
+	for i := len(a.parts) - 1; i >= 0; i-- {
+		a.parts[i]()
+	}
+}
+
+// startAgent starts what the agent does by itself: scheduled commits, the workspace sockets and
+// the hook runner socket. Its jobs run in ctx. When a part cannot be started those before it are
+// closed.
+func startAgent(ctx context.Context, cfg *config.Config, on onHost, held *agentstore.Store) (_ *hostAgent, err error) {
+	own := &hostAgent{}
+	defer func() {
+		if err != nil {
+			own.close()
+		}
+	}()
+	root, opts := on.root, on.options
 	apps, err := gitHubApps(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	credentials := gitCredentials(cfg, apps)
 	manager := jobs.NewManager(ctx, jobs.Options{Limits: jobLimits(cfg), Place: agent.Places(held, root)})
 	commitJobs := newCommits(root, held, &backups.Repositories{Credentials: credentials}, manager)
 	client, err := clientPath()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	known, err := held.Known(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sockets, err := workspaceSockets(ctx, cfg, root, known.Folders, commitJobs, client, &opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if sockets != nil {
-		defer sockets.Close()
+		own.parts = append(own.parts, sockets.Close)
 	}
-	parts := throwawayContainers(ctx, cfg, root, docker, &opts)
-	runtime := devcontainer.New(docker, opts)
+	parts := throwawayContainers(ctx, cfg, root, on.docker, &opts)
+	own.runtime = devcontainer.New(on.docker, opts)
 	hookErrors, stopHooks, err := serveHooks(ctx, cfg.TemplateService.HookRunnerSocket, parts.hooks, apps)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer stopHooks()
+	own.failed = hookErrors
+	own.parts = append(own.parts, stopHooks)
 	if a := cfg.AutoCommit; a != nil {
 		ticker := time.NewTicker(a.Every.Value())
-		defer ticker.Stop()
+		own.parts = append(own.parts, ticker.Stop)
 		go commitJobs.Schedule(ctx, ticker.C, nil)
 		log.Printf("menagerie: committing workspaces with changes every %s", a.Every.Value())
 	}
 	clients, err := provisioningClients(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	steps := provisioning.New(provisioning.Options{Clients: clients, Runtime: provisioning.Adapt(runtime), Data: held})
+	steps := provisioning.New(provisioning.Options{Clients: clients, Runtime: provisioning.Adapt(own.runtime), Data: held})
 	records := agent.NewRecords()
 	operations, interviews := hostOperations(cfg, root, held, records, credentials, steps, commitJobs, parts.hooks, parts.images)
-	name, err := ownHost(ctx, held, decided, runtime)
-	if err != nil {
-		return err
+	own.options = agent.Options{
+		Host: func() agentprotocol.Host { return host(cfg, root) }, HostRequests: hostRequests(cfg, root, own.runtime, clients, credentials),
+		Data: held, Records: records, Containers: own.runtime.Watch, Binding: steps.Binding,
+		Jobs: manager, Operations: operations, Interviews: interviews, Logf: log.Printf,
 	}
-	ofController := controllerOptions(cfg, decided, webhook)
+	return own, nil
+}
+
+// composeController composes the controller on its data. closeAlerts gives the queued alerts
+// the delivery time limit, no more, once the controller has ended.
+func composeController(cfg *config.Config, decided *store.Store) (options controller.Options, closeAlerts func(), err error) {
 	// It is there from the first start on, so that an operator can read its fingerprint
 	// before the first agent of another host is set up.
-	if ofController.HostKey, _, err = agentsession.LoadOrCreateKey(agentsession.ControllerKeyPath); err != nil {
-		return err
-	}
-	hosts, disconnect, err := connectAgent(ctx, name, ofController, agent.Options{
-		Host: func() agentprotocol.Host { return host(cfg, root) }, HostRequests: hostRequests(cfg, root, runtime, clients, credentials),
-		Data: held, Records: records, Containers: runtime.Watch, Binding: steps.Binding,
-		Jobs: manager, Operations: operations, Interviews: interviews, Logf: log.Printf,
-	})
+	key, _, err := agentsession.LoadOrCreateKey(agentsession.ControllerKeyPath)
 	if err != nil {
-		return err
+		return options, nil, err
 	}
-	defer disconnect()
+	// The last that can fail: from here on it has a worker to be closed.
+	webhook, err := alertWebhook(cfg)
+	if err != nil {
+		return options, nil, err
+	}
+	options = controllerOptions(cfg, decided, webhook)
+	options.HostKey = key
+	return options, func() {
+		if webhook != nil {
+			webhook.Close()
+		}
+	}, nil
+}
+
+// serveManagers serves the interface and the API, and lets the agents of other hosts connect,
+// until ctx ends. failed receives why something else of the process stopped, nil for nothing.
+func serveManagers(ctx context.Context, cfg *config.Config, decided *store.Store, hosts *controller.Controller, failed <-chan error) error {
 	versions := &registry.Registry{Data: decided, Hosts: hosts}
-	server := newServer(cfg, decided, hosts, versions)
-	handler, err := signedIn(server, cfg.OIDC)
+	handler, err := signedIn(newServer(decided, hosts, versions), cfg.OIDC)
 	if err != nil {
 		return err
 	}
-	// After serveHooks: a check of a private https template reaches its
-	// token through the hook runner socket's credential route.
+	// After the hook runner socket is served: a check of a private https template on this host
+	// reaches its token through that socket's credential route.
 	defer checkVersions(ctx, cfg, versions)()
 	agentErrors, err := serveAgents(hosts, cfg.Agents)
 	if err != nil {
 		return err
 	}
-
 	httpServer := &http.Server{
 		Addr:        cfg.Listen,
 		Handler:     handler,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	return serveWorkspace(ctx, httpServer, hookErrors, agentErrors)
+	return serveWorkspace(ctx, httpServer, failed, agentErrors)
 }
 
 // serveWorkspace owns the HTTP listener. It ends with the first failure of the others too.
-func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors, agentErrors <-chan error) error {
+func serveWorkspace(ctx context.Context, httpServer *http.Server, failed, agentErrors <-chan error) error {
 	listener, err := net.Listen("tcp", httpServer.Addr)
 	if err != nil {
 		return err
@@ -229,7 +389,7 @@ func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors, ag
 	select {
 	case err := <-errc:
 		return err
-	case err := <-hookErrors:
+	case err := <-failed:
 		return err
 	case err := <-agentErrors:
 		return err
@@ -244,21 +404,24 @@ func serveWorkspace(ctx context.Context, httpServer *http.Server, hookErrors, ag
 	return nil
 }
 
-// openData readies the data of both roles before either runs: what a host of an earlier
-// release keeps elsewhere is taken over, each once, and a database that both roles
-// shared is divided.
-func openData(ctx context.Context, cfg *config.Config, root *workspace.Root, runtime firststart.Runtime) (*store.Store, *agentstore.Store, error) {
-	if cfg.WorkspaceRepository != "" {
-		log.Print("menagerie: the configuration's workspace-repository key is no longer read: backup repositories are registered in the interface; the first start of this release imported it once, and a later edit imports nothing")
+// dataOptions are what a start needs to ready the data of the roles of this process. on is the
+// host, empty for a process without an agent.
+func dataOptions(cfg *config.Config, on onHost) firststart.Options {
+	options := firststart.Options{Controller: store.DefaultPath, Agent: agentstore.DefaultPath, Logf: log.Printf}
+	if !cfg.IsAgent() {
+		return options
 	}
-	options := firststart.Options{
-		Controller: store.DefaultPath, Agent: agentstore.DefaultPath, Runtime: runtime, Workspaces: root,
-		Records: firststart.Records{Folder: firststart.DefaultRecords}, WorkspaceRepository: cfg.WorkspaceRepository, Logf: log.Printf,
+	if cfg.WorkspaceRepository != "" && !cfg.IsController() {
+		log.Print("menagerie: the configuration's workspace-repository key is not read by an agent alone: the controller says where each workspace backs up to")
+	} else if cfg.WorkspaceRepository != "" {
+		log.Print("menagerie: the configuration's workspace-repository key is no longer read: backup repositories are registered in the interface; the first start of a single host imports it once, and a later edit imports nothing")
 	}
+	options.Runtime, options.Workspaces = devcontainer.New(on.docker, on.options), on.root
+	options.Records, options.WorkspaceRepository = firststart.Records{Folder: firststart.DefaultRecords}, cfg.WorkspaceRepository
 	if p := cfg.Provisioning; p != nil && p.Wyrwood != nil {
 		options.WyrwoodAgent = p.Wyrwood.Agent
 	}
-	return firststart.Run(ctx, options)
+	return options
 }
 
 // checkVersions checks every registered template for new versions now,
@@ -481,15 +644,15 @@ func hostOperations(cfg *config.Config, root *workspace.Root, held *agentstore.S
 }
 
 // newServer composes the workspace API, whose jobs and host requests go to hosts,
-// and the web UI embedded at build time.
-func newServer(cfg *config.Config, data *store.Store, hosts *controller.Controller, versions *registry.Registry) *api.Server {
+// and the web UI embedded at build time. It gets nothing of the configuration: that is of this
+// process, and what the API says of a host is for the host to say.
+func newServer(data *store.Store, hosts *controller.Controller, versions *registry.Registry) *api.Server {
 	return api.New(api.Options{
-		Provisioned: cfg.Provisioning != nil,
-		Data:        data,
-		Hosts:       hosts,
-		Registry:    versions,
-		Backups:     &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
-		UI:          web.FS,
+		Data:     data,
+		Hosts:    hosts,
+		Registry: versions,
+		Backups:  &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
+		UI:       web.FS,
 	})
 }
 

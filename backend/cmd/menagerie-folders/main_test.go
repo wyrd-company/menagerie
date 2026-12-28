@@ -208,3 +208,36 @@ func TestPrepareRefusesACreatedFolderReplacedByALink(t *testing.T) {
 	}
 	l.foreignUnchanged(t)
 }
+
+// A controller alone has the only record of what managers decided, so what another user has of it
+// is to be given away, and never removed.
+func TestTheDataOfAnotherUserAreRefused(t *testing.T) {
+	for name, c := range map[string]struct{ root, says, never string }{
+		"an agent":             {"/sample/workspaces", "the owner of /sample/workspaces. Remove the data volume or give", "is no agent"},
+		"the controller alone": {"", "because a controller that is no agent does not run as root. Give the data volume with all that is in it to uid", "Remove"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLayout(t)
+			if err := l.prepare(); err != nil {
+				t.Fatal(err)
+			}
+			refused := func(err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(err.Error(), c.never) {
+					t.Errorf("%v", err)
+				}
+			}
+			another := os.Getuid() + 1
+			refused(prepare(l.list, another, os.Getgid(), c.root))
+			if err := os.WriteFile(filepath.Join(l.data, "state", "menagerie.db"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			state, err := os.Open(filepath.Join(l.data, "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.Close()
+			refused(checkContents(int(state.Fd()), state.Name(), another, c.root))
+		})
+	}
+}
