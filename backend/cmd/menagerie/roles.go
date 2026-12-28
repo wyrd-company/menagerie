@@ -106,7 +106,9 @@ func ownHost(ctx context.Context, held *agentstore.Store, decided *store.Store, 
 
 // dialController starts the agent of this host, whose jobs run in ctx, and keeps its session
 // with the controller that dial reaches. leave ends the session, and returns when its last call
-// has. The end of ctx does not, so that the controller hears how the jobs it cancels end.
+// has. The end of ctx does not, so what a job reports until then still arrives. Nobody waits for
+// the jobs that the end of ctx cancels: a process that ends takes them with it, and one whose end
+// the controller had not got has failed as agent-restarted once the agent is back.
 func dialController(ctx context.Context, options agent.Options, dial agentsession.Dial) (leave func()) {
 	connected, end := context.WithCancel(context.WithoutCancel(ctx))
 	var running sync.WaitGroup
@@ -155,8 +157,7 @@ func hostName(ctx context.Context, held *agentstore.Store, docker named, configu
 // name, whose jobs run in ctx. It returns once they are connected over a pipe in memory
 // and the controller has recorded what is on the host, or later than it should take.
 // disconnect ends their session and returns when its last call has, before
-// anything the calls use is closed. The end of ctx does not end the session, so
-// that the controller hears how the jobs it cancels end.
+// anything the calls use is closed. The end of ctx does not end the session; see dialController.
 func connectAgent(ctx context.Context, name string, ofController controller.Options, ofAgent agent.Options) (c *controller.Controller, disconnect func(), err error) {
 	connected, end := context.WithCancel(context.WithoutCancel(ctx))
 	if c, err = controller.New(connected, ofController); err != nil {
