@@ -8,7 +8,7 @@ In this tutorial, we sign in to a running Menagerie instance, register a backup 
 
 ## Prerequisites
 
-- A running Menagerie instance configured with an OpenID Connect provider and a Wyrwood binding; see [Install and upgrade Menagerie](install.md).
+- A single-host Menagerie configured with an OpenID Connect provider and a Wyrwood binding; see [Install and upgrade Menagerie](install.md).
 - An account in the `menagerie_managers` group.
 - A writable Git repository URL for workspace backups (with its deploy key or GitHub App access configured).
 - A Git address for a Toha template that renders `.devcontainer/devcontainer.json` with a SemVer release tag such as `1.0.0`.
@@ -19,7 +19,7 @@ Open Menagerie's address in your browser and sign in through your OpenID Connect
 
 ![The Menagerie workspace list with one stopped and two running workspaces](assets/list.png)
 
-Notice the navigation links at the top (**Workspaces**, **Templates**, **Backups**, **Policies**) and **Jobs since Menagerie started** below the workspace list.
+Notice the navigation links at the top (**Workspaces**, **Templates**, **Backups**, **Policies**, **Hosts**) and **Jobs since Menagerie started** below the workspace list.
 
 ## 2. Register a backup repository
 

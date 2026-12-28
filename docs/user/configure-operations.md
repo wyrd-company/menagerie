@@ -4,9 +4,11 @@ order: 7
 product: menagerie
 ---
 
-Menagerie reads one strict YAML file at `/etc/menagerie/config.yml` (or the path passed to `-config`). This guide covers configuring operational features; see the [Configuration reference](reference/configuration.md) for every key, default, and validation pattern, and download [config.yml](examples/config.yml) for a complete valid sample.
+Each Menagerie container reads one strict YAML file at `/etc/menagerie/config.yml` (or the path passed to `-config`). This guide covers configuring operational features; see the [Configuration reference](reference/configuration.md) for every key, default, and validation pattern, and download [config.yml](examples/config.yml) for a complete valid sample.
 
 ## Configure runner images and local environment variables
+
+Configure runner images, local environment variables, Git and registry credentials, provisioning, job limits, scheduled commits and workspace sockets on each agent that uses them. Configure alerts and template version checks on the controller. An install with both roles sets them in the same file.
 
 Template hooks and `initializeCommand` run inside isolated throwaway containers.
 
@@ -76,7 +78,7 @@ provisioning:
 
 Replace `<wyrwood-controller-host-key>` with the output of `wyrwood controller host-key`.
 
-Prepare two Xolotl policies (one per host) and store the issued provisioner key in OpenBao's `api_key` field at `key-secret.path`:
+Prepare a client key policy and a scoped provisioner policy for this host and store the issued provisioner key in OpenBao's `api_key` field at `key-secret.path`:
 
 ```toml
 # Workspace client key policy for this host
@@ -105,7 +107,7 @@ Menagerie requires Wyrwood `0.7.1` or later for `binding-change` policy updates 
 
 ## Configure job time limits and webhook alerts
 
-Set `job-limits` to cancel jobs that run past a duration (waiting for interview answers never counts against limits) and set `alerts` to send JSON POST notifications on failed or long-running jobs.
+Set `job-limits` on each workspace host to cancel jobs that run past a duration. Time spent waiting for interview answers does not count.
 
 ```yaml
 job-limits:
@@ -115,7 +117,11 @@ job-limits:
   phases:
     initialize-command: 10m
     build: 45m
+```
 
+Set `alerts` on the controller to send JSON POST notifications for failed or long-running jobs across all hosts.
+
+```yaml
 alerts:
   webhook: https://ntfy.example.test/menagerie
   long-running: 45m
@@ -123,18 +129,14 @@ alerts:
 
 Each alert posts JSON with `event` (`job-failed` or `job-long-running`), `jobId`, `workspace`, `host` (the workspace host's name), `operation`, `phase`, `state`, `error`, and `console` (linking to the job console at the origin of `oidc.redirect-url`). Menagerie attempts delivery once with a 10-second timeout, refuses redirects, buffers up to 64 alerts in order, and never logs the webhook URL.
 
-## Configure automatic commits, template checks, and workspace sockets
+## Configure automatic commits and workspace sockets
 
 - Add `auto-commit` to periodically commit and back up idle workspaces that have uncommitted changes (respecting `.gitignore`, `.git/info/exclude`, and workspace-local `core.excludesFile` up to 1 MiB, skipping nested Git repositories).
-- Add `template-versions` to adjust how often Menagerie checks registered templates for new release tags (default `1h`).
 - Add `workspace-socket` to mount `/run/menagerie/workspace.sock` and `/run/menagerie/bin/workspace-commit` read-only into each devcontainer (mount `folder` at the exact same host and container path, owned by the workspace root's owner with mode `0700`).
 
 ```yaml
 auto-commit:
   every: 1h
-
-template-versions:
-  every: 30m
 
 workspace-socket:
   folder: /srv/menagerie/sockets
@@ -144,3 +146,7 @@ workspace-socket:
 ## Change listen address or template service paths
 
 If you override `listen` (default `:8080`) or `template-service.socket` (default `/run/menagerie/template.sock`), set `MENAGERIE_HEALTH_URL` or `MENAGERIE_TEMPLATE_SOCKET` in the container environment to match so the container health check probes the configured endpoint. An agent without `oidc` has no HTTP listener, and its health check uses `template-service.hook-runner-socket` (default `/run/menagerie/hook-runner.sock`) instead; when you override that, set `MENAGERIE_HOOK_RUNNER_SOCKET`. To move Toha's temporary upgrade candidate directory, set `template-service.candidate-folder` (default `/var/lib/menagerie/candidates`) to an absolute path outside `workspace-root` owned by the services' user.
+
+## Configure template version checks
+
+Add `template-versions.every` on the controller to adjust how often it asks an agent to look for new template release tags. The default is `1h`.

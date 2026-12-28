@@ -46,8 +46,8 @@
       "managerFilePatterns": [
         "/^README\\.md$/",
         "/^docs/user/docs\\.yml$/",
-        "/^docs/user/examples/compose\\.yml$/",
-        "/^deploy/compose\\.yml$/"
+        "/^docs/user/examples/(?:agent/|controller/)?compose\\.yml$/",
+        "/^deploy/(?:agent/|controller/)?compose\\.yml$/"
       ],
       "matchStrings": [
         "(?<depName>ghcr\\.io/wyrd-company/menagerie):(?<currentValue>\\d+\\.\\d+\\.\\d+)"

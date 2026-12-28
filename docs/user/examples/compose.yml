@@ -5,7 +5,7 @@ name: menagerie
 
 services:
   menagerie:
-    image: ${MENAGERIE_IMAGE:-ghcr.io/wyrd-company/menagerie:0.6.2}
+    image: ${MENAGERIE_IMAGE:-ghcr.io/wyrd-company/menagerie:0.6.3}
     container_name: menagerie
     restart: unless-stopped
     ports:

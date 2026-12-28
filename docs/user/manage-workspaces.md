@@ -8,24 +8,26 @@ Use the **Workspaces** screen to inspect your fleet, create workspaces, control 
 
 ## Inspect the workspace list
 
-Every direct child folder of `workspace-root` whose name does not start with a dot appears as a row on **Workspaces**, showing:
+**Workspaces** shows workspaces across approved hosts. Use **By host** to see each host's workspaces, status, architecture and free disk space, or **By name** to see one list and filter it by host. Each workspace row shows:
 
 - **Container state:** **Running**, **Stopped**, **No container**, or **No folder** (a deleted folder that still holds a Wyrwood binding or Xolotl key, offering only **Delete**).
 - **Backup repository:** **Backs up to `<name>`** (hover for the URL) or **No backup repository**.
 - **Template and version:** the registered template name (or **Unregistered template**), the applied version (such as **1.0.0 applied** or **Unknown version**), and **Needs upgrade** when the template's current version is newer.
 - **Policies:** selected policy names (or **No policies**), **Needs choice** for incomplete policy groups, and apply status (**Policies applied**, **Policies pending**, **Policies failed**, or **Policy import pending**).
 
-Menagerie notices a folder or a container that you change by hand within seconds; choose **Refresh** to show it. When the disk with `workspace-root` is not mounted, Menagerie [keeps its workspaces](troubleshooting.md#the-workspace-root-is-not-the-one-it-was) and lists none until it is back. While any job runs on a workspace, its row is busy and runs one job at a time while other workspaces remain usable. Open any row in **Jobs since Menagerie started** to view its live console (job history stays in memory until Menagerie restarts).
+An agent notices changes you make by hand to workspace folders and containers on its host. A folder whose name is already held by a workspace on another host appears on **Hosts** instead. While a host is away or its workspace root is unavailable, Menagerie shows its workspaces as last reported. Each workspace runs one job at a time. Open a job row to see its host and live console.
 
 ![The workspace list with one stopped and two running workspaces](assets/list.png)
 
 ## Create a workspace
 
-1. Choose **New workspace**.
+1. Choose **New workspace**. If there is more than one approved host, choose the host first.
 2. Pick a registered template (shown with its current version) and a registered backup repository (selected automatically when only one exists).
-3. Enter the workspace name, which becomes its folder name. On a host with provisioning, use 1 to 63 lowercase letters, digits, `_`, or `-`, starting with a letter or digit.
+3. Enter the workspace name, which must be available across all hosts and becomes its folder name. On a host with provisioning, use 1 to 63 lowercase letters, digits, `_`, or `-`, starting with a letter or digit.
 4. Select a policy in every required group (single-select groups take one choice; multi-select groups take at least one) and any optional policies. Required policies are pre-selected.
 5. Choose **Begin interview** and answer each batch of template questions. Invalid answers return marked on their fields with your inputs preserved. Nothing is written until the interview completes.
+
+Template, backup repository and policy choices depend on the selected host's credentials and grant.
 
 ![A template interview form when creating a workspace](assets/create-interview.png)
 

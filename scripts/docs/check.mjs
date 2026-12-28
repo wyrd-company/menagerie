@@ -50,6 +50,10 @@ const DESIGN_URLS = [
 const EXAMPLES = {
   "examples/compose.yml": { kind: "compose", format: "yaml" },
   "examples/config.yml": { kind: "schema", schema: "configuration", format: "yaml" },
+  "examples/controller/compose.yml": { kind: "compose", format: "yaml" },
+  "examples/controller/config.yml": { kind: "schema", schema: "configuration", format: "yaml" },
+  "examples/agent/compose.yml": { kind: "compose", format: "yaml" },
+  "examples/agent/config.yml": { kind: "schema", schema: "configuration", format: "yaml" },
   "examples/provisioning-declaration.json": { kind: "schema", schema: "provisioningDeclaration", format: "json" },
   "examples/start-job.json": { kind: "openapi", spec: "workspaceApi", schemaName: "JobRequest", format: "json" },
   "examples/register-backup-repository.json": {

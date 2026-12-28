@@ -47,13 +47,14 @@ Now we call `GET /api/workspaces` to verify our session cookie and pick the work
 curl -fsS -H "Cookie: $MENAGERIE_COOKIE" "$MENAGERIE_URL/api/workspaces"
 ```
 
-Notice the JSON envelope containing the `workspaces` array, with each workspace's `name`, `state`, `template`, `backupRepository`, `policies`, and `activeJob`:
+Notice the JSON envelope containing the `workspaces` array, with each workspace's `name`, `host`, `state`, `template`, `backupRepository`, `policies`, and `activeJob`:
 
 ```json
 {
   "workspaces": [
     {
       "name": "sample-space",
+      "host": { "name": "build-host", "connected": true, "reportedAt": "2026-01-12T10:00:00Z" },
       "state": "running",
       "containerId": "...",
       "activeJob": null,
@@ -98,7 +99,7 @@ Menagerie acquires the workspace's job slot immediately and answers `202 Accepte
 ```json
 {
   "jobId": "job-1",
-  "host": "sample-host",
+  "host": "build-host",
   "workspace": "sample-space",
   "operation": "start",
   "state": "running",

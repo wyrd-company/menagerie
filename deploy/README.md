@@ -1,17 +1,11 @@
-# Deployment example
+# Deployment examples
 
-`compose.yml` runs Menagerie as one container on a Linux host with Docker,
-and `config.yml` is its configuration. Copy this folder and edit both.
-[Installation](../docs/user/install.md) explains each mount and setting, the
-identity provider, and the Wyrwood binding. Create the consumer directory and the
-container, bind it in Wyrwood, then start it:
+Each example contains a `compose.yml` and a `config.yml`. Copy the pair to a deployment folder and edit both before starting. Set `MENAGERIE_IMAGE` to pin a release or use a locally built image.
 
-```sh
-sudo install -d -o wyrwood -g wyrwood -m 0700 /run/wyrwood/containers/menagerie
-docker compose create
-# Bind the container "menagerie" in Wyrwood now.
-docker compose up -d
-```
+| Files | Use |
+| --- | --- |
+| [compose.yml](compose.yml) and [config.yml](config.yml) | [Run Menagerie on one host](../docs/user/install.md). |
+| [controller/](controller/) | [Run a controller on a host without workspaces](../docs/user/add-hosts.md#start-a-controller). |
+| [agent/](agent/) | [Add a workspace host to a controller](../docs/user/add-hosts.md#add-a-workspace-host). |
 
-[Configuration reference](../docs/user/reference/configuration.md) describes every key in
-`config.yml`.
+The guides cover OpenID Connect, the host mounts, Wyrwood credentials and key approval. The [configuration reference](../docs/user/reference/configuration.md) describes each key.

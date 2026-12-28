@@ -1,0 +1,48 @@
+---
+title: Back up and recover Menagerie
+product: menagerie
+---
+
+Back up the deployment files and data volume of each Menagerie container. The databases store metadata. Workspace files, including ignored files and local repositories, need their own backup on each workspace host.
+
+## Choose what to copy
+
+All paths in the table are relative to `/var/lib/menagerie`.
+
+| Role | Files to keep | Without them |
+| --- | --- | --- |
+| Controller | `state/menagerie.db` | Lose approved hosts, their workspace records, templates, backup repository registrations, policy settings and workspace selections. Agents have their last assignments, but a new controller database requires you to approve remote agents again and restore registrations and assignments. |
+| Controller | `state/controller-key` | The controller generates another key. Agents refuse to connect until their configurations pin the new fingerprint. |
+| Agent | `state/agent.db` | Lose the host's recorded bindings and keys, pending cleanup, and the last assignments used for commits and backups. The controller can send its assignments again after reconnecting. The agent recovers binding and key information it can read from workspace definitions and containers. Remove any orphaned binding or key in Wyrwood or Xolotl. |
+| Agent | `state/agent-key`, if present | An agent connecting over SSH generates another key that a manager must approve as a replacement for the same host. |
+| Agent | `toha/session-key` | A new key invalidates earlier Toha interview sessions. Job consoles and sign-in sessions are held in memory. Database backups do not restore them. |
+| Both roles | The files for both roles above | A single-host container keeps both databases in the same volume. |
+
+Keep `state/menagerie.db.before-split` and `state/menagerie.db.taken-over` wherever they exist. They are the database copies for the two rollback procedures. During a takeover that has not completed, also back up the agent's still-active `state/menagerie.db`: it holds what the agent has yet to hand over. Keep Compose, your configuration, any mounted CA or SSH known-hosts files, and backups of the external Wyrwood, OpenBao and Xolotl state you use.
+
+## Copy the databases while Menagerie runs
+
+Use SQLite's online backup command for each live database. It includes committed changes in the write-ahead log. A file copy of a live `.db` by itself can miss those changes.
+
+For a normal local Docker volume, run the following on the Docker host with `sqlite3` installed. Set `volume` to the deployment's actual volume name. The sample Compose project uses `menagerie_menagerie-data`. Use a fresh backup directory with space for the databases.
+
+```sh
+volume=menagerie_menagerie-data
+state="$(docker volume inspect --format '{{ .Mountpoint }}' "$volume")/state"
+backup="$PWD/menagerie-state-backup"
+mkdir -m 0700 "$backup"
+sudo sqlite3 -readonly "$state/menagerie.db" ".backup '$backup/menagerie.db'"
+sudo sqlite3 "$backup/menagerie.db" 'PRAGMA integrity_check;'
+```
+
+The final command prints `ok`. Run the two SQLite commands with `agent.db` in place of `menagerie.db` for each agent database. Use only the command for a database that exists on the host. Copy existing key files and completed rollback copies with permissions preserved. Protect the backup directory and any copies stored off-host: it contains private keys. For other volume drivers, run SQLite with the volume mounted and write the backup to a separate mount.
+
+The databases are copied at different instants. To get one copy of a volume with both databases at the same point, or to capture a takeover or database split in progress, stop Menagerie before copying the whole volume. Take a separate filesystem backup of each workspace root, including its `.git` folders and ignored files. [Git backup branches](manage-backups.md#restore-a-workspace-from-a-backup-branch) contain only files that were committed.
+
+## Recover a lost database
+
+Stop the affected container and restore the volume from backup when possible. If you restore only a database, set aside the current file and any `-wal` and `-shm` files of that database before putting the backup in place. Match the original owner and mode before restarting. Keep the volume and key files of the role you still have.
+
+If you have no usable backup, Menagerie starts with the database that is left and makes the other anew. On a single host, it discovers the workspaces it can see with their containers and recovers policy selections from their bindings. Register lost templates and backup repositories in the interface and use **Move backups** to attach the right repository to each workspace. On a separate controller, also approve its agents again and verify their workspaces and settings.
+
+A single-host install with a missing `menagerie.db` imports the legacy backup repository only if `workspace-repository` is still in its configuration. A standalone controller imports no legacy repository. Adding its own agent later does not trigger the import. If you removed the legacy key after the first import, register the repository in **Backups** during recovery.

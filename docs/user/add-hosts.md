@@ -1,0 +1,71 @@
+---
+title: Run a controller and add workspace hosts
+product: menagerie
+---
+
+Use one controller to manage workspaces on several hosts. Each workspace host runs an agent. All roles use the same Menagerie image on Linux with Docker Engine on `amd64` or `arm64`.
+
+## Choose where Menagerie runs
+
+| Role | When to use it | What it needs |
+| --- | --- | --- |
+| Controller | One address for managers to sign in, operate workspaces, and register templates, backup repositories and policy settings. | An OpenID Connect client, HTTPS access for managers, an SSH port on a private network for agents, and one persistent data volume. |
+| Agent | On every host that runs workspaces. The agent runs jobs against that host's files, containers and credentials. | A data volume, the workspace root, the host Docker socket and the Wyrwood sockets for the credentials and provisioning it uses. It connects out to the controller; it needs no published port or OpenID Connect client. |
+| Single host | One host runs both roles in one container. The roles communicate inside Menagerie, so there is no SSH connection or key approval to set up. | The controller's web access and the agent's mounts and credentials, with one shared data volume. An existing single-host install can keep its configuration. [Install on one host](install.md). |
+
+Put a separate controller on a host without workspaces. It runs as an unprivileged user and needs neither the Docker socket nor the Wyrwood sockets, workspace volume, or Git and registry credentials. Keeping workspace workloads on other hosts keeps them away from the controller's state and limits the access a controller compromise gives to the host it runs on. Managers can still ask connected agents to run jobs.
+
+## Start a controller
+
+1. [Configure the identity provider](install.md#configure-the-identity-provider). Put the controller behind a private HTTPS address that matches `oidc.redirect-url`.
+
+2. Download the controller's [compose.yml](examples/controller/compose.yml) and [config.yml](examples/controller/config.yml) into a deployment folder. Set `oidc.issuer`, `oidc.client-id` and `oidc.redirect-url`. Keep `workspace-root`, `controller` and all other agent settings out of this file. The controller's optional settings are `listen` for HTTP, `agents.listen` for agent connections, `template-versions` for template version checks, and `alerts` for notifications.
+
+3. The example publishes port 8080 on loopback for your reverse proxy. It uses `agents.listen: ":8022"` inside the container. In Compose's `.env` file, set `MENAGERIE_AGENT_BIND` to a private IP address on the controller host that the agents can reach. Allow TCP port 8022 from those hosts. Keep that port off the public internet.
+
+4. Start Menagerie and check its log:
+
+   ```sh
+   docker compose up -d
+   docker compose logs menagerie
+   ```
+
+5. Sign in at the controller's HTTPS address and open **Hosts**. There are no approved hosts yet. The controller makes `state/controller-key` in its data volume and logs its SHA256 fingerprint when it starts listening for agents. Keep the private key in the volume backup. If it is lost, the controller makes another and every agent refuses it until you set `controller.host-key` to the new fingerprint and restart that agent. Verify the new fingerprint in the controller's own log before changing the agents.
+
+## Add a workspace host
+
+For a host that already runs Menagerie, use [Join an existing install to a controller](join-controller.md#join-an-existing-install) to keep its workspaces and settings.
+
+1. On the workspace host, prepare and mount the workspace root. Follow [Configure Wyrwood and Git identities](install.md#configure-wyrwood-and-git-identities) for the credentials this host needs. Give it the GitHub Apps and SSH keys that the templates and backup repositories it will use require.
+
+2. Download the agent's [compose.yml](examples/agent/compose.yml) and [config.yml](examples/agent/config.yml) into a deployment folder. Use [the host mount table](install.md#prepare-the-host-and-start-menagerie) to match the workspace root, the optional workspace socket folder, and the Wyrwood consumer directory. Create the workspace socket folder if you keep `workspace-socket`. Use the same absolute workspace root path in the config, on the host and inside the container.
+
+3. On the controller, open **Hosts** and choose **Add a host**. Copy the `controller` settings into the agent's configuration. Use the private `ssh://` address and port reachable from this agent for `controller.address`. Set `controller.host-key` to the fingerprint you verified in the controller log. Remove any `oidc`, `listen`, `agents`, `template-versions` or `alerts` settings from this agent.
+
+4. Set `controller.name` to a stable name before you start the agent. Without it Menagerie uses the name from Docker Engine. A name that belongs to an approved host makes this key a replacement for that host. Changing the name later makes a different host that needs its own approval.
+
+5. [Create the container, bind it in Wyrwood, and start it](install.md#prepare-the-host-and-start-menagerie). Read the fingerprint of the agent's key on the workspace host:
+
+   ```sh
+   docker compose logs menagerie
+   ```
+
+   Look for `this host made the key SHA256:...` or `this host has the key SHA256:...`. Menagerie keeps the private key in `state/agent-key` in its data volume. Keep that file when you recreate the container.
+
+6. In **Hosts**, find the pending entry under the name you chose. Compare its entire fingerprint with the one in the agent log. Choose **Approve host** when they match and the entry describes the host you intended to approve. The agent retries within a minute. Check that the host is connected before using it.
+
+If the name or fingerprint is wrong, choose **Reject** and investigate. An agent that keeps calling will appear again as pending. Stop it to keep the entry from returning while you correct the configuration.
+
+## Replace an agent's key
+
+Use this when the agent's key has been lost or you need to retire it. Keep the workspace root and the agent's database and use the same `controller.name`.
+
+1. Stop the agent and move `state/agent-key` out of its data volume if it still exists. Start the agent. It generates a key and logs the new fingerprint.
+2. On **Hosts**, check that the pending entry proposes a replacement for the right host and that its fingerprint matches. Approve it. The controller ends the old key's session, retires that key, and keeps the host and its workspace records.
+3. Check that the host is connected again. An agent running in the controller's own process has no key to replace.
+
+## Remove a host
+
+Delete the host's workspaces before removing it. Removal is refused while it has a workspace, including a create in progress. If the host also has folders whose names belong to workspaces elsewhere, [remove those folders first](join-controller.md#remove-a-folder-that-lost-its-name) if you want Menagerie to delete them. Otherwise they stay on the host without backups.
+
+Stop the agent, then find the host in **Hosts** and choose **Remove host**. Confirm and check that the host is gone from the list. If you start its agent again, its key needs approval again. To see what a disconnected host retains, see [When a host is away](troubleshooting.md#when-a-host-is-away).

@@ -1,0 +1,7 @@
+oidc:
+  issuer: https://id.example.test
+  client-id: menagerie
+  redirect-url: https://menagerie.example.test/auth/callback
+
+agents:
+  listen: ":8022"

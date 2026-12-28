@@ -4,7 +4,7 @@ order: 5
 product: menagerie
 ---
 
-Every workspace backs up to a registered backup repository on an orphan branch named after its folder. Use the **Backups** screen to register repositories, manage their credentials, and remove unused entries, and use **Move backups** on a workspace row to switch a workspace to another repository.
+A workspace with a backup repository backs up to a branch named after its folder. Use the **Backups** screen to register repositories, manage their credentials, and remove unused entries, and use **Move backups** on a workspace row to switch a workspace to another repository.
 
 ## Register a backup repository
 
@@ -15,7 +15,7 @@ Every workspace backs up to a registered backup repository on an orphan branch n
    - Another `https://` URL (no credential). Local paths, `file://`, plain `http://`, and embedded passwords are refused.
 3. Select the **Credential**. When exactly one credential fits the URL, Menagerie selects it automatically; if you edit the URL so your chosen credential no longer fits, pick a matching credential before validating. For an SSH key, copy its public key with **Copy** and add it as a deploy key with write access on the repository.
 4. Choose **Validate**. Menagerie checks `url`, `credential`, and `write` by pushing and deleting a temporary ref under `refs/menagerie/` (leaving an empty repository empty). Note that `write` verifies repository write permission, not branch protection rules on workspace branch names.
-5. Wait for `Checks passed`, then choose **Save**.
+5. Wait for `Checks passed`, then choose **Save**. Check which hosts can use the registration. Validation uses a connected agent that offers the credential, and each host that uses the repository needs that credential.
 
 ![The Backups screen with a backup repository registration validated and ready to save](assets/backups-register.png)
 
@@ -47,7 +47,7 @@ If a move fails or times out before `switch` records the change, the workspace c
 
 ## Restore a workspace from a backup branch
 
-To restore a deleted or lost workspace, clone its branch directly into a new folder inside `workspace-root` on the host:
+If the workspace's name is available, restore the committed files from its backup branch by cloning it into `workspace-root` on a workspace host. A workspace on an offline host still holds its name.
 
 ```sh
 git clone --branch <workspace-name> --single-branch <backup-repository-url> /srv/menagerie/workspaces/<workspace-name>

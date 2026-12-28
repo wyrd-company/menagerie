@@ -1,0 +1,11 @@
+workspace-root: /srv/menagerie/workspaces
+wyrwood-directory: /run/wyrwood
+
+controller:
+  address: ssh://menagerie.example.test:8022
+  # Replace with the fingerprint from this controller's log.
+  host-key: SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+  name: build-host
+
+workspace-socket:
+  folder: /srv/menagerie/sockets
