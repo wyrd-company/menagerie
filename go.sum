@@ -598,6 +598,8 @@ github.com/wyrd-company/devcontainer-builder v0.5.0 h1:kxY6C5dyVGexmz3kwX6i33NAx
 github.com/wyrd-company/devcontainer-builder v0.5.0/go.mod h1:kETq1c49XPC2/+GoRmkaVpfUhoPFWkcvoUvkco3czcY=
 github.com/wyrd-company/wyrwood v0.7.1 h1:e2+6vixS//xYr3mFZVzja8/syvo4dGXfZ1TuJGEwvfA=
 github.com/wyrd-company/wyrwood v0.7.1/go.mod h1:GZw4suXllHh2YKsNCuVqerjZUjfFZm5tSkh8BmiWToo=
+github.com/wyrd-company/wyrwood v0.7.3 h1:84OHv/4vP0t7EewVJfLg7kICk4XqkKQudrxjJEwygdE=
+github.com/wyrd-company/wyrwood v0.7.3/go.mod h1:L89Ez3Hwv8XalB1x2626uz6T2JSxFT04qTJZ7UyjHpU=
 github.com/xanzy/ssh-agent v0.3.3 h1:+/15pJfg/RsTxqYcX6fHqOXZwwMP+2VyYWJeWM2qQFM=
 github.com/xanzy/ssh-agent v0.3.3/go.mod h1:6dzNDKs0J9rVPHPhaGCukekBHKqfl+L3KghI1Bc68Uw=
 github.com/xeipuuv/gojsonpointer v0.0.0-20190905194746-02993c407bfb h1:zGWFAtiMcyryUHoUjUJX0/lt1H2+i2Ka2n+D3DImSNo=

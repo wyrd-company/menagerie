@@ -35,15 +35,15 @@ image=menagerie:test
 # under a minute on the shared host, most of it Wyrwood and Pocket ID.
 ready_attempts=${MENAGERIE_ACCEPTANCE_READY_ATTEMPTS:-600}
 
-# fetch <url base> <archive> <member>: download a release archive into
+# fetch <url base> <archive> <checksums> <member>: download a release archive into
 # <scratch>/bin, check it against the release's checksums and extract one
 # executable.
 fetch() {
-  local base=$1 archive=$2 member=$3 dir
+  local base=$1 archive=$2 checksums=$3 member=$4 dir
   dir=$(mktemp -d)
   curl -fsSL -o "$dir/$archive" "$base/$archive"
-  curl -fsSL -o "$dir/checksums.txt" "$base/checksums.txt"
-  (cd "$dir" && grep " $archive\$" checksums.txt | sha256sum -c -) >>"$scratch/logs/binaries.txt"
+  curl -fsSL -o "$dir/$checksums" "$base/$checksums"
+  (cd "$dir" && grep " $archive\$" "$checksums" | sha256sum -c -) >>"$scratch/logs/binaries.txt"
   tar -xzf "$dir/$archive" -C "$scratch/bin" "$member"
   rm -rf "$dir"
 }
@@ -62,9 +62,9 @@ case "$cmd" in
     git -C "$repo" rev-parse HEAD >"$scratch/source-head.txt"
     git -C "$repo" status --porcelain >"$scratch/source-status.txt"
     fetch "https://github.com/wyrd-company/wyrwood/releases/download/$WYRWOOD_VERSION" \
-      "wyrwood_${WYRWOOD_VERSION}_linux_x86_64.tar.gz" wyrwood
+      "wyrwood_${WYRWOOD_VERSION}_linux_x86_64.tar.gz" SHA256SUMS wyrwood
     fetch "https://github.com/openbao/openbao/releases/download/v$OPENBAO_VERSION" \
-      "openbao_${OPENBAO_VERSION}_linux_amd64.tar.gz" bao
+      "openbao_${OPENBAO_VERSION}_linux_amd64.tar.gz" checksums.txt bao
     od -An -N8 -tx1 /dev/urandom | tr -d ' \n' >"$scratch/owner"
     DIND_PUBLISH="$port $control $pocket" "$isolated" up "$state" "$(cat "$scratch/owner")" | tee "$scratch/logs/daemon.txt"
     "$isolated" build "$state" -t "$image" >"$scratch/logs/image-build.log" 2>&1 ||
