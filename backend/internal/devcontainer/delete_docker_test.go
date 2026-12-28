@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
 	dockerclient "github.com/docker/docker/client"
 
@@ -115,6 +116,42 @@ func TestRemoveContainersTakesEveryServiceAndKeepsNamedVolumes(t *testing.T) {
 	}
 	if _, err := h.client.VolumeInspect(h.ctx, named); err != nil {
 		t.Errorf("named volume %q: %v", named, err)
+	}
+}
+
+func TestNamedVolumesAreThoseOfTheWholeProjectWithoutItsAnonymousOnes(t *testing.T) {
+	h := newHarness(t)
+	folder := h.workspace("compose-volumes", map[string]string{
+		".devcontainer/compose.yml": `services:
+  app:
+    image: ` + baseImage + `
+    command: ["sleep", "infinity"]
+    volumes: ["data:/data", "/scratch"]
+  sidecar:
+    image: ` + baseImage + `
+    command: ["sleep", "infinity"]
+    volumes: ["data:/data", "cache:/cache"]
+volumes:
+  cache: {}
+  data: {}
+`,
+		".devcontainer/devcontainer.json": `{"dockerComposeFile": "compose.yml", "service": "app", "workspaceFolder": "/data"}`,
+	})
+	h.mustRun(h.rt.Start, folder)
+	primary := h.inspect(h.status(folder).ContainerID)
+	if !slices.ContainsFunc(primary.Mounts, func(m container.MountPoint) bool { return m.Destination == "/scratch" && m.Type == mount.TypeVolume }) {
+		t.Fatalf("the container has no anonymous volume: %+v", primary.Mounts)
+	}
+	project := primary.Config.Labels["com.docker.compose.project"]
+	want := []string{project + "_cache", project + "_data"}
+	if got, err := h.rt.NamedVolumes(h.ctx, folder, &logProgress{t: t}); err != nil || !slices.Equal(got, want) {
+		t.Errorf("named volumes %v, want %v: %v", got, want, err)
+	}
+	if err := h.rt.Stop(h.ctx, folder, &logProgress{t: t}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.rt.NamedVolumes(h.ctx, folder, &logProgress{t: t}); err != nil || !slices.Equal(got, want) {
+		t.Errorf("named volumes of the stopped project %v, want %v: %v", got, want, err)
 	}
 }
 
