@@ -60,7 +60,7 @@ description: >-
   without a leading slash, its query and fragment and a `.git` suffix,
   unless a registration has that URL, and every workspace with no backup
   repository, each workspace folder included, then backs up to it. The import records that it ran, with or without the key, so a later
-  edit imports nothing. Every start that finds the key logs one warning
+  edit imports nothing. In data that a controller without an agent made it counts as run. Every start that finds the key logs one warning
   that says backup repositories are registered in the interface.
 
 

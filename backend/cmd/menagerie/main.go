@@ -414,7 +414,7 @@ func dataOptions(cfg *config.Config, on onHost) firststart.Options {
 	if cfg.WorkspaceRepository != "" && !cfg.IsController() {
 		log.Print("menagerie: the configuration's workspace-repository key is not read by an agent alone: the controller says where each workspace backs up to")
 	} else if cfg.WorkspaceRepository != "" {
-		log.Print("menagerie: the configuration's workspace-repository key is no longer read: backup repositories are registered in the interface; the first start of this release imported it once, and a later edit imports nothing")
+		log.Print("menagerie: the configuration's workspace-repository key is no longer read: backup repositories are registered in the interface; the first start of a single host imports it once, and a later edit imports nothing")
 	}
 	options.Runtime, options.Workspaces = devcontainer.New(on.docker, on.options), on.root
 	options.Records, options.WorkspaceRepository = firststart.Records{Folder: firststart.DefaultRecords}, cfg.WorkspaceRepository
