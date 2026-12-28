@@ -53,7 +53,12 @@ test("copies the controller host key and a valid host name into the configuratio
   );
   const setup = within(screen.getByRole("region", { name: "Add a host" }));
   expect(setup.getByRole("status")).toHaveTextContent("Copied");
-  expect(setup.getByText(/If this host ran its own Menagerie/)).toHaveTextContent(
+  await user.click(setup.getByRole("radio", { name: "Existing Menagerie install" }));
+  await user.click(setup.getByRole("button", { name: "Copy configuration" }));
+  expect(await navigator.clipboard.readText()).toMatch(
+    /^controller:[\s\S]*host-key: "SHA256:controller-key"\n {2}name: "sample-01"\n$/,
+  );
+  expect(setup.getByText(/Keep the existing/)).toHaveTextContent(
     "oidc, listen, agents, template-versions and alerts",
   );
   expect(setup.getByText(/The configuration shows the controller fingerprint/)).toHaveTextContent(
@@ -104,6 +109,7 @@ test("keeps a stale approval visible and protects the next key across the refres
   );
   await user.click(screen.getByRole("button", { name: "Review pending keys" }));
   expect(approve).toBeEnabled();
+  expect(screen.getByRole("status")).toHaveFocus();
 });
 
 test("explains duplicate names on a connected host and how to enroll another machine", () => {
@@ -147,8 +153,8 @@ test("a host with only a taken folder can be removed and the result receives foc
   );
   await user.click(screen.getByRole("button", { name: "Remove host" }));
   const dialog = within(screen.getByRole("group", { name: "Remove old" }));
-  expect(dialog.getByText(/The folders shared stay on old/)).toHaveTextContent(
-    "will not back them up or offer to remove them here",
+  expect(dialog.getByText(/The folder shared stays on old/)).toHaveTextContent(
+    "Menagerie can no longer back up or delete the files there.",
   );
   await user.click(dialog.getByRole("button", { name: "Remove host" }));
   expect(call).toHaveBeenCalledWith(
@@ -245,6 +251,7 @@ test("reads the new list after a takeover changes and confirms just the names sh
   const confirm = screen.getByRole("button", { name: "Take over the rest" });
   expect(confirm).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "I’ve read the updated list" }));
+  expect(confirm).toHaveFocus();
   await user.click(confirm);
   expect(call.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
     { offerId: "import", nameTaken: ["shared"] },
@@ -421,7 +428,38 @@ test("a Commit from the other host or before the first report leaves the reminde
   await waitFor(() => expect(loaded).toHaveBeenCalled());
   expect(screen.getByRole("button", { name: "Commit shared" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "Dismiss reminder" }));
+  expect(screen.getByRole("heading", { name: "old" })).toHaveFocus();
+  expect(screen.getByText("Commit reminder dismissed for shared.")).toBeVisible();
   first.unmount();
   render(<HostsScreen data={initial} error={null} refresh={refresh} />);
   expect(screen.queryByRole("button", { name: "Commit shared" })).not.toBeInTheDocument();
+});
+
+test("a takeover status accounts for newly taken names and waits for the joining host's report", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (path) =>
+    path === "/api/jobs" ? Response.json({ jobs: [] }) : new Response(null, { status: 204 }),
+  );
+  const initial = { ...data, pending: [], hosts: [{ ...old, takeover: waiting }, keeping] };
+  const refresh = async () => {};
+  const { rerender } = render(<HostsScreen data={initial} error={null} refresh={refresh} />);
+  const show = (host: Hosts["hosts"][number]) =>
+    rerender(
+      <HostsScreen data={{ ...initial, hosts: [host, keeping] }} error={null} refresh={refresh} />,
+    );
+  await user.click(screen.getByRole("button", { name: "Take over the rest" }));
+  expect(screen.getByText(/Names confirmed for old/)).toBeVisible();
+  show({
+    ...old,
+    takeover: { ...waiting, nameTaken: [...waiting.nameTaken, { name: "extra", host: "keeping" }] },
+  });
+  expect(screen.getByText(/More names are taken on old/)).toBeVisible();
+  expect(screen.getByText(/Names confirmed for old/)).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "I’ve read the updated list" }));
+  await user.click(screen.getByRole("button", { name: "Take over the rest" }));
+  show({ ...old, takeover: finish });
+  expect(screen.getByText("Waiting for old to finish joining.")).toBeVisible();
+  show({ ...old, takeover: finish, reportedAt: "2026-12-28T09:00:03Z" });
+  expect(screen.getByText(/old joined/)).toBeVisible();
 });

@@ -1,8 +1,17 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { ApiError, confirmTakeover, startJob } from "../api/client.ts";
 import type { Host, Job, Takeover, TakeoverContents, TakenName } from "../api/types.ts";
 import { navigate, paths } from "../router.ts";
 import { Link } from "../ui/Link.tsx";
+import { moveFocusFrom } from "./focus.ts";
 import { hostErrorMessage } from "./hostErrors.ts";
 import { ReportTime, hostCanWork } from "./HostStatus.tsx";
 import type { HostAction } from "../screens/Hosts.tsx";
@@ -45,11 +54,21 @@ export function TakeoverWaiting({
   const added = nameTaken.filter(({ name }) => !seen.includes(name));
   const needsConfirmation = nameTaken.length > 0 && !takeover.confirmed;
   const id = `takeover:${takeover.offerId}`;
+  const confirmation = useRef<HTMLButtonElement>(null);
+  const acknowledge = useRef<HTMLButtonElement | null>(null);
+  const [readUpdate, setReadUpdate] = useState(false);
+  useLayoutEffect(() => {
+    if (acknowledge.current && !added.length) {
+      moveFocusFrom(acknowledge.current, confirmation.current);
+      acknowledge.current = null;
+    }
+  }, [added.length]);
 
-  function confirm() {
+  function confirm(trigger: HTMLButtonElement) {
     if (added.length) return;
     void perform({
       id,
+      trigger,
       run: () =>
         confirmTakeover(
           host.name,
@@ -57,7 +76,11 @@ export function TakeoverWaiting({
           nameTaken.map((taken) => taken.name),
         ),
       success: `Names confirmed for ${host.name}. Waiting for this host to join.`,
-      confirmed: { host: host.name, offerId: takeover.offerId },
+      confirmed: {
+        host: host.name,
+        offerId: takeover.offerId,
+        names: nameTaken.map(({ name }) => name),
+      },
     });
   }
 
@@ -90,10 +113,20 @@ export function TakeoverWaiting({
           <div role="status" aria-atomic="true">
             {added.length ? (
               <p>More names are taken. Read the marked folders before confirming.</p>
+            ) : readUpdate ? (
+              <p>Updated list read.</p>
             ) : null}
           </div>
           {added.length ? (
-            <button type="button" onClick={() => setSeen(nameTaken.map(({ name }) => name))}>
+            <button
+              type="button"
+              disabled={working !== null}
+              onClick={(event) => {
+                acknowledge.current = event.currentTarget;
+                setSeen(nameTaken.map(({ name }) => name));
+                setReadUpdate(true);
+              }}
+            >
               I’ve read the updated list
             </button>
           ) : null}
@@ -129,7 +162,8 @@ export function TakeoverWaiting({
           type="button"
           className="primary"
           disabled={working !== null || added.length > 0}
-          onClick={confirm}
+          ref={confirmation}
+          onClick={(event) => confirm(event.currentTarget)}
         >
           {working === id ? "Confirming…" : "Take over the rest"}
         </button>
@@ -152,7 +186,7 @@ function laterThan(at: string, since: string) {
   return delta > 0 || (delta === 0 && fraction(at) > fraction(since));
 }
 
-function reportedAfter(host: Host, report: Done) {
+export function reportedAfter(host: Host, report: Done) {
   // The host sends its first inventory after backups of the taken names stop.
   return host.reportedAt !== null && laterThan(host.reportedAt, report.at);
 }
@@ -261,11 +295,13 @@ export function TakeoverFollowup({
   takeover,
   hosts,
   jobs,
+  onDismiss,
 }: {
   host: Host;
   takeover: Done;
   hosts: Host[];
   jobs: Job[];
+  onDismiss: (trigger: HTMLButtonElement, name: string) => void;
 }) {
   const key = prefix + takeover.offerId;
   const [remembered, setRemembered] = useState(() => loadCommits(key));
@@ -300,6 +336,14 @@ export function TakeoverFollowup({
   return [...names].map((name) => {
     const taken = takeover.nameTaken.find((entry) => entry.name === name);
     const holder = hosts.find((candidate) => candidate.workspaces.includes(name));
+    const running = jobs.find(
+      (job) =>
+        taken &&
+        job.operation === "commit" &&
+        job.host === taken.host &&
+        job.workspace === name &&
+        job.state === "running",
+    );
     const followup =
       taken && !handled.has(name) ? (
         <CommitWorkspace
@@ -307,7 +351,11 @@ export function TakeoverFollowup({
           joining={host}
           holder={holder?.name === taken.host ? holder : undefined}
           reported={reported}
-          dismiss={() => setRemembered({ ...remembered, handled: [...handled, name] })}
+          running={running}
+          dismiss={(trigger) => {
+            onDismiss(trigger, name);
+            setRemembered({ ...remembered, handled: [...handled, name] });
+          }}
           onStarted={(jobId) =>
             saveCommits(key, {
               ...remembered,
@@ -336,6 +384,7 @@ function CommitWorkspace({
   joining,
   holder,
   reported,
+  running,
   dismiss,
   onStarted,
 }: {
@@ -343,16 +392,24 @@ function CommitWorkspace({
   joining: Host;
   holder?: Host;
   reported: boolean;
-  dismiss: () => void;
+  running?: Job;
+  dismiss: (trigger: HTMLButtonElement) => void;
   onStarted: (jobId: string) => void;
 }) {
   const { working, error, run } = useHostJob();
   return (
     <div className="takeover">
-      <p>
-        Run Commit on <span className="mono">{taken.name}</span> on {taken.host} so its backup holds
-        its own files again after {joining.name} joins.
-      </p>
+      {running ? (
+        <p>
+          Commit for <span className="mono">{taken.name}</span> on {taken.host} is underway.{" "}
+          <Link href={paths.list(running.jobId)}>Show the running job</Link>.
+        </p>
+      ) : (
+        <p>
+          Run Commit on <span className="mono">{taken.name}</span> on {taken.host} so its backup
+          holds its own files again{reported ? "." : ` after ${joining.name} joins.`}
+        </p>
+      )}
       {!reported ? (
         <p role="status">
           {joining.connected
@@ -361,14 +418,16 @@ function CommitWorkspace({
         </p>
       ) : null}
       <div className="form-actions">
-        <button
-          type="button"
-          disabled={!reported || !holder || !hostCanWork(holder) || working}
-          onClick={() => void run({ operation: "commit", workspace: taken.name }, onStarted)}
-        >
-          {working ? "Starting…" : `Commit ${taken.name}`}
-        </button>
-        <button type="button" className="ghost" onClick={dismiss}>
+        {running ? null : (
+          <button
+            type="button"
+            disabled={!reported || !holder || !hostCanWork(holder) || working}
+            onClick={() => void run({ operation: "commit", workspace: taken.name }, onStarted)}
+          >
+            {working ? "Starting…" : `Commit ${taken.name}`}
+          </button>
+        )}
+        <button type="button" className="ghost" onClick={(event) => dismiss(event.currentTarget)}>
           Dismiss reminder
         </button>
       </div>
@@ -460,10 +519,10 @@ export function RemoveCopy({
               className="ghost"
               autoFocus
               disabled={working}
-              onClick={() => {
+              onClick={(event) => {
+                moveFocusFrom(event.currentTarget, trigger.current);
                 setOpen(false);
                 setTypedName("");
-                trigger.current?.focus();
               }}
             >
               Keep copy

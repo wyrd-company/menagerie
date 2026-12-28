@@ -24,7 +24,7 @@
 
 .host-entry {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(35%);
   align-items: start;
   gap: 1.2rem;
   padding: 1.25rem;
@@ -42,7 +42,14 @@
 .host-main {
   display: grid;
   gap: 0.65rem;
+  min-inline-size: 0;
   overflow-wrap: anywhere;
+}
+
+.host-entry .button,
+.host-entry button {
+  max-inline-size: 100%;
+  overflow-wrap: normal;
 }
 
 .host-main > p {

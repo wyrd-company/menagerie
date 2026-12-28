@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -14,17 +13,40 @@ import (
 )
 
 func TestAddHostConfigurationStartsAnAgent(t *testing.T) {
-	sample, err := os.ReadFile("../../../web/src/hosts/agent-config.yml")
-	if err != nil {
-		t.Fatal(err)
+	block := strings.Replace(
+		repoFile(t, "web/src/hosts/controller-config.yml"),
+		"CONTROLLER_FINGERPRINT", fmt.Sprintf("%q", sampleHostKey), 1,
+	)
+	check := func(t *testing.T, document, workspaces, wyrwood string) {
+		t.Helper()
+		cfg, err := Parse([]byte(document))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.IsController() || !cfg.IsAgent() || cfg.Controller.HostKey != sampleHostKey || cfg.Controller.HostPort() != "controller.example:8022" {
+			t.Fatalf("expected the configured agent and controller, got %+v", cfg.Controller)
+		}
+		if cfg.WorkspaceRoot != workspaces || cfg.WyrwoodDirectory != wyrwood {
+			t.Fatalf("got workspace and Wyrwood paths %q, %q", cfg.WorkspaceRoot, cfg.WyrwoodDirectory)
+		}
 	}
-	cfg, err := Parse([]byte(strings.Replace(string(sample), "CONTROLLER_FINGERPRINT", sampleHostKey, 1)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.IsController() || !cfg.IsAgent() || cfg.Controller.HostKey != sampleHostKey || cfg.Controller.HostPort() != "controller.example:8022" {
-		t.Fatalf("expected the configured agent and controller, got %+v", cfg.Controller)
-	}
+	t.Run("New machine", func(t *testing.T) {
+		check(t, repoFile(t, "web/src/hosts/agent-config.yml")+block, "/path/to/workspaces", "/run/wyrwood")
+	})
+	t.Run("Existing Menagerie install", func(t *testing.T) {
+		var existing map[string]any
+		if err := yaml.Unmarshal([]byte(repoFile(t, "deploy/config.yml")), &existing); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"oidc", "listen", "agents", "template-versions", "alerts"} {
+			delete(existing, key)
+		}
+		rest, err := yaml.Marshal(existing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, string(rest)+block, "/srv/menagerie/workspaces", "/run/wyrwood")
+	})
 }
 
 var (

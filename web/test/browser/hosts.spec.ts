@@ -108,6 +108,42 @@ async function expectWorkspaceHeadingsInsideRows(page: Page) {
   }
 }
 
+async function expectHostCardsToFit(page: Page, width: number) {
+  const issues = await page.locator(".host-entry").evaluateAll((cards) =>
+    cards.flatMap((card) => {
+      const bounds = card.getBoundingClientRect();
+      const main = card.querySelector(".host-main")!;
+      const actions = card.querySelector(":scope > .form-actions")!;
+      const outer = actions.getBoundingClientRect();
+      const first = main.getBoundingClientRect();
+      const overlaps = (a: DOMRect, b: DOMRect) =>
+        Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+        Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+      const issues = overlaps(first, outer) ? ["The details and actions overlap"] : [];
+      for (const node of card.querySelectorAll("h3, h4, summary, button, .button")) {
+        const box = node.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const text = range.getBoundingClientRect();
+        if (
+          box.width < 1 ||
+          box.left < bounds.left ||
+          box.right > bounds.right ||
+          text.width < 1 ||
+          text.left < box.left - 1 ||
+          text.right > box.right + 1
+        ) {
+          issues.push(
+            `${card.getAttribute("aria-label")}: ${node.textContent?.trim()} exceeds its space`,
+          );
+        }
+      }
+      return issues;
+    }),
+  );
+  expect(issues, `Host cards at ${width}px`).toEqual([]);
+}
+
 test.beforeEach(async ({ request }) => reset(request));
 
 function holdReply() {
@@ -673,6 +709,10 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(page.getByText("SHA256:sample-controller", { exact: false })).toBeVisible();
       await expectNoHorizontalScroll(page);
       await shot(page, `hosts-add-${suffix}`);
+      await page.getByRole("radio", { name: "Existing Menagerie install" }).check();
+      await expect(page.getByText(/Keep the existing/)).toBeVisible();
+      await expectNoHorizontalScroll(page);
+      await shot(page, `hosts-add-existing-${suffix}`);
       await page.getByRole("navigation").getByRole("link", { name: "Workspaces" }).click();
       await expect(page.getByRole("region", { name: "build", exact: true })).toBeVisible();
       await expectNoHorizontalScroll(page);
@@ -796,10 +836,49 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(commit).toBeEnabled();
       await expectNoHorizontalScroll(page);
       await finished.screenshot({ path: `evidence/screenshots/takeover-report-${suffix}.png` });
+      if (width === 1360) {
+        for (const sample of [320, 360, 720, 768, 820, 860, 900, 1024, 1100, 1920]) {
+          await page.setViewportSize({ width: sample, height: 900 });
+          await expectNoHorizontalScroll(page);
+          await expectHostCardsToFit(page, sample);
+          if (sample === 820) {
+            await finished.screenshot({
+              path: `evidence/screenshots/takeover-report-${sample}-${colorScheme}.png`,
+            });
+          }
+        }
+        await page.setViewportSize({ width, height: 900 });
+      }
       await finished.getByRole("button", { name: "Remove copy" }).click();
       await expect(finished.getByRole("button", { name: "Delete this copy" })).toBeDisabled();
       await expectNoHorizontalScroll(page);
       await finished.screenshot({ path: `evidence/screenshots/remove-copy-${suffix}.png` });
+      await page.route("**/api/jobs", (route) =>
+        route.fulfill({
+          json: {
+            jobs: [
+              {
+                jobId: "fixture-takeover-commit",
+                host: "office",
+                operation: "commit",
+                workspace: "sample-alpha",
+                state: "running",
+                createdAt: "2026-12-28T09:10:00Z",
+              },
+            ],
+          },
+        }),
+      );
+      await page.reload();
+      await expect(
+        finished.getByText(/Commit for sample-alpha on office is underway/),
+      ).toBeVisible();
+      await expect(finished.getByRole("link", { name: "Show the running job" })).toBeVisible();
+      await expect(commit).toHaveCount(0);
+      await expectNoHorizontalScroll(page);
+      await finished.screenshot({
+        path: `evidence/screenshots/takeover-commit-running-${suffix}.png`,
+      });
     });
   }
 }
@@ -1081,6 +1160,31 @@ for (const [screen, optional] of [
     await expect(item).toBeVisible();
   });
 }
+
+test("an approval announces success without interrupting the host name being typed", async ({
+  page,
+}) => {
+  const reply = holdReply();
+  let pending = [data.pending[0]!];
+  await page.route("**/api/hosts", (route) => route.fulfill({ json: { ...data, pending } }));
+  await page.route("**/api/hosts/spare/approvals", async (route) => {
+    await reply.promise;
+    pending = [];
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto("/hosts");
+  await page.getByRole("button", { name: "Approve host" }).click();
+  await page.getByRole("button", { name: "Add a host" }).click();
+  const name = page.getByLabel("Host name (optional)");
+  await name.fill("new");
+  reply.release();
+  await expect(page.getByText("Approved the key for spare.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Waiting for approval" })).toHaveCount(0);
+  await expect(name).toBeFocused();
+  await name.press("End");
+  await name.pressSequentially("-office");
+  await expect(name).toHaveValue("new-office");
+});
 
 test("a host poll that never answers times out so later polls can finish", async ({ page }) => {
   await page.clock.install();

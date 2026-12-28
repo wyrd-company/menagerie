@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, approveHost, listJobs, rejectHost, removeHost } from "../api/client.ts";
 import type { Host, Hosts, Job, PendingHost } from "../api/types.ts";
 import { paths } from "../router.ts";
@@ -13,13 +13,16 @@ import {
 
 import {
   pruneTakeoverFollowups,
+  reportedAfter,
   RemoveCopy,
   TakeoverFollowup,
   TakeoverReport,
   TakeoverWaiting,
 } from "../hosts/Takeover.tsx";
+import { moveFocusFrom } from "../hosts/focus.ts";
 import { hostErrorMessage } from "../hosts/hostErrors.ts";
 import agentConfiguration from "../hosts/agent-config.yml?raw";
+import controllerConfiguration from "../hosts/controller-config.yml?raw";
 
 interface Props {
   data: Hosts | null;
@@ -31,8 +34,9 @@ export interface HostAction {
   id: string;
   run: () => Promise<void>;
   success: string;
+  trigger: HTMLButtonElement;
   pendingKey?: string;
-  confirmed?: { host: string; offerId: string };
+  confirmed?: { host: string; offerId: string; names: string[] };
 }
 
 type Perform = (action: HostAction) => Promise<boolean>;
@@ -44,6 +48,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
   const [outcome, setOutcome] = useState<{
     text: string;
     failed?: boolean;
+    trigger?: HTMLButtonElement;
     reviewKeys?: boolean;
     confirmed?: HostAction["confirmed"];
   } | null>(null);
@@ -79,8 +84,8 @@ export function HostsScreen({ data, error, refresh }: Props) {
       window.clearInterval(timer);
     };
   }, [hasFollowup]);
-  useEffect(() => {
-    if (outcome) status.current?.focus();
+  useLayoutEffect(() => {
+    if (outcome?.trigger) moveFocusFrom(outcome.trigger, status.current);
   }, [outcome]);
 
   const perform: Perform = async (action) => {
@@ -103,7 +108,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
         reviewKeys: !!staleKey,
       };
     }
-    setOutcome(next);
+    setOutcome({ ...next, trigger: action.trigger });
     await refresh();
     active.current = false;
     setWorking(null);
@@ -111,14 +116,23 @@ export function HostsScreen({ data, error, refresh }: Props) {
   };
 
   const confirmed = outcome?.confirmed;
-  const finished =
+  const joining =
     confirmed &&
-    data?.hosts.some(
-      ({ name, takeover }) =>
-        name === confirmed.host &&
-        takeover?.state === "done" &&
-        takeover.offerId === confirmed.offerId,
+    data?.hosts.find(
+      ({ name, takeover }) => name === confirmed.host && takeover?.offerId === confirmed.offerId,
     );
+  let result = outcome?.text;
+  if (confirmed && joining?.takeover?.state === "done") {
+    result = reportedAfter(joining, joining.takeover)
+      ? `${joining.name} joined. See the takeover on its host card.`
+      : `Waiting for ${joining.name} to finish joining.`;
+  } else if (
+    confirmed &&
+    joining?.takeover?.state === "waiting" &&
+    joining.takeover.nameTaken.some(({ name }) => !confirmed.names.includes(name))
+  ) {
+    result = `More names are taken on ${joining.name}. Read the updated list on its host card.`;
+  }
 
   return (
     <section className="screen hosts" aria-labelledby="hosts-title">
@@ -151,20 +165,15 @@ export function HostsScreen({ data, error, refresh }: Props) {
         aria-atomic="true"
         className={outcome ? `notice ${outcome.failed ? "notice-bad" : ""}` : undefined}
       >
-        {outcome ? (
-          <p>
-            {finished
-              ? `${confirmed.host} joined. See the takeover on its host card.`
-              : outcome.text}
-          </p>
-        ) : null}
+        {result ? <p>{result}</p> : null}
       </div>
       {outcome?.reviewKeys ? (
         <button
           type="button"
           disabled={working !== null}
-          onClick={() =>
+          onClick={(event) =>
             setOutcome({
+              trigger: event.currentTarget,
               text: "Pending keys can be reviewed again. Compare the fingerprint before approving.",
             })
           }
@@ -200,6 +209,7 @@ export function HostsScreen({ data, error, refresh }: Props) {
                   host={host}
                   hosts={data.hosts}
                   jobs={jobs}
+                  announce={(text) => setOutcome({ text })}
                   perform={perform}
                   working={working}
                 />
@@ -217,9 +227,11 @@ export function HostsScreen({ data, error, refresh }: Props) {
 function AddHost({ hostKey }: { hostKey: string }) {
   const [name, setName] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
+  const [existing, setExisting] = useState(false);
   const validName = !name || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name);
   const config =
-    agentConfiguration.replace("CONTROLLER_FINGERPRINT", () => JSON.stringify(hostKey)) +
+    (existing ? "" : agentConfiguration) +
+    controllerConfiguration.replace("CONTROLLER_FINGERPRINT", () => JSON.stringify(hostKey)) +
     (name && validName ? `  name: ${JSON.stringify(name)}\n` : "");
 
   async function copy() {
@@ -234,6 +246,33 @@ function AddHost({ hostKey }: { hostKey: string }) {
   return (
     <section className="template-panel" aria-labelledby="add-host-title">
       <h2 id="add-host-title">Add a host</h2>
+      <fieldset className="field">
+        <legend className="field-label">Host setup</legend>
+        <label className="choice-line">
+          <input
+            type="radio"
+            name="host-setup"
+            checked={!existing}
+            onChange={() => {
+              setExisting(false);
+              setCopyStatus("");
+            }}
+          />
+          New machine
+        </label>
+        <label className="choice-line">
+          <input
+            type="radio"
+            name="host-setup"
+            checked={existing}
+            onChange={() => {
+              setExisting(true);
+              setCopyStatus("");
+            }}
+          />
+          Existing Menagerie install
+        </label>
+      </fieldset>
       <div className="field">
         <label htmlFor="host-name">Host name (optional)</label>
         <p id="host-name-help" className="field-description">
@@ -262,11 +301,23 @@ function AddHost({ hostKey }: { hostKey: string }) {
       </div>
       <div className="field">
         <p>
-          Copy this into Menagerie's configuration on the host. Set <code>agents.listen</code> on
-          the controller to enable the SSH listener. Replace the example paths with the workspace
-          root and Wyrwood socket directory inside the host’s container. Use the controller name and
-          port the host can reach. If the address has no port, the host uses port 22.
+          Set <code>agents.listen</code> on the controller to enable the SSH listener. Use the
+          controller name and port the host can reach. If the address has no port, the host uses
+          port 22.
         </p>
+        {existing ? (
+          <p>
+            Keep the existing <code>workspace-root</code> and <code>wyrwood-directory</code>. Remove{" "}
+            <code>oidc</code>, <code>listen</code>, <code>agents</code>,{" "}
+            <code>template-versions</code> and <code>alerts</code>, then add this{" "}
+            <code>controller</code> block to the host’s configuration.
+          </p>
+        ) : (
+          <p>
+            Copy this into Menagerie’s configuration on the new host. Replace the example paths with
+            the workspace root and Wyrwood socket directory inside its container.
+          </p>
+        )}
         <pre className="host-config mono">{config}</pre>
         <div className="form-actions">
           <button type="button" disabled={!validName} onClick={() => void copy()}>
@@ -275,11 +326,6 @@ function AddHost({ hostKey }: { hostKey: string }) {
           <span role="status">{copyStatus}</span>
         </div>
       </div>
-      <p>
-        If this host ran its own Menagerie, remove <code>oidc</code>, <code>listen</code>,{" "}
-        <code>agents</code>, <code>template-versions</code> and <code>alerts</code> from its
-        configuration before starting it as an agent.
-      </p>
       <p>
         The configuration shows the controller fingerprint. After starting Menagerie on the host,
         compare the agent fingerprint in its log with the one under{" "}
@@ -304,9 +350,10 @@ function PendingEntry({
 }) {
   const own = existing?.connected && existing.fingerprint === null;
   const id = (action: string) => `${action}:${pending.fingerprint}`;
-  function decide(action: "approve" | "reject") {
+  function decide(action: "approve" | "reject", trigger: HTMLButtonElement) {
     return perform({
       id: id(action),
+      trigger,
       run: () =>
         (action === "approve" ? approveHost : rejectHost)(pending.name, pending.fingerprint),
       pendingKey: pending.name,
@@ -353,14 +400,14 @@ function PendingEntry({
           type="button"
           className="primary"
           disabled={working !== null || reviewKeys}
-          onClick={() => void decide("approve")}
+          onClick={(event) => void decide("approve", event.currentTarget)}
         >
           {working === id("approve") ? "Approving…" : "Approve host"}
         </button>
         <button
           type="button"
           disabled={working !== null || reviewKeys}
-          onClick={() => void decide("reject")}
+          onClick={(event) => void decide("reject", event.currentTarget)}
         >
           {working === id("reject") ? "Rejecting…" : "Reject"}
         </button>
@@ -382,22 +429,26 @@ function HostEntry({
   host,
   hosts,
   jobs,
+  announce,
   perform,
   working,
 }: {
   host: Host;
   hosts: Host[];
   jobs: Job[];
+  announce: (text: string) => void;
   perform: Perform;
   working: string | null;
 }) {
   const [removing, setRemoving] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const own = host.connected && host.fingerprint === null;
   const removingId = `remove:${host.name}`;
 
-  async function remove() {
+  async function remove(trigger: HTMLButtonElement) {
     const removed = await perform({
       id: removingId,
+      trigger,
       run: () => removeHost(host.name),
       success: `Removed ${host.name}.`,
     });
@@ -413,7 +464,9 @@ function HostEntry({
     <li className="host-entry" aria-label={host.name}>
       <div className="host-main">
         <div className="host-title">
-          <h3 className="mono">{host.name}</h3>
+          <h3 ref={heading} tabIndex={-1} className="mono">
+            {host.name}
+          </h3>
           <HostStatus host={host} />
           <TakeoverStatus takeover={host.takeover} />
           {own ? <span className="muted">This Menagerie's own host</span> : null}
@@ -469,6 +522,10 @@ function HostEntry({
             takeover={host.takeover}
             hosts={hosts}
             jobs={jobs}
+            onDismiss={(trigger, name) => {
+              moveFocusFrom(trigger, heading.current);
+              announce(`Commit reminder dismissed for ${name}.`);
+            }}
           />
         ) : (
           host.nameTaken.map((name) => (
@@ -492,8 +549,11 @@ function HostEntry({
             )}
             {host.nameTaken.length ? (
               <p>
-                The folders {host.nameTaken.join(", ")} stay on {host.name}. Menagerie will not back
-                them up or offer to remove them here after you remove the host.
+                {host.nameTaken.length === 1
+                  ? `The folder ${host.nameTaken[0]} stays`
+                  : `The folders ${host.nameTaken.join(", ")} stay`}{" "}
+                on {host.name}. After you remove this host, Menagerie can no longer back up or
+                delete the files there.
               </p>
             ) : null}
             <div className="form-actions">
@@ -501,7 +561,7 @@ function HostEntry({
                 type="button"
                 className="danger"
                 disabled={working !== null}
-                onClick={() => void remove()}
+                onClick={(event) => void remove(event.currentTarget)}
               >
                 {working === removingId ? "Removing…" : "Remove host"}
               </button>
@@ -510,12 +570,21 @@ function HostEntry({
                 className="ghost"
                 autoFocus
                 disabled={working !== null}
-                onClick={() => setRemoving(false)}
+                onClick={(event) => {
+                  moveFocusFrom(event.currentTarget, heading.current);
+                  setRemoving(false);
+                  announce(`Kept ${host.name}.`);
+                }}
               >
                 Keep host
               </button>
             </div>
           </div>
+        ) : null}
+        {!own && host.workspaces.length > 0 ? (
+          <p id={`remove-${host.name}-help`}>
+            Delete this host’s workspaces before removing the host.
+          </p>
         ) : null}
       </div>
       <div className="form-actions">
@@ -533,11 +602,6 @@ function HostEntry({
           >
             Remove host
           </button>
-        ) : null}
-        {!own && host.workspaces.length > 0 ? (
-          <p id={`remove-${host.name}-help`}>
-            Delete this host’s workspaces before removing the host.
-          </p>
         ) : null}
       </div>
     </li>
