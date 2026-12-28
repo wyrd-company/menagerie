@@ -170,11 +170,6 @@
   overflow-wrap: anywhere;
 }
 
-.entry-host .status {
-  max-width: 100%;
-  white-space: normal;
-}
-
 .with-hosts .entry {
   grid-template-columns: minmax(9rem, 1.25fr) minmax(6rem, 0.65fr) minmax(8rem, 1fr) minmax(
       16rem,

@@ -84,6 +84,30 @@ async function severalHosts(page: Page) {
   });
 }
 
+async function expectWorkspaceHeadingsInsideRows(page: Page) {
+  const rows = await page.locator(".entry").evaluateAll((entries) =>
+    entries.map((entry) => {
+      const heading = entry.querySelector(".entry-heading")!;
+      const row = entry.getBoundingClientRect();
+      const box = heading.getBoundingClientRect();
+      return {
+        name: heading.textContent,
+        width: box.width,
+        inside:
+          box.left >= row.left &&
+          box.right <= row.right &&
+          box.top >= row.top &&
+          box.bottom <= row.bottom,
+      };
+    }),
+  );
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    expect(row.width, `${row.name}: workspace heading width`).toBeGreaterThan(0);
+    expect(row.inside, `${row.name}: workspace heading stays within its row`).toBe(true);
+  }
+}
+
 test.beforeEach(async ({ request }) => reset(request));
 
 function holdReply() {
@@ -551,6 +575,56 @@ test("the alphabetical list marks a joining workspace and an away workspace that
   await expect(noReport.getByText(/Last report:/)).toHaveCount(0);
 });
 
+test("workspace headings fit beside the last report and running job in both views", async ({
+  page,
+}) => {
+  const name = `workspace-${"a".repeat(100)}`;
+  const offline = { ...away, workspaces: [name] };
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({ json: { ...data, hosts: [offline, build, office, remote] } }),
+  );
+  await page.route("**/api/workspaces", async (route) => {
+    const response = await route.fetch();
+    const { workspaces } = (await response.json()) as { workspaces: Workspace[] };
+    await route.fulfill({
+      json: {
+        workspaces: workspaces.map((workspace) =>
+          workspace.name === "sample-broken"
+            ? {
+                ...workspace,
+                name,
+                host: offline,
+                state: "running",
+                activeJob: { jobId: "active-rebuild", operation: "rebuild", state: "running" },
+                appliedRevision: workspace.selectionRevision,
+              }
+            : {
+                ...workspace,
+                host:
+                  [build, remote].find((host) => host.workspaces.includes(workspace.name)) ??
+                  office,
+              },
+        ),
+      },
+    });
+  });
+  await page.goto("/");
+  for (const width of [320, 390, 1100]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const view of ["By host", "By name"]) {
+      const toggle = page.getByRole("button", { name: view, exact: true });
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      const row = page.locator(".entry").filter({ hasText: name });
+      await expect(row.getByText("Not known", { exact: true })).toBeVisible();
+      await expect(row.locator("time")).toHaveAttribute("datetime", offline.reportedAt!);
+      await expect(row.getByRole("link", { name: "rebuilding · running" })).toBeVisible();
+      await expectWorkspaceHeadingsInsideRows(page);
+      await expectNoHorizontalScroll(page);
+    }
+  }
+});
+
 for (const colorScheme of ["light", "dark"] as const) {
   for (const width of [1360, 390]) {
     test(`host views at ${width}px in ${colorScheme}`, async ({ page }) => {
@@ -569,9 +643,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.getByRole("navigation").getByRole("link", { name: "Workspaces" }).click();
       await expect(page.getByRole("region", { name: "build", exact: true })).toBeVisible();
       await expectNoHorizontalScroll(page);
+      await expectWorkspaceHeadingsInsideRows(page);
       await shot(page, `workspaces-by-host-${suffix}`);
       await page.getByRole("button", { name: "By name" }).click();
       await expectNoHorizontalScroll(page);
+      await expectWorkspaceHeadingsInsideRows(page);
       await shot(page, `workspaces-by-name-${suffix}`);
       await page.getByRole("navigation").getByRole("link", { name: "New workspace" }).click();
       await expect(page.getByRole("radio", { name: /build.*arm64/ })).toBeVisible();
@@ -585,6 +661,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(page.getByRole("list", { name: "Workspaces", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "By host" })).toHaveCount(0);
       await expectNoHorizontalScroll(page);
+      await expectWorkspaceHeadingsInsideRows(page);
       await shot(page, `workspaces-one-host-${suffix}`);
     });
   }
