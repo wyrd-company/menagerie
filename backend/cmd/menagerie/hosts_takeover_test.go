@@ -452,17 +452,20 @@ func same(t *testing.T, what string, got, want map[string]string) {
 }
 
 // freezes stops the process of the Menagerie of the host where it is, and returns what kills it, so
-// that it does nothing in between, and starts it again. Docker lets a container that is paused go on
-// for a moment as it kills it.
+// that it does nothing in between. Its container ends with it, and Docker starts that again. A
+// container that is paused goes on for a moment as Docker kills it.
 func (i *install) freezes() (killed func()) {
 	i.Helper()
 	process := strings.TrimSpace(i.own.mustExec("/command/s6-svstat", "-o", "pid", "/run/service/workspace-service"))
 	i.own.mustExec("sh", "-c", "kill -STOP "+process)
 	return func() {
 		i.Helper()
+		before := i.own.inspect().State.StartedAt
 		i.own.mustExec("sh", "-c", "kill -KILL "+process)
-		within(i.T, time.Minute, "the container has ended with its process", func() bool { return !i.own.inspect().State.Running })
-		startContainer(i.T, i.engines[i.h.Name], i.own.id)
+		within(i.T, time.Minute, "the container runs again", func() bool {
+			is := i.own.inspect().State
+			return is.Running && is.StartedAt != before
+		})
 	}
 }
 
