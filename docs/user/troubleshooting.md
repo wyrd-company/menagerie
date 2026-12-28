@@ -99,6 +99,7 @@ If **Apply branch** fails with `fetching branch BRANCH from the workspace reposi
 | Message | What to check |
 | --- | --- |
 | `the template could not be fetched with SSH key SHA256:…` | Verify the public key is added as a read-only deploy key on the template repository, the Wyrwood policy offers the key, and `known_hosts` includes the host. |
+| `template-resolve-failed` with `Transport handshake failed` or `failed to fill whole buffer` on a custom SSH Git server | The workspace host may be missing the Git server's SSH host key. Check the server and port against the agent's [mounted `known_hosts` file](install.md#custom-git-hosts-and-private-certificates). Recreate Menagerie if you add the mount, then retry. |
 | `the template could not be fetched with GitHub App NAME` | Verify the App is installed with Contents read access and listed in `github-apps`; see [GitHub App credentials](#github-app-credentials). |
 | `GitHub App NAME could not get a token for the repository: REASON` | Check `REASON` in [GitHub App credentials](#github-app-credentials) below. |
 | `the template could not be fetched (no credential named)` | Legacy template showing **Credential chosen by URL**; select an explicit credential with **Change credential**. |

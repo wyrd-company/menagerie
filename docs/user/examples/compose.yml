@@ -29,6 +29,8 @@ services:
         target: /run/wyrwood
         bind:
           create_host_path: false
+      # For custom SSH Git hosts, mount your verified host keys.
+      # - ./known_hosts:/etc/ssh/ssh_known_hosts:ro
       - ./config.yml:/etc/menagerie/config.yml:ro
       # - ./ca-bundle.pem:/etc/menagerie/ca-bundle.pem:ro
       # Persistent state (SQLite state/menagerie.db, template cache, session key).

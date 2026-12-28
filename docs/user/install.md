@@ -139,15 +139,26 @@ sudo install -d -m 0700 -o "$(stat -c %u /srv/menagerie/workspaces)" -g "$(stat 
 
 ### Create and bind the workspace host container
 
-Create the Wyrwood consumer directory once, create the container, bind it in Wyrwood, and start it:
+Create the consumer directory with the user and group of the running Wyrwood agent. On the host, use `ps -eo user,group,args | grep '[w]yrwood agent daemon'` to find them. Replace `wyrwood` below if the process runs as another account, and use your configured consumer path if it differs.
 
 ```sh
-sudo install -d -o wyrwood -g wyrwood -m 0700 /run/wyrwood/containers/menagerie
+wyrwood_user=wyrwood
+wyrwood_group=wyrwood
+consumer=/run/wyrwood/containers/menagerie
+sudo install -d -m 0700 -o "$wyrwood_user" -g "$wyrwood_group" "$consumer"
 docker compose create
-# In Wyrwood: open Bindings, choose Add binding on "menagerie", select its policy and access group.
-docker compose up -d
+```
+
+In Wyrwood, open **Bindings**, choose **Add binding** for the container name `menagerie`, and select its policy and access group. Wait for the binding to show **Ready**, then confirm the host has both sockets before you start Menagerie:
+
+```sh
+sudo ls -l "$consumer/vault.sock" "$consumer/ssh-agent.sock"
+sudo test -S "$consumer/vault.sock" && sudo test -S "$consumer/ssh-agent.sock" &&
+  docker compose up -d
 docker compose logs menagerie
 ```
+
+If the sockets are missing, correct the directory owner or binding access group. Wyrwood checks again on Docker events and periodically. If Menagerie is already running and **Hosts** still shows stale credentials once the sockets are ready, restart Menagerie to reconnect. If you changed its mounts, use `docker compose up -d` to recreate it with the new mounts.
 
 Verify that the startup log prints the non-root user matching the workspace root's owner:
 
@@ -170,7 +181,7 @@ Both services run as the owner of `workspace-root` (following symlinks if `works
 | GitHub (`https://`) | GitHub App | None; the image trusts GitHub's certificates. |
 | GitHub Enterprise Server (`https://`) | GitHub App with `server` | Custom CA bundle when signed by a private authority. |
 | GitHub (SSH) | SSH identity | None; `/etc/ssh/ssh_known_hosts` includes GitHub's host keys. |
-| Other host (SSH) | SSH identity | Mount a `known_hosts` file at `/etc/ssh/ssh_known_hosts:ro` that includes the host. |
+| Other host (SSH) | SSH identity | Mount a `known_hosts` file at `/etc/ssh/ssh_known_hosts:ro` on every workspace host that uses it. Add the verified key for the Git server and port. Include GitHub's host keys in the file if you also use GitHub over SSH. |
 | Other host (`https://`) | None | Public templates only. |
 
 To trust a private certificate authority, append it to the image's CA bundle and set `SSL_CERT_FILE`:
@@ -209,8 +220,14 @@ The first start divides `state/menagerie.db` into a controller database of the s
 
 If this host joined another controller and lost a workspace name, [protect the shared backup branch](join-controller.md#protect-shared-backup-branches-before-rolling-back) before restoring the database.
 
-1. Stop Menagerie and back up the current state. Keep a copy of the configuration you used on 0.6.2.
-2. From `/var/lib/menagerie/state`, move any current `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm` to your backup folder outside the volume. Rename `menagerie.db.before-split` to `menagerie.db`, keeping its owner and mode.
+1. Stop Menagerie and [back up the current state](backup-menagerie.md#copy-the-volume-and-workspaces-while-menagerie-is-stopped). Keep a copy of the configuration you used on 0.6.2.
+
+2. From `/var/lib/menagerie/state`, move any current `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm` to your backup folder outside the volume. Use the host path `$state` from the backup guide to copy the archived database while keeping its owner and mode:
+
+   ```sh
+   sudo cp -p "$state/menagerie.db.before-split" "$state/menagerie.db"
+   ```
+
 3. Restore the 0.6.2 configuration with both roles and set `MENAGERIE_IMAGE` to `ghcr.io/wyrd-company/menagerie:0.6.2`. Start it with `docker compose up -d`. Sign in and verify that your workspaces and backup repository registrations are present.
 
 The old database lacks later registrations and policy selections. Workspace folders and containers stay on the host. Check for workspaces created after the restored database and reattach their backup repositories with **Move backups** if they have no assignment. When you upgrade again, Menagerie divides the database anew and keeps the newer release's earlier `agent.db` as `agent.db.replaced`. See [Make the agent its own install again](join-controller.md#make-the-agent-its-own-install-again) for the effect on a controller that took over this host.

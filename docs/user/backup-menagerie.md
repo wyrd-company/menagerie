@@ -37,7 +37,37 @@ sudo sqlite3 "$backup/menagerie.db" 'PRAGMA integrity_check;'
 
 The final command prints `ok`. Run the two SQLite commands with `agent.db` in place of `menagerie.db` for each agent database. Use only the command for a database that exists on the host. Copy existing key files and completed rollback copies with permissions preserved. Protect the backup directory and any copies stored off-host: it contains private keys. For other volume drivers, run SQLite with the volume mounted and write the backup to a separate mount.
 
-The databases are copied at different instants. To get one copy of a volume with both databases at the same point, or to capture a takeover or database split in progress, stop Menagerie before copying the whole volume. Take a separate filesystem backup of each workspace root, including its `.git` folders and ignored files. [Git backup branches](manage-backups.md#restore-a-workspace-from-a-backup-branch) contain only files that were committed.
+The databases are copied at different instants. Stop Menagerie to capture both databases at the same point or to back up an unfinished takeover or database split.
+
+## Copy the volume and workspaces while Menagerie is stopped
+
+Run this from the deployment's Compose folder. Set `volume` to its data volume name and use a fresh backup directory. The archive preserves owners and modes.
+
+```sh
+volume=menagerie_menagerie-data
+image="$(docker compose images --quiet menagerie)"
+backup="$PWD/menagerie-full-backup"
+mkdir -m 0700 "$backup"
+docker compose stop menagerie
+docker run --rm --user 0:0 --entrypoint tar \
+  --mount "type=volume,src=$volume,dst=/source,readonly" \
+  --mount "type=bind,src=$backup,dst=/backup" \
+  "$image" -C /source -cpf /backup/menagerie-data.tar .
+```
+
+On a workspace host, stop any workspace containers or other processes still writing files you want to copy. Set `workspace_root` to the host's configured path and archive it separately. This includes `.git` and ignored files. [Git backup branches](manage-backups.md#restore-a-workspace-from-a-backup-branch) contain only files that were committed.
+
+```sh
+workspace_root=/srv/menagerie/workspaces
+sudo tar -C "$workspace_root" -cpf "$backup/workspaces.tar" .
+```
+
+For a local Docker volume, use its mount point to reach `/var/lib/menagerie/state` on the host while Menagerie is stopped. For another volume driver, run a temporary container with the volume mounted, as above.
+
+```sh
+state="$(docker volume inspect --format '{{ .Mountpoint }}' "$volume")/state"
+sudo ls -l "$state"
+```
 
 ## Recover a lost database
 
