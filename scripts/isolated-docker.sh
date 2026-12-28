@@ -74,8 +74,8 @@ case "$cmd" in
       exit 1
     fi
     run="menagerie-test-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-    echo "$run" >"$state/run"
     if [ $# -ge 1 ]; then echo "$1" >"$state/owner"; else rm -f "$state/owner"; fi
+    echo "$run" >"$state/run"
     labels=(--label menagerie-test=isolated-docker --label "menagerie-test-run=$run")
     docker volume create "${labels[@]}" "$run-work" >/dev/null
     publish=()
