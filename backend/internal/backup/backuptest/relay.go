@@ -18,14 +18,22 @@ type Relay struct {
 	Addr, KnownHosts string
 
 	dir string
-	mu  sync.Mutex
-	// from has how much more comes from the host and from the client before it hangs, in what
-	// one read gives, and passed how much has.
+
+	mu sync.Mutex
+	// now is how the connections that are made from here on hang.
+	now   *hanging
+	conns sync.WaitGroup
+}
+
+// hanging is how connections hang that were made in one time.
+type hanging struct {
+	mu sync.Mutex
+	// from has how many reads of the host and of the client come through before they hang, -1 for
+	// all, and passed how many have.
 	from, passed [2]int
-	hung         chan struct{}
-	hang         func()
-	over         chan struct{}
-	conns        sync.WaitGroup
+	// hung is closed when one hangs, and over when none does any more.
+	hung, over chan struct{}
+	hang, goes func()
 }
 
 // The sides whose bytes a relay passes on.
@@ -59,9 +67,12 @@ func (f *Host) Relay(t *testing.T) *Relay {
 				_ = client.Close()
 				continue
 			}
+			r.mu.Lock()
+			now := r.now
+			r.mu.Unlock()
 			r.conns.Add(2)
-			go r.pass(FromClient, host, client)
-			go r.pass(FromHost, client, host)
+			go r.pass(now, FromClient, host, client)
+			go r.pass(now, FromHost, client, host)
 		}
 	}()
 	return r
@@ -70,16 +81,18 @@ func (f *Host) Relay(t *testing.T) *Relay {
 // URL returns the SSH address of a repository of the host by way of the relay.
 func (r *Relay) URL(name string) string { return "ssh://git@" + r.Addr + filepath.Join(r.dir, name) }
 
-// Hangs has the relay hang once this many reads of one side have come through, and never for -1.
-// It gives what is closed when it hangs.
+// Hangs has the connections that are made from here on hang once this many reads of one side have
+// come through, and never for -1. It gives what is closed when one hangs. One that hung before
+// goes on.
 func (r *Relay) Hangs(side, after int) (hung <-chan struct{}) {
+	h := &hanging{from: [2]int{-1, -1}, hung: make(chan struct{}), over: make(chan struct{})}
+	h.from[side] = after
+	h.hang, h.goes = sync.OnceFunc(func() { close(h.hung) }), sync.OnceFunc(func() { close(h.over) })
+	r.Goes()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.from, r.passed = [2]int{-1, -1}, [2]int{}
-	r.from[side] = after
-	is := make(chan struct{})
-	r.hung, r.hang, r.over = is, sync.OnceFunc(func() { close(is) }), make(chan struct{})
-	return is
+	r.now = h
+	return h.hung
 }
 
 // Goes ends the hang: what the host had said comes to the client. What the client had said is
@@ -87,43 +100,40 @@ func (r *Relay) Hangs(side, after int) (hung <-chan struct{}) {
 func (r *Relay) Goes() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	select {
-	case <-r.over:
-	default:
-		close(r.over)
+	if r.now != nil {
+		r.now.goes()
 	}
 }
 
-// Passed is how many reads of each side have come through since the last Hangs.
+// Passed is how many reads of each side have come through on the connections since the last Hangs.
 func (r *Relay) Passed() [2]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.passed
+	r.now.mu.Lock()
+	defer r.now.mu.Unlock()
+	return r.now.passed
 }
 
-func (r *Relay) pass(side int, to, from net.Conn) {
+func (r *Relay) pass(now *hanging, side int, to, from net.Conn) {
 	defer r.conns.Done()
 	defer func() { _ = to.Close(); _ = from.Close() }()
-	buffer := make([]byte, 64<<10)
+	buffer, over := make([]byte, 64<<10), false
 	for {
-		r.mu.Lock()
-		hangs, hang, over := r.from[side] == r.passed[side], r.hang, r.over
-		r.mu.Unlock()
+		now.mu.Lock()
+		hangs := !over && now.from[side] == now.passed[side]
+		now.mu.Unlock()
 		if hangs {
-			hang()
-			<-over
-			if side == FromClient {
+			now.hang()
+			<-now.over
+			if over = true; side == FromClient {
 				return
 			}
-			r.mu.Lock()
-			r.from[side] = -1
-			r.mu.Unlock()
 		}
 		n, err := from.Read(buffer)
 		if n > 0 {
-			r.mu.Lock()
-			r.passed[side]++
-			r.mu.Unlock()
+			now.mu.Lock()
+			now.passed[side]++
+			now.mu.Unlock()
 			if _, err := to.Write(buffer[:n]); err != nil {
 				return
 			}
