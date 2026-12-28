@@ -181,7 +181,7 @@ func TestABackupRepositorysCredentialIsChangedThroughTheAPI(t *testing.T) {
 	}
 
 	_, data = f.do(t, "GET", "/api/credentials", "")
-	want := `{"githubApps":[{"name":"sample-org","server":"https://git.example.invalid","hosts":["local"]}],"sshKeys":[{"name":"` + backuptest.UserKeyName + `","fingerprint":"` + ssh.FingerprintSHA256(host.UserKey) + `","publicKey":"` + key + `","hosts":["local"]}],"sshAgent":null}`
+	want := `{"githubApps":[{"name":"sample-org","server":"https://git.example.invalid","hosts":["local"]}],"sshKeys":[{"name":"` + backuptest.UserKeyName + `","fingerprint":"` + ssh.FingerprintSHA256(host.UserKey) + `","publicKey":"` + key + `","hosts":["local"]}],"sshAgent":null,"unavailableOn":[]}`
 	if strings.TrimSpace(string(data)) != want {
 		t.Fatalf("%s\nwant %s", data, want)
 	}
