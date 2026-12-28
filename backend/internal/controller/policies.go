@@ -169,10 +169,12 @@ func (p *policies) run(name string, q *queued) {
 
 		job := p.c.ask(p.c.ctx, Command{Workspace: name, Operation: agentprotocol.OperationApplyPolicies, Queued: true})
 		a := appliedPolicies{job: job}
+		rootless := false
 		if err := p.c.settled(p.c.ctx, job); err != nil {
 			// The controller stops, which whoever waits hears of too.
 			a = appliedPolicies{}
 		} else if job.stays {
+			rootless = lacksRoot(job.refusal)
 			a = appliedPolicies{}
 		} else if job.refusal != nil {
 			a = appliedPolicies{err: job.refusal}
@@ -190,7 +192,7 @@ func (p *policies) run(name string, q *queued) {
 
 		p.mu.Lock()
 		q.wanted = q.wanted || a.job == nil && a.err == nil
-		if q.rootless = lacksRoot(job.refusal); q.rootless && q.back {
+		if q.rootless = rootless; q.rootless && q.back {
 			q.tried = true
 		}
 	}
