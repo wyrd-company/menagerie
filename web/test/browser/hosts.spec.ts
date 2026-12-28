@@ -201,11 +201,23 @@ test("groups by host first, remembers By name, and filters by host", async ({ pa
     .getByRole("list", { name: "Workspaces", exact: true })
     .getByRole("listitem")
     .filter({ hasText: "sample-beta" });
-  for (const width of [1100, 1280, 1360, 1440, 1920]) {
+  const connected = page
+    .locator(".entry-host .status-label")
+    .getByText("Connected", { exact: true });
+  for (const width of [721, 820, 1024, 1100, 1280, 1360, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     const badge = await updateRow.getByText("Needs an update").boundingBox();
     const state = await updateRow.locator(".entry-state").boundingBox();
     expect(badge!.x + badge!.width).toBeLessThan(state!.x);
+    const connectedLines = await connected.evaluateAll((labels) =>
+      labels.map((label) => {
+        const text = document.createRange();
+        text.selectNodeContents(label);
+        return text.getClientRects().length;
+      }),
+    );
+    expect(connectedLines.length).toBeGreaterThan(0);
+    expect(connectedLines, `Connected lines at ${width}px`).toEqual(connectedLines.map(() => 1));
   }
   await page.getByRole("combobox", { name: "Host" }).selectOption("build");
   await expect(rows).toHaveText(["sample-gamma"]);
@@ -390,13 +402,16 @@ test("changing the host keeps usable choices and explains each unavailable choic
   await expect(page.getByText(/bob-ssh \(outside the policy grant\)/)).toBeVisible();
   await expect(page.getByText(/1 template is hidden/)).toBeVisible();
   await expect(page.getByText(/1 backup repository is hidden/)).toBeVisible();
-  await expect(page.getByRole("checkbox", { name: /^workspace/ })).toBeChecked();
+  const workspacePolicy = page.getByRole("checkbox", { name: /^workspace/ });
+  await expect(workspacePolicy).toBeChecked();
+  await workspacePolicy.uncheck();
   await expect(shared).not.toBeChecked();
   await buildOption.focus();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("radio", { name: /Sample kit/i })).toBeChecked();
   await expect(example).toBeChecked();
   await expect(page.getByRole("checkbox", { name: /^bob-ssh/ })).toBeChecked();
+  await expect(workspacePolicy).not.toBeChecked();
 
   await buildOption.check();
   await page.getByRole("radio", { name: /Shared kit/ }).check();
@@ -422,6 +437,41 @@ test("changing the host keeps usable choices and explains each unavailable choic
     backupRepositoryId: await example.getAttribute("value"),
     policies: expect.arrayContaining(["bob-ssh"]),
   });
+});
+
+test("choosing a policy replaces the group's hidden choice", async ({ page }) => {
+  await severalHosts(page);
+  await page.route("**/api/policies", async (route) => {
+    const catalog = (await (await route.fetch()).json()) as Policies;
+    await route.fulfill({
+      json: {
+        ...catalog,
+        policies: catalog.policies.map((policy) =>
+          policy.name === "bob-ssh" ? { ...policy, notGrantedOn: ["build"] } : policy,
+        ),
+        settings: {
+          ...catalog.settings,
+          groups: [{ id: 1, name: "SSH access", mode: "single", policies: ["bob-ssh", "ira-ssh"] }],
+        },
+      },
+    });
+  });
+  await page.goto("/create?host=office");
+  await page.getByRole("radio", { name: "bob-ssh", exact: true }).check();
+  await page.getByRole("radio", { name: /Sample kit/ }).check();
+  await page.getByLabel("Workspace name").fill("replace-policy");
+  await page.getByRole("radio", { name: /build.*arm64/ }).check();
+  await expect(page.getByText(/bob-ssh \(outside the policy grant\)/)).toBeVisible();
+  await page.getByRole("radio", { name: "ira-ssh", exact: true }).check();
+  await page.getByRole("radio", { name: /office.*amd64/ }).check();
+  await expect(page.getByRole("radio", { name: "ira-ssh", exact: true })).toBeChecked();
+  const request = page.waitForRequest(
+    (request) => request.url().endsWith("/api/jobs") && request.method() === "POST",
+  );
+  await page.getByRole("button", { name: "Begin interview" }).click();
+  await expect(page.getByText("Choose exactly one policy in SSH access.")).not.toBeVisible();
+  await expect(page.getByText("Question batch 1")).toBeVisible();
+  expect((await request).postDataJSON()).toMatchObject({ host: "office", policies: ["ira-ssh"] });
 });
 
 test("the workspace register refreshes when an approved host reports new workspaces or reconnects", async ({
@@ -1136,6 +1186,38 @@ test("choosing a host with missing answers checks its catalogs again", async ({ 
   await expect(page.getByText(/build did not answer/)).toHaveCount(0);
 });
 
+test("choosing a returned host that had no check when create opened rereads its choices", async ({
+  page,
+}) => {
+  let online = false;
+  let policiesReads = 0;
+  let credentialsReads = 0;
+  await page.clock.install();
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({ json: { ...data, hosts: [office, { ...build, connected: online }] } }),
+  );
+  await page.route("**/api/policies", async (route) => {
+    policiesReads++;
+    const catalog = (await (await route.fetch()).json()) as Policies;
+    await route.fulfill({ json: { ...catalog, unavailableOn: [] } });
+  });
+  await page.route("**/api/credentials", async (route) => {
+    credentialsReads++;
+    const catalog = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...catalog, unavailableOn: [] } });
+  });
+  await page.goto("/create");
+  const returning = page.getByRole("radio", { name: /build.*arm64/ });
+  await expect(returning).toBeDisabled();
+  await expect.poll(() => [policiesReads, credentialsReads]).toEqual([1, 1]);
+  online = true;
+  await page.clock.runFor(5_100);
+  await expect(returning).toBeEnabled();
+  expect([policiesReads, credentialsReads]).toEqual([1, 1]);
+  await returning.check();
+  await expect.poll(() => [policiesReads, credentialsReads]).toEqual([2, 2]);
+});
+
 for (const [screen, optional] of [
   ["/templates", "Sample kit"],
   ["/backup-repositories", "Example backups"],
@@ -1194,6 +1276,67 @@ test("an approval announces success without interrupting the host name being typ
   await name.press("End");
   await name.pressSequentially("-office");
   await expect(name).toHaveValue("new-office");
+});
+
+test("holding Enter while acknowledging new names does not confirm the takeover", async ({
+  page,
+}) => {
+  let names = [{ name: "shared", host: "office" }];
+  await page.clock.install();
+  await page.route("**/api/hosts", (route) =>
+    route.fulfill({
+      json: {
+        ...data,
+        pending: [],
+        hosts: [
+          office,
+          {
+            ...build,
+            takeover: {
+              state: "waiting",
+              offerId: "build",
+              brings: {
+                workspaces: ["notes"],
+                templates: [],
+                backupRepositories: [],
+                policySettings: false,
+              },
+              nameTaken: names,
+              confirmed: false,
+              lacksCredentials: [],
+              problem: null,
+            },
+          },
+        ],
+      },
+    }),
+  );
+  const reply = holdReply();
+  await page.route("**/api/hosts/build/takeover", async (route) => {
+    await reply.promise;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto("/hosts");
+  const confirm = page.getByRole("button", { name: "Take over the rest" });
+  await expect(confirm).toBeEnabled();
+  names = [...names, { name: "extra", host: "office" }];
+  await page.clock.runFor(5_100);
+  const acknowledge = page.getByRole("button", { name: "I’ve read the updated list" });
+  await expect(acknowledge).toBeVisible();
+  await acknowledge.focus();
+  await page.keyboard.down("Enter");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(confirm).toBeEnabled();
+  const request = page.waitForRequest("**/api/hosts/build/takeover");
+  await page.keyboard.press("Enter");
+  expect((await request).postDataJSON()).toEqual({
+    offerId: "build",
+    nameTaken: ["shared", "extra"],
+  });
+  reply.release();
 });
 
 test("a host poll that never answers times out so later polls can finish", async ({ page }) => {

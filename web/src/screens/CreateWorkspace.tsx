@@ -271,8 +271,10 @@ function StartCreate({
   const checkedHosts = useRef<string[] | null>(null);
   const refreshChoices = useCallback(() => {
     checkedHosts.current = connectedHosts === null ? null : connectedHosts.split(" ");
-    void loadRegistrations({ keepCatalog: true });
-    void readPolicies();
+    return {
+      credentials: loadRegistrations({ keepCatalog: true }),
+      policies: readPolicies(),
+    };
   }, [connectedHosts, loadRegistrations, readPolicies]);
   useEffect(() => {
     const previous = previousHost.current;
@@ -424,7 +426,7 @@ function StartCreate({
             retry="Check again"
             checkingText="Checking credentials…"
             checkedText="Credential check complete."
-            onRetry={refreshChoices}
+            onRetry={() => refreshChoices().credentials}
           />
           <TemplatePicker
             value={templateId}
@@ -516,7 +518,7 @@ function StartCreate({
           retry="Retry policies"
           checkingText="Checking policies…"
           checkedText="Policy check complete."
-          onRetry={refreshChoices}
+          onRetry={() => refreshChoices().policies}
         />
         {scopedPolicies ? (
           <PolicyChoices
