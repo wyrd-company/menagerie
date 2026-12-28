@@ -202,6 +202,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme });
       const suffix = `${width}-${colorScheme}`;
+      let reported = false;
       await page.route("**/api/hosts", (route) =>
         route.fulfill({
           json: {
@@ -210,6 +211,7 @@ for (const colorScheme of ["light", "dark"] as const) {
               office,
               {
                 ...build,
+                reportedAt: reported ? build.reportedAt : "2026-12-28T08:57:00Z",
                 nameTaken: ["sample-alpha"],
                 takeover: {
                   state: "done",
@@ -269,7 +271,18 @@ for (const colorScheme of ["light", "dark"] as const) {
         .getByRole("region", { name: "Approved" })
         .getByRole("listitem", { name: "build" });
       await finished.getByText(/What came with this host/).click();
-      await expect(finished.getByRole("button", { name: "Commit sample-alpha" })).toBeEnabled();
+      const commit = finished.getByRole("button", { name: "Commit sample-alpha" });
+      await expect(commit).toBeDisabled();
+      await expect(finished.getByText("Waiting for build to report once more.")).toBeVisible();
+      await expectNoHorizontalScroll(page);
+      await finished.screenshot({
+        path: `evidence/screenshots/takeover-report-awaiting-host-${suffix}.png`,
+      });
+
+      reported = true;
+      await page.reload();
+      await finished.getByText(/What came with this host/).click();
+      await expect(commit).toBeEnabled();
       await expectNoHorizontalScroll(page);
       await finished.screenshot({ path: `evidence/screenshots/takeover-report-${suffix}.png` });
       await finished.getByRole("button", { name: "Remove copy" }).click();
