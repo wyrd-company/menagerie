@@ -294,6 +294,24 @@ expect "the workflow check refuses a task before checkout" 1 'release-rehearsal 
 expect "the workflow check refuses a job missing a tool its task needs" 1 'ci.yml test runs task test without an earlier task:tools:install:linters' \
   sh -c "cd '$repo' && node scripts/check-workflows.mjs '$wfs/ci.yml'"
 
+# A disposable daemon's record outlives a down that could not ask Docker, and a rig of
+# several refuses to start on what is left of one: its owner token is the only way to that.
+rig=$scratch/rig
+mkdir -p "$rig/host-a" "$rig/docker"
+echo sample-owner | tee "$rig/owner" >"$rig/host-a/owner"
+echo menagerie-test-sample >"$rig/host-a/run"
+# docker_says <exit status>: a docker that lists nothing and ends so.
+docker_says() { printf '#!/bin/sh\nexit %s\n' "$1" >"$rig/docker/docker" && chmod +x "$rig/docker/docker"; }
+hosts_rig() { PATH="$rig/docker:$PATH" "$repo/scripts/hosts-rig.sh" "$1" "$rig"; }
+docker_says 1
+expect "a rig does not start on what is left of one" 2 'run down first$' hosts_rig up
+expect "down fails while Docker does not answer" 1 'keeps its record, so run down again$' hosts_rig down
+expect "and keeps the record of the run and of its owner" 0 '^sample-owner menagerie-test-sample sample-owner$' \
+  sh -c "cat '$rig/host-a/owner' '$rig/host-a/run' '$rig/owner' | xargs"
+docker_says 0
+expect "down removes the run once Docker answers" 0 '^removed run menagerie-test-sample$' hosts_rig down
+expect "and leaves no record" 0 '^$' sh -c "test ! -e '$rig/owner' && test ! -e '$rig/host-a/owner' && test ! -e '$rig/host-a/run'"
+
 # Toolchain versions named in several places agree, so a bump moves them all.
 go_version=$(sed -n 's/^go //p' "$repo/go.mod")
 node_version=$(cat "$repo/.node-version")

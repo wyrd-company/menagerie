@@ -64,13 +64,6 @@ export DOCKER_CONFIG
 printf '{}\n' >"$DOCKER_CONFIG/config.json"
 trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 
-owned() { # owned container|volume <name>: the object exists and carries this run's label
-  local labels=.Labels run
-  [ "$1" = container ] && labels=.Config.Labels
-  run=$(docker "$1" inspect --format "{{index $labels \"menagerie-test-run\"}}" "$2" 2>/dev/null) || return 1
-  [ "$run" = "$(cat "$state/run")" ]
-}
-
 dind_exec() { docker exec "$(cat "$state/run")-dind" docker -H tcp://127.0.0.1:2375 "$@"; }
 
 case "$cmd" in
@@ -159,10 +152,15 @@ case "$cmd" in
       echo "$state holds run $run of another invocation; leaving it"
       exit 0
     fi
-    for name in "$run-runner" "$run-dind"; do
-      if owned container "$name"; then docker rm -fv "$name" >/dev/null; fi
-    done
-    if owned volume "$run-work"; then docker volume rm "$run-work" >/dev/null; fi
+    # What carries this run's label is listed: a Docker that does not answer is an
+    # error then, and does not say that nothing is there. The record stays.
+    label="label=menagerie-test-run=$run"
+    { containers=$(docker ps -aq --filter "$label") && volumes=$(docker volume ls -q --filter "$label"); } || {
+      echo "Docker does not say what is left of run $run; $state keeps its record, so run down again" >&2
+      exit 1
+    }
+    for id in $containers; do docker rm -fv "$id" >/dev/null; done
+    for id in $volumes; do docker volume rm "$id" >/dev/null; done
     rm -f "$state/run" "$state/owner"
     echo "removed run $run"
     ;;

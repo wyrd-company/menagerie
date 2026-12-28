@@ -48,8 +48,9 @@ run_tests() { # run_tests <regexp>
 
 case "$cmd" in
   up)
+    # The owner is there from the first daemon on, so also after an up that failed.
+    [ ! -s "$scratch/owner" ] || { echo "$scratch holds a rig, or what is left of one that did not start; run down first" >&2; exit 2; }
     mkdir -p "$scratch/logs"
-    [ ! -s "$controller/run" ] || { echo "$scratch already holds a rig; run down first" >&2; exit 2; }
     od -An -N8 -tx1 /dev/urandom | tr -d ' \n' >"$scratch/owner"
     owner=$(cat "$scratch/owner")
     # What needs no daemon is made while they start and the image builds.
@@ -111,6 +112,8 @@ case "$cmd" in
     for state in "$controller" $(for host in $hosts; do echo "$scratch/$host"; done); do
       "$isolated" down "$state" "$(cat "$scratch/owner")"
     done
+    # Only now nothing is left: a down that failed is to be repeated.
+    rm -f "$scratch/owner"
     ;;
   *) sed -n '5,10p' "$0" >&2; exit 2 ;;
 esac
