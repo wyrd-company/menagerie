@@ -10,7 +10,8 @@ package main
 //     a host without workspaces: its configuration and one volume, and nothing else
 //   - an agent alone on the Engine of each peer (DIND_PEERS), with its own workspace root,
 //     Wyrwood agent and Wyrwood binding. The first host has its name from controller.name, the
-//     second from Docker Engine
+//     second from Docker Engine. All but the first reach the controller through a relay, a
+//     container beside the controller, so that a scenario can cut the connection
 //
 // What they need runs beside the controller: Pocket ID with a manager, Wyrwood's controller,
 // OpenBao, Xolotl, and an SSH Git host with a template and an empty backup repository, which
@@ -61,8 +62,9 @@ const (
 type rig struct {
 	// Site is the controller's origin, and Pocket the identity provider's.
 	Site, Pocket string
-	// PocketContainer and Controller are containers on the Engine of the runner.
-	PocketContainer, Controller string
+	// PocketContainer, Controller and Relay are containers on the Engine of the runner. The
+	// agents of all hosts but the first dial the controller through Relay.
+	PocketContainer, Controller, Relay string
 	// Template and BackupRepository are what a manager registers, with the credential Key, the
 	// SSH key that both hosts offer. Backups is the folder of the backup repository.
 	Template, BackupRepository, Key, Backups string
@@ -226,7 +228,11 @@ oidc:
 		t.Fatalf("the controller's log has no host key:\n%s", c.logs(time.Time{}))
 	}
 
-	out := rig{Site: site, Pocket: p.url, PocketContainer: p.id, Controller: c.id, Template: host.URL("workspace-kit.git"), BackupRepository: host.URL("backups.git"),
+	step("the relay to the controller")
+	relayPort := freePort(t)
+	relay := startRelay(t, p, fmt.Sprintf("nc -lk -s %s -p %d -e nc %[1]s %[3]d", at, relayPort, agentsPort))
+
+	out := rig{Relay: relay, Site: site, Pocket: p.url, PocketContainer: p.id, Controller: c.id, Template: host.URL("workspace-kit.git"), BackupRepository: host.URL("backups.git"),
 		Key: sshKeyCredential(gitKey), Backups: backups, OpenBao: w.baoAddr, OpenBaoToken: w.bao.Token()}
 	for i, name := range names {
 		step("the agent of " + name)
@@ -251,9 +257,9 @@ oidc:
 		on := w.onHost(docker, name, rigWork+"/etc/wyrwood")
 		h.Wyrwood = on.agent.id
 		provisioned := approveOperatorKey(t, on, "operator-"+name, at)
-		called := ""
+		called, dials := "", relayPort
 		if i == 0 {
-			called = "\n  name: " + name
+			called, dials = "\n  name: "+name, agentsPort
 		} else if given, err := docker.Info(ctx); err != nil || given.Name != name {
 			t.Fatalf("Docker Engine calls the host %q, not %s: %v", given.Name, name, err)
 		}
@@ -264,7 +270,7 @@ controller:
   host-key: %s%s
 auto-commit:
   every: %ds
-%s`, rigRoot, at, agentsPort, key[1], called, int(rigCommits.Seconds()), provisioned.config))
+%s`, rigRoot, at, dials, key[1], called, int(rigCommits.Seconds()), provisioned.config))
 		container := "menagerie-" + name
 		agent := runMenagerie(t, docker, image, container, []string{"SSH_AUTH_SOCK=/run/wyrwood/ssh-agent.sock"},
 			"/var/run/docker.sock:/var/run/docker.sock", rigRoot+":"+rigRoot, rigWork+"/etc/config.yml:/etc/menagerie/config.yml:ro",
@@ -294,6 +300,23 @@ path "transit/sign/sample-git" { capabilities = ["update"] }
 	ended, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	<-ended.Done()
+}
+
+// startRelay runs a command that relays connections, on the network of an Engine's host. It is its
+// container's only process, so to kill the container closes each connection at once.
+func startRelay(t *testing.T, p *pocketID, command string) (id string) {
+	t.Helper()
+	pull(t, p, wyrwoodAgentImage)
+	created, err := p.docker.ContainerCreate(context.Background(), &container.Config{Image: wyrwoodAgentImage, Cmd: strings.Fields(command), Labels: map[string]string{"menagerie-test": "relay"}},
+		&container.HostConfig{NetworkMode: "host"}, nil, nil, "rig-relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = p.docker.ContainerRemove(context.Background(), created.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
+	})
+	startContainer(t, p.docker, created.ID)
+	return created.ID
 }
 
 // runMenagerie makes a container of the image on an Engine's host network, with these mounts and

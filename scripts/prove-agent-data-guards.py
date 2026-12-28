@@ -84,6 +84,8 @@ MUTANTS = [
     ("also-while-docker-is-away", NAMES, "\tcase id != \"\" && r.WorkspaceID == id:\n", "\tcase id != \"\" && r.WorkspaceID == id && !r.Silent:\n", "TestACreateKeepsTheFolderThatItMade"),
     ("a-folder-that-someone-made-says-nothing-of-a-create", NAMES, "(from == held || from == creating && has(report, found, id) == itself) && x.host == on", "from != free && x.host == on", "TestWhatAFolderMadeByHandHasIsNotTheCreates"),
     ("but-the-one-that-it-made-does", NAMES, "(from == held || from == creating && has(report, found, id) == itself) && x.host == on", "from == held && x.host == on", "TestWhatAFolderMadeByHandHasIsNotTheCreates"),
+    ("the-log-says-where-a-dropped-workspace-backed-up", CONTROLLER + "/reports.go", 'case s.backups != "":', "case false:", "TestTheLogSaysWhereADroppedWorkspaceBackedUp"),
+    ("and-says-nothing-of-a-folder-that-is-gone", NAMES, "\t\t\tif from == held && there == another {\n", "\t\t\tif from == held {\n", "TestTheLogSaysWhereADroppedWorkspaceBackedUp"),
     ("the-host-is-told-that-it-is-being-created", ASSIGNED, "\t\tout.Role = agentprotocol.RoleCreating\n", "", "TestAFolderMadeByHandIsNotTheCreates"),
     ("a-create-nobody-can-send-is-stranded", SESSIONS, "\tc.strand(hello, host)\n", "", TABLE),
     ("a-create-of-another-process-is-not", REPORTS, " || create.Process != hello.ProcessID", "", TABLE),

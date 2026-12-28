@@ -41,6 +41,9 @@ const (
 	commitLimit = 4 * rigCommits
 	// seenLimit is how long the list of workspaces may take to show what happened on a host.
 	seenLimit = 30 * time.Second
+	// endLimit is how long the end of a job may take. It is far more than any takes, also on a
+	// slow machine, so only a job whose end never comes reaches it.
+	endLimit = 4 * time.Minute
 )
 
 // site is the rig, as a manager uses it.
@@ -553,9 +556,34 @@ func (s *site) stopsController() (start func()) {
 	}
 }
 
+// cuts ends the connection of the second host's agent, as a network that fails does: neither side is
+// stopped, and the agent cannot dial. What it returns gives the network back and waits until the
+// host is. A test that fails before that leaves the network as it was too.
+func (s *site) cuts(h rigHost) (restored func()) {
+	s.Helper()
+	if h.Name != s.Hosts[1].Name {
+		s.Fatalf("%s does not reach the controller through the relay", h.Name)
+	}
+	if err := s.docker.ContainerKill(context.Background(), s.Relay, "KILL"); err != nil {
+		s.Fatal(err)
+	}
+	s.Cleanup(func() {
+		// A relay that runs is left as it is.
+		if err := s.docker.ContainerStart(context.Background(), s.Relay, container.StartOptions{}); err != nil {
+			s.Errorf("the relay does not start again: %v", err)
+		}
+	})
+	return func() {
+		s.Helper()
+		startContainer(s.T, s.docker, s.Relay)
+		s.connected(h)
+	}
+}
+
 // TestHostsReturn stops the controller while a rebuild runs on each host. One ends while the
 // controller is away, and the other once it is back. The controller then has each job with its
-// whole console and its end.
+// whole console and its end. So it has the job of a rebuild that goes on while only the connection
+// of its host is cut, and neither side has stopped.
 func TestHostsReturn(t *testing.T) {
 	s := openRig(t)
 	s.ready()
@@ -582,6 +610,43 @@ func TestHostsReturn(t *testing.T) {
 	})
 	start()
 	release(second)
+
+	name := "on-" + second.Name
+	if snap := waitJob(t, s.browser, s.Site, ids[second.Name]); snap.State != jobs.Succeeded {
+		t.Fatalf("the rebuild of %s ended %s: %+v", name, snap.State, snap.Error)
+	}
+	job := func(id string) (snap jobs.Snapshot) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(s.ask(http.MethodGet, "/api/jobs/"+id, "", http.StatusOK)), &snap); err != nil {
+			t.Fatal(err)
+		}
+		return snap
+	}
+	s.writes(second, name, "hold", "")
+	cut := s.begins("rebuild", name)
+	s.prints(cut, "initialize")
+	before, _ = s.container(second, name)
+	restored := s.cuts(second)
+	within(t, connectLimit, second.Name+" is away", func() bool { enrolled, _ := s.hosts(); return !enrolled[second.Name].Connected })
+	release(second)
+	within(t, endLimit, "the rebuild on "+second.Name+" goes on without the connection", func() bool {
+		id, state := s.container(second, name)
+		return id != "" && id != before && state == "running"
+	})
+	if known := job(cut); known.State != jobs.Running {
+		t.Errorf("while its host is away the job is %s: %+v", known.State, known.Error)
+	}
+	if enrolled, _ := s.hosts(); !enrolled[first.Name].Connected || enrolled[second.Name].Connected {
+		t.Errorf("while the connection of %s is cut the hosts are %+v", second.Name, enrolled)
+	}
+	restored()
+	// It can still run the command that follows the start of its container.
+	within(t, endLimit, "the controller has the end of the job that ran across the cut", func() bool { return job(cut).FinishedAt != nil })
+	if snap := job(cut); snap.State != jobs.Succeeded {
+		t.Errorf("the rebuild across the cut ended %s: %+v", snap.State, snap.Error)
+	}
+	s.wholeConsole(cut, "initialize", "go on", "check-credentials: the Xolotl key reads through vault.sock, and ssh-agent.sock signs.")
+
 	s.eachHost("each job ended with its whole console", func(s *site, h rigHost, name string) {
 		if snap := waitJob(s.T, s.browser, s.Site, ids[h.Name]); snap.State != jobs.Succeeded {
 			s.Fatalf("the rebuild of %s ended %s: %+v", name, snap.State, snap.Error)

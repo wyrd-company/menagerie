@@ -115,6 +115,9 @@ type settled struct {
 	// that the controller took its selection from its binding.
 	discovered string
 	taken      bool
+	// dropped is the host that has ended the workspace that had the name, and has another
+	// folder of it, "" for none. backups is the repository that the workspace had, by its name.
+	dropped, backups string
 }
 
 // settle has something happen to a name, in the transaction in which it does. It is
@@ -147,8 +150,16 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 		if err != nil {
 			return out, err
 		}
-		switch to := from.after(x.of(on, create), has(report, found, id)); {
+		there := has(report, found, id)
+		switch to := from.after(x.of(on, create), there); {
 		case to == free:
+			if from == held && there == another {
+				had, _, err := tx.WorkspaceBackupRepository(name)
+				if err != nil {
+					return out, err
+				}
+				out.dropped, out.backups = on, had.Name
+			}
 			if err := tx.RemoveWorkspace(name); err != nil {
 				return out, err
 			}

@@ -314,15 +314,31 @@ func TestTheRootThatAStartReadsIsTheAgents(t *testing.T) {
 }
 
 // away puts an empty folder in the place of the workspace root, and returns what brings it back.
-func away(h *host) (back func()) {
+func away(h *host) (back func()) { h.t.Helper(); return replaced(h, false) }
+
+// replaced is away, and with docker the folder has in it what Docker makes when it starts the
+// containers of the workspaces again: a folder for each source of a bind mount, which is a
+// workspace's or a .git in it.
+func replaced(h *host, docker bool) (back func()) {
 	h.t.Helper()
 	root := h.root.Path()
 	if err := errors.Join(os.Rename(root, root+".away"), os.Mkdir(root, 0o755)); err != nil {
 		h.t.Fatal(err)
 	}
+	if docker {
+		made, err := os.ReadDir(root + ".away")
+		if err != nil || len(made) == 0 {
+			h.t.Fatalf("no workspace has a container that Docker starts: %v", err)
+		}
+		for i, e := range made {
+			if err := os.MkdirAll(filepath.Join(root, e.Name(), []string{".git", ""}[i%2]), 0o755); err != nil {
+				h.t.Fatal(err)
+			}
+		}
+	}
 	return func() {
 		h.t.Helper()
-		if err := errors.Join(os.Remove(root), os.Rename(root+".away", root)); err != nil {
+		if err := errors.Join(os.RemoveAll(root), os.Rename(root+".away", root)); err != nil {
 			h.t.Fatal(err)
 		}
 	}
@@ -386,10 +402,16 @@ func TestTheRootCanGoAtEachStepOfAnImport(t *testing.T) {
 }
 
 // TestAStartWithoutTheHostsRootConcludesNothing starts with an empty folder in the place of the
-// workspace root. A start that has to read the workspaces stops, and changes nothing. One that
+// workspace root, and with one in which Docker has made the sources of bind mounts. A start that has to read the workspaces stops, and changes nothing. One that
 // has not goes on, and the agent knows the folders by then. With the root back each is as it
 // would have been.
 func TestAStartWithoutTheHostsRootConcludesNothing(t *testing.T) {
+	for name, docker := range map[string]bool{"an empty folder": false, "folders of Docker's": true} {
+		t.Run(name, func(t *testing.T) { startsWithoutTheRoot(t, docker) })
+	}
+}
+
+func startsWithoutTheRoot(t *testing.T, docker bool) {
 	t.Run("0.6.2, with every import done", func(t *testing.T) {
 		h := released(t, "0.6.2-states")
 		want := before(t, h.controller())
@@ -401,13 +423,13 @@ func TestAStartWithoutTheHostsRootConcludesNothing(t *testing.T) {
 		}
 		slices.Sort(names)
 		h.folders(names...)
-		back := away(h)
+		back := replaced(h, docker)
 		d := h.started("")
 		if known, err := d.held.Known(t.Context()); err != nil || !slices.Equal(known.Folders, names) {
 			t.Errorf("the agent knows the folders %v, %v", known.Folders, err)
 		}
 		if _, err := d.held.See(t.Context(), h.root); !errors.As(err, new(*workspace.Unusable)) {
-			t.Errorf("the empty folder is taken for the root: %v", err)
+			t.Errorf("the other folder is taken for the root: %v", err)
 		}
 		if err := d.close(); err != nil {
 			t.Fatal(err)
@@ -442,7 +464,7 @@ func TestAStartWithoutTheHostsRootConcludesNothing(t *testing.T) {
 					h.folders(name)
 				}
 			}
-			back := away(h)
+			back := replaced(h, docker)
 			if _, err := h.start(""); !errors.As(err, new(*workspace.Unusable)) || !strings.Contains(err.Error(), "nothing was changed") {
 				t.Errorf("the start came to %v", err)
 			}
@@ -458,7 +480,7 @@ func TestAStartWithoutTheHostsRootConcludesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.removeAgent()
-		back := away(h)
+		back := replaced(h, docker)
 		if _, err := h.start(sampleAgent); !errors.As(err, new(*workspace.Unusable)) {
 			t.Errorf("the start came to %v", err)
 		}
@@ -475,7 +497,7 @@ func TestAStartWithoutTheHostsRootConcludesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.removes(h.controller())
-		back := away(h)
+		back := replaced(h, docker)
 		if _, err := h.start(sampleAgent); !errors.As(err, new(*workspace.Unusable)) {
 			t.Errorf("the start came to %v", err)
 		}
