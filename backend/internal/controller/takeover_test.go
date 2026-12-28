@@ -1,6 +1,7 @@
 package controller_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -674,8 +675,11 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 		o := r.joins("site-b", agentprotocol.TakeOver{Workspaces: []agentprotocol.OfferedWorkspace{offered("alpha"), offered("beta")}})
 		refused := func(command controller.Command) {
 			r.Helper()
+			// One that is sent waits for its answer.
+			ctx, stop := context.WithTimeout(r.Context(), time.Minute)
+			defer stop()
 			var refusal *agentprotocol.Error
-			if _, err := r.hosts.Start(r.Context(), command); !errors.As(err, &refusal) || refusal.Kind != controller.KindTakeoverWaiting {
+			if _, err := r.hosts.Start(ctx, command); !errors.As(err, &refusal) || refusal.Kind != controller.KindTakeoverWaiting {
 				r.Errorf("a %s of %s gives %v", command.Operation, command.Workspace, err)
 			}
 		}
@@ -688,13 +692,13 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 		if prepared {
 			r.Error("something is stored for a command that nobody sends")
 		}
-		applied := make(chan error, 1)
-		go func() { _, err := r.hosts.ApplyPolicies(r.Context(), "known"); applied <- err }()
-		synctest.Wait()
-		o.idle()
-		if len(applied) != 0 {
-			r.Errorf("the policies are decided: %v", <-applied)
+		// Policies are queued, as for a host that is away, and whoever saves them does not wait.
+		ctx, stop := context.WithTimeout(r.Context(), time.Minute)
+		defer stop()
+		if job, err := r.hosts.ApplyPolicies(ctx, "known"); job != nil || err != nil {
+			r.Errorf("the policies are decided: %v, %v", job, err)
 		}
+		o.idle()
 
 		// What it says of its folders is not recorded, an inventory and a report.
 		has := []agentprotocol.ReportedWorkspace{{Workspace: "beta", State: agentprotocol.StateRunning}, {Workspace: "stray", State: agentprotocol.StateRunning}}
@@ -737,9 +741,6 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 			a.with(agentprotocol.StartJobResult{JobID: command.JobID}, nil)
 			o.tells(command.JobID, "known", "apply-policies", 1, "state", running)
 			synctest.Wait()
-		}
-		if err := <-applied; err != nil {
-			r.Error(err)
 		}
 		if err := o.session.Send(r.Context(), agentprotocol.Inventory{Host: o.hello.Host, Workspaces: has}); err != nil {
 			r.Fatal(err)
@@ -977,6 +978,154 @@ func TestWhatWasOfTheWorkspaceBeforeEndsWithIt(t *testing.T) {
 		var refusal *agentprotocol.Error
 		if _, err := o.records(agentprotocol.RecordBackupRepository{JobID: ran, Workspace: "alpha", WorkspaceID: old, RepositoryID: "own", URL: ownURL}); !errors.As(err, &refusal) || refusal.Kind != "workspace-not-found" {
 			r.Errorf("a record for the workspace that went gives %v", err)
+		}
+	})
+}
+
+// TestAConfirmationIsOfOneOffer has a manager confirm an offer that waits for something else too, and
+// the install make another one, as after a return to its earlier release. A manager is asked again.
+func TestAConfirmationIsOfOneOffer(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		r.on("site-c", "alpha")
+		r.changes(registers(store.Template{Name: "Kit", Address: "gh:example-org/kit", Source: kitSource, Credential: store.Credential{App: "lacking"}, CurrentVersion: "1.0.0", CurrentTag: "1.0.0"}))
+		o := r.joins("site-b", agentprotocol.TakeOver{Templates: []agentprotocol.OfferedTemplate{kit()}, Workspaces: []agentprotocol.OfferedWorkspace{offered("alpha")}})
+		o.confirms("alpha")
+		if now := o.takeover(); now == nil || !now.IsConfirmed {
+			r.Fatalf("it is not confirmed: %+v", now)
+		}
+		o.offer.OfferID = agentprotocol.NewID()
+		o.makes()
+		if now := o.takeover(); now == nil || now.IsConfirmed || now.Offer != o.offer.OfferID {
+			r.Errorf("another offer is confirmed: %+v", now)
+		}
+	})
+}
+
+// removal asks for the removal of the folder alpha of a host.
+func (r *rig) removal(host string) (hears chan error) {
+	hears = make(chan error, 1)
+	go func() {
+		_, err := r.hosts.Start(r.Context(), controller.Command{Workspace: "alpha", Host: host, Operation: agentprotocol.OperationRemoveCopy, Prepare: func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
+			_, err := controller.Copy(tx, asked.Host, "alpha")
+			return agentprotocol.RemoveCopyParameters{Volumes: []string{}}, err
+		}})
+		hears <- err
+	}()
+	synctest.Wait()
+	return hears
+}
+
+// TestARemovalIsSentOnlyWhileTheNameIsAnothers has the command to remove a folder whose name another
+// host has be sent once more, because its answer was lost, after something has changed. It is sent
+// only while there still is such a folder.
+func TestARemovalIsSentOnlyWhileTheNameIsAnothers(t *testing.T) {
+	folder := agentprotocol.ReportedWorkspace{Workspace: "alpha", State: agentprotocol.StateRunning, BoundNames: []string{}, Values: map[string]string{}}
+	for name, c := range map[string]struct {
+		change func(*store.Tx) error
+		sent   bool
+	}{
+		"nothing changed": {func(*store.Tx) error { return nil }, true},
+		"the other host has another": {func(tx *store.Tx) error {
+			return errors.Join(tx.RemoveWorkspace("alpha"), tx.AddWorkspace("alpha", "site-c"))
+		}, false},
+		"nobody has the name": {func(tx *store.Tx) error { return tx.RemoveWorkspace("alpha") }, false},
+		"the host has the name": {func(tx *store.Tx) error {
+			return errors.Join(tx.RemoveWorkspace("alpha"), tx.AddWorkspace("alpha", "site-b"))
+		}, false},
+		"the host has no such folder": {func(tx *store.Tx) error { return tx.RemoveReport("site-b", "alpha") }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				r.on("site-c", "alpha")
+				p := r.peerOn("site-b")
+				if err := p.session.Send(r.Context(), agentprotocol.Inventory{Host: p.hello.Host, Workspaces: []agentprotocol.ReportedWorkspace{folder}}); err != nil {
+					r.Fatal(err)
+				}
+				synctest.Wait()
+				hears := r.removal("site-b")
+				command, _ := next[agentprotocol.StartJob](p)
+				var holder string
+				r.changes(func(tx *store.Tx) (err error) { holder, err = tx.WorkspaceID("alpha"); return err })
+				if a := command.Assignment; a.Workspace != "alpha" || a.WorkspaceID != holder || a.Role != agentprotocol.RoleOldCopy || a.Template != nil || a.BackupRepository != nil {
+					r.Errorf("the host is told %+v", a)
+				}
+				p.cut()
+				r.changes(c.change)
+				p.returns()
+				if !c.sent {
+					p.idle()
+					if err := <-hears; err == nil {
+						r.Error("the removal is said to run")
+					}
+					return
+				}
+				again, a := next[agentprotocol.StartJob](p)
+				if again.JobID != command.JobID || again.Assignment.WorkspaceID != holder {
+					r.Errorf("the host is told %+v", again)
+				}
+				a.with(agentprotocol.StartJobResult{JobID: again.JobID}, nil)
+				p.tells(again.JobID, "alpha", "remove-copy", 1, "state", running)
+				if err := <-hears; err != nil {
+					r.Error(err)
+				}
+				// A controller that starts again hears of the job by its host. It is none of the
+				// workspace that has the name.
+				r.stopController()
+				r.startController()
+				p.network.Reach(r.hosts)
+				p.quiet = true
+				p.returns(agentprotocol.Job{JobID: again.JobID, Workspace: "alpha", Operation: "remove-copy", LastEventID: 1})
+				p.tells(again.JobID, "alpha", "remove-copy", 1, "state", running)
+				p.tells(again.JobID, "alpha", "remove-copy", 2, "result", result("succeeded", ""))
+				synctest.Wait()
+				if job, ok := r.hosts.Get(again.JobID); !ok || job.Snapshot().LastEventID != 2 {
+					r.Error("the job is not shown after the controller restarted")
+				}
+			})
+		})
+	}
+	t.Run("a job of the workspace that has the name is not the host's to tell", func(t *testing.T) {
+		amongPeers(t, func(r *rig) {
+			r.on("site-c", "alpha")
+			p := r.peerOn("site-b")
+			id := agentprotocol.NewID()
+			p.tells(id, "alpha", "commit", 1, "state", running)
+			if _, ok := r.hosts.Get(id); ok {
+				r.Error("a host tells of a job on another's workspace")
+			}
+		})
+	})
+}
+
+// TestPoliciesThatJoinAreAppliedAlsoTheSecondTime has an install join, go back, and join again while
+// a manager requires another policy here. The controller has had an inventory of the host by then.
+func TestPoliciesThatJoinAreAppliedAlsoTheSecondTime(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		brings := agentprotocol.TakeOver{Workspaces: []agentprotocol.OfferedWorkspace{offered("alpha")}}
+		at := func(revision int64) agentprotocol.ReportedWorkspace {
+			id := idOf("brought alpha")
+			return agentprotocol.ReportedWorkspace{Workspace: "alpha", WorkspaceID: &id, State: agentprotocol.StateRunning, BoundNames: []string{"box"}, Values: map[string]string{}, AppliedRevision: &revision}
+		}
+		o := r.joins("site-b", brings)
+		says := func() {
+			r.Helper()
+			if err := o.session.Send(r.Context(), agentprotocol.Inventory{Host: o.hello.Host, Workspaces: []agentprotocol.ReportedWorkspace{at(4)}}); err != nil {
+				r.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		o.taken()
+		says()
+		o.idle() // Its binding has the selection that it brought.
+		r.changes(func(tx *store.Tx) error {
+			return errors.Join(tx.RemoveWorkspace("alpha"), tx.TakePolicySettings(store.PolicySettings{Required: []string{"base"}, Groups: []store.PolicyGroup{}, Revision: 1}))
+		})
+		o.offer.OfferID = agentprotocol.NewID()
+		o.makes()
+		o.taken()
+		says()
+		if command, _ := next[agentprotocol.StartJob](o.peer); command.Operation != agentprotocol.OperationApplyPolicies || !slices.Equal(command.Assignment.Policies, []string{"base"}) {
+			r.Errorf("the host is asked for %+v", command)
 		}
 	})
 }

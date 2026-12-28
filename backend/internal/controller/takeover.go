@@ -219,6 +219,9 @@ func (c *Controller) takeOver(ctx context.Context, s *agentsession.Session, p ag
 				c.opts.Logf("menagerie: host %s was taken over at %s, and hears so once more", host, now.At.Format(time.RFC3339))
 			} else {
 				c.opts.Logf("menagerie: took over from host %s: %s", host, now.Report)
+				// The host can have been here before. Its next inventory is the first of these
+				// workspaces, and applies the policies that joined.
+				c.reports.forget(host)
 			}
 			is.joins()
 			return answered(*now.Report), nil

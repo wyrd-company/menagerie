@@ -226,7 +226,7 @@ func (e *elsewhere) starts() {
 
 func (e *elsewhere) eventually(what string, is func() bool) {
 	e.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			e.Fatalf("this has not happened: %s", what)
 		}
@@ -627,7 +627,7 @@ func TestATakeoverStoppedAtAnyStepCompletes(t *testing.T) {
 				if e.settled() {
 					before = e.takeover()
 				}
-				h.joins(e, "")
+				next := h.joins(e, "")
 				if before == nil && e.takeover() == nil && len(e.enrolled()) == 0 {
 					e.approves()
 				}
@@ -648,6 +648,10 @@ func TestATakeoverStoppedAtAnyStepCompletes(t *testing.T) {
 				}
 				e.eventually("the folder of the unfinished create is found", func() bool { return e.of("creating") == called })
 				e.unbacked("creating")
+				// Once the answer is stored the agent is one as any other.
+				if hands := strings.Contains(next.says(), "hands something over: true"); hands != (strings.HasSuffix(row[1], "no offer") && row[0] != "after the last step" || strings.HasSuffix(row[1], "an open offer")) {
+					t.Errorf("the next process hands something over: %t", hands)
+				}
 				e.joined(h, was, *now.Report, taken...)
 			})
 		}
@@ -964,5 +968,48 @@ func TestAnInstallThatIsSplitByACopyIsTheSame(t *testing.T) {
 	e.stops()
 	if _, _, err := Run(t.Context(), Options{Controller: e.path(), Agent: filepath.Join(dir, "agent.db"), Runtime: h, Workspaces: h.root, Records: h.records, Logf: t.Logf}); err == nil || !strings.Contains(err.Error(), "the host crane has an agent of its own") {
 		t.Errorf("a start with both roles comes to %v", err)
+	}
+}
+
+// TestACreateThatMadeItsFolderIsHandedOver has an install with both roles stop after a create had
+// made its folder, and before the controller there heard of the end. The folder is the workspace.
+func TestACreateThatMadeItsFolderIsHandedOver(t *testing.T) {
+	h := both(t)
+	d := h.started("")
+	h.folders("fresh")
+	var id string
+	if err := errors.Join(d.decided.Update(t.Context(), func(tx *store.Tx) (err error) {
+		if err := tx.BeginCreate(store.Create{Workspace: "fresh", Host: "crane", Job: "job", Process: "process"}, "kit", "backups"); err != nil {
+			return err
+		}
+		id, err = tx.WorkspaceID("fresh")
+		return err
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// As the create leaves it once it has made the folder.
+	if err := errors.Join(d.held.Update(t.Context(), func(tx *agentstore.Tx) error {
+		if err := tx.HasFolder("fresh"); err != nil {
+			return err
+		}
+		_, err := tx.Take("fresh", id, agentprotocol.RoleActive)
+		return err
+	}), d.close()); err != nil {
+		t.Fatal(err)
+	}
+	held, offer, err := h.becomesAgent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	roles := map[string]string{}
+	for _, w := range offer.Offer.Workspaces {
+		roles[w.Assignment.Workspace] = w.Assignment.Role
+	}
+	if roles["fresh"] != agentprotocol.RoleActive || roles["creating"] != agentprotocol.RoleCreating {
+		t.Errorf("the roles are %v", roles)
+	}
+	if a, err := held.BackedUp(t.Context(), "fresh"); err != nil || a.BackupRepository == nil {
+		t.Errorf("fresh is backed up as %+v, %v", a, err)
 	}
 }

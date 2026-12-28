@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -88,6 +89,12 @@ func (s *site) installs(h rigHost) *install {
 	port := freePort(s.T)
 	i.origin = fmt.Sprintf("http://localhost:%d", port)
 	forwards(s.T, port, s.address(h))
+	// The identity provider is at localhost for everybody, so on the host its port leads to where it is.
+	at, err := url.Parse(s.Pocket)
+	if err != nil {
+		s.Fatal(err)
+	}
+	(&imageContainer{t: s.T, docker: docker, id: h.Wyrwood}).mustExec("sh", "-c", fmt.Sprintf("nc -z 127.0.0.1 %[1]s || { nc -lk -s 127.0.0.1 -p %[1]s -e nc %[2]s %[1]s >/dev/null 2>&1 & }", at.Port(), ownAddress(s.T)))
 	client := s.pocket().admin(http.MethodPost, "/clients", map[string]any{"name": "Menagerie on " + h.Name, "callbackURLs": []string{i.origin + auth.CallbackPath}, "isPublic": true, "pkceEnabled": true})
 	agent, err := os.ReadFile(h.here(rigWork + "/etc/config.yml"))
 	if err != nil {
@@ -99,11 +106,23 @@ func (s *site) installs(h rigHost) *install {
 	}
 	writeTo(s.T, h.Peer, "etc/install.yml", named.ReplaceAllString(string(agent), fmt.Sprintf("listen: 0.0.0.0:%d\noidc:\n  issuer: %s\n  client-id: %s\n  redirect-url: %s\n", port, s.Pocket, client["id"], i.origin+auth.CallbackPath)))
 	writeTo(s.T, h.Peer, "etc/joined.yml", string(agent))
+	s.Cleanup(func() {
+		if s.Failed() {
+			s.Logf("the log of the install on %s:\n%s", h.Name, i.own.logs(time.Time{}))
+		}
+	})
 	i.runs(lastRelease, i.both)
-	i.own.site = i.origin
 	i.own.waitReady(0)
 	i.signsIn()
 	return i
+}
+
+// approves has a manager approve the key of the install that is an agent now.
+func (i *install) approves() {
+	i.Helper()
+	h := i.h
+	h.Agent = i.own.id
+	i.approve(h)
 }
 
 // pocket is the identity provider, with its administrator's key.
@@ -175,7 +194,7 @@ func (i *install) runs(ref, config string) {
 			i.Fatal(err)
 		}
 	}
-	created, err := docker.ContainerCreate(ctx, &container.Config{Image: ref, Env: []string{"SSH_AUTH_SOCK=/run/wyrwood/ssh-agent.sock"}, Labels: map[string]string{"menagerie-test": "image"}},
+	created, err := docker.ContainerCreate(ctx, &container.Config{Image: ref, Env: []string{"SSH_AUTH_SOCK=/run/wyrwood/ssh-agent.sock", "MENAGERIE_HEALTH_URL=" + i.origin + "/healthz"}, Labels: map[string]string{"menagerie-test": "image"}},
 		&container.HostConfig{NetworkMode: "host", RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}, Binds: []string{
 			"/var/run/docker.sock:/var/run/docker.sock", rigRoot + ":" + rigRoot, config + ":/etc/menagerie/config.yml:ro",
 			rigWork + "/etc/known_hosts:/etc/ssh/ssh_known_hosts:ro", wyrwoodConsumers + "/" + i.name + ":/run/wyrwood", installVolume + ":/var/lib/menagerie"}}, nil, nil, i.name)
@@ -467,7 +486,7 @@ func TestHostsTakeOver(t *testing.T) {
 	first.backsUp("harbour", "before the approval")
 	first.killed()
 	first.backsUp("shared", "still before the approval, by another process")
-	s.approve(first.h)
+	first.approves()
 	report := first.awaits("done")
 	if !slices.Equal(report.Workspaces, []string{"harbour", "shared"}) || len(report.NameTaken)+len(report.Replaced)+len(report.UnfinishedCreates)+len(report.Templates)+len(report.BackupRepositories) != 0 {
 		t.Errorf("the report of the first install is %+v", report)
@@ -494,7 +513,7 @@ func TestHostsTakeOver(t *testing.T) {
 	second.worksInOne("shared")
 	before, was = second.runningOf("orchard", "shared"), second.decided()
 	second.runs(s.testedImage(), second.alone)
-	s.approve(second.h)
+	second.approves()
 	waits := second.awaits("waiting")
 	if !slices.Equal(waits.Brings.Workspaces, []string{"orchard", "shared"}) || len(waits.NameTaken) != 1 || waits.NameTaken[0].Name != "shared" || waits.NameTaken[0].Host != first.h.Name || waits.Confirmed {
 		t.Fatalf("the second install waits for %+v", waits)

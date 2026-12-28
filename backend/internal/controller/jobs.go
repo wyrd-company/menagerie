@@ -113,14 +113,21 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
 		return job
 	}
-	if p := c.on(host); command.Queued && p != nil {
+	p := c.on(host)
+	if p != nil && !p.hasJoined() {
+		refusal := waits(host)
+		if command.Queued {
+			// It is tried again once the host was taken over, as when it is back.
+			refusal = ErrOffline
+		}
+		c.happen(job, happened{h: cannotBeSent, refusal: refusal})
+		return job
+	}
+	if command.Queued && p != nil {
 		select {
 		case <-p.assigned:
 		case <-c.ctx.Done():
 		}
-	} else if p != nil && !p.hasJoined() {
-		c.happen(job, happened{h: cannotBeSent, refusal: waits(host)})
-		return job
 	}
 	job.process, job.session, job.parameters = s.Hello().ProcessID, s, agentprotocol.NoParameters{}
 	if command.Prepare != nil {

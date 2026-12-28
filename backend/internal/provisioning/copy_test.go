@@ -105,6 +105,10 @@ func TestARemovalOfACopyThatStoppedCanBeRepeated(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(at, "work.txt")); err != nil {
 				t.Errorf("the work is gone by a step before the last: %v", err)
 			}
+			// That this folder goes was decided and stored before the first step.
+			if removing, err := h.data.Removing(t.Context(), "sample"); err != nil || removing != idOf(t, at) {
+				t.Errorf("the data say that %q is being removed, %v", removing, err)
+			}
 			h.failOn, h.calls = map[string]error{}, nil
 			if err := h.removesCopy(s, at); err != nil {
 				t.Fatal(err)

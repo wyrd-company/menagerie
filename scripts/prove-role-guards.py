@@ -52,8 +52,8 @@ MUTANTS = [
     ("the-port-is-22", ROLES, '"22")', '"8022")', "TestParseController"),
     # The data of a role that a process does not have.
     ("a-controller-alone-divides-nothing", STARTS, "\tcase stage == store.NotDivided:\n", "\tcase false && stage == store.NotDivided:\n", LEFT),
-    ("an-agent-alone-drops-no-registrations", STARTS, "\tif err != nil || stage == store.Missing {\n", "\tif err != nil || stage != store.NotDivided {\n", LEFT),
-    ("nor-those-of-an-earlier-release", STARTS, "\tif err != nil || stage == store.Missing {\n", "\tif err != nil || stage != store.IsDivided {\n", LEFT),
+    ("an-agent-alone-drops-no-registrations", STARTS, "\tif stage == store.Missing {\n", "\tif stage != store.NotDivided {\n", LEFT),
+    ("nor-those-of-an-earlier-release", STARTS, "\tif stage == store.Missing {\n", "\tif stage != store.IsDivided {\n", LEFT),
     ("what-a-division-left-is-put-in-place", STARTS, "\tif whole {\n", "\tif false && whole {\n", DIVISION),
     ("unless-it-cannot-be-read", STARTS, "\twhole, err := agentstore.Whole(unfinished)\n\tif err != nil {\n", "\twhole, err := agentstore.Whole(unfinished)\n\tif false && err != nil {\n", DIVISION),
     ("an-agent-alone-is-told-nothing", STARTS, "return OpenAgent(ctx, o, nil)", "return OpenAgent(ctx, o, []string{})", DIVISION),
@@ -83,7 +83,7 @@ MUTANTS = [
     ("its-wyrwood-decides-the-name", SELECTION, "provisions := granted || ", "provisions := false && granted || ", WYRWOOD),
     ("also-while-that-is-silent", SELECTION, 'refused.Kind == "wyrwood-unavailable"; provisions', 'false && refused.Kind == "wyrwood-unavailable"; provisions', "TestCreatePolicyRefusalsHappenBeforeAJob"),
     ("a-manager-is-told-on-which-host", SELECTION, 'is.Name; is.Own {', 'is.Name; is.Own || true {', WYRWOOD),
-    ("no-other-operation-takes-one", API + "/api.go", '\tif req.Host != "" && req.Operation', '\tif false && req.Host != "" && req.Operation', CREATE),
+    ("no-other-operation-takes-one", API + "/api.go", '\tif req.Host != "" && req.Operation != agentprotocol.OperationCreate &&', '\tif false && req.Host != "" && req.Operation != agentprotocol.OperationCreate &&', CREATE),
 ]
 
 

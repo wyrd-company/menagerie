@@ -113,11 +113,6 @@ func (o Options) offer(ctx context.Context, decided *store.Store, held *agentsto
 		assignments = nil
 		for i := range out.Workspaces {
 			a := &out.Workspaces[i].Assignment
-			named, err := tx.Named(a.Workspace)
-			if err != nil {
-				return err
-			}
-			*a = named.With(*a)
 			// A create that made its folder, and of whose end nobody heard, made the workspace.
 			if folder, err := tx.Folder(a.Workspace); err != nil {
 				return err
