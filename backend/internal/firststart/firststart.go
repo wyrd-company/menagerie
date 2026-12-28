@@ -724,11 +724,12 @@ func (o Options) importBackups(ctx context.Context, data *store.Undivided, folde
 }
 
 // importAnew takes over the configuration's workspace-repository into a controller's database
-// that was made anew. Each workspace folder first gets its workspace, for whose selection
-// its agent reads the binding when it holds a name for it.
+// that was made anew. Each workspace folder first gets its workspace, which is the one that its
+// agent knows it as, and for whose selection its agent reads the binding when it holds a name
+// for it.
 func (o Options) importAnew(ctx context.Context, decided *store.Store, held *agentstore.Store) error {
 	var folders []string
-	var bound map[string]bool
+	var known map[string]agentstore.Holding
 	return backuprepos.Import(func(id int, fn func(*store.Tx) error) (bool, error) {
 		if lacks, err := decided.Lacks(ctx, id); err != nil || !lacks {
 			return false, err
@@ -738,30 +739,28 @@ func (o Options) importAnew(ctx context.Context, decided *store.Store, held *age
 			return false, err
 		}
 		if o.WorkspaceRepository != "" {
-			known, err := held.Known(ctx)
+			root, err := held.Known(ctx)
 			if err != nil {
 				return false, err
 			}
-			seen, err := o.see(known)
+			seen, err := o.see(root)
 			if err != nil {
 				return false, err
 			}
 			folders = seen.names
-			bound = map[string]bool{}
+			known = map[string]agentstore.Holding{}
 			for _, name := range folders {
-				has, err := held.Held(ctx, name)
-				if err != nil {
+				if known[name], err = held.Holding(ctx, name); err != nil {
 					return false, err
 				}
-				bound[name] = len(has.Names) > 0
 			}
 		}
 		return decided.Import(ctx, id, func(tx *store.Tx) error {
 			for _, name := range folders {
-				if err := tx.AddWorkspace(name, own); err != nil {
+				if err := tx.AddFoundWorkspace(name, own, known[name].Folder.ID); err != nil {
 					return err
 				}
-				if bound[name] {
+				if len(known[name].Held.Names) > 0 {
 					if err := tx.LackSelection(name); err != nil {
 						return err
 					}

@@ -19,6 +19,18 @@ func (t *Tx) AddWorkspace(name, host string) error {
 	return err
 }
 
+// AddFoundWorkspace gives a workspace that its host has already its data, unless a host has the
+// name. It keeps the ID by which the host knows it, so that this database and any other that has
+// the workspace mean the same one. An ID that a workspace has here is not the host's to give: the
+// one that is found gets a new one then, as it does for "", which is that of a folder of which its
+// host does not know the workspace.
+func (t *Tx) AddFoundWorkspace(name, host, id string) error {
+	_, err := t.exec(`INSERT INTO workspaces (name, host, id) SELECT ?1, ?2,
+		CASE WHEN ?3 = '' OR EXISTS (SELECT 1 FROM workspaces WHERE id = ?3) THEN lower(hex(randomblob(16))) ELSE ?3 END
+		WHERE true ON CONFLICT (name) DO NOTHING`, name, host, id)
+	return err
+}
+
 // Exists says that a host has a workspace of that name, one being created included.
 func (t *Tx) Exists(name string) (bool, error) {
 	host, err := t.Host(name)
