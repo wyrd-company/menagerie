@@ -58,6 +58,16 @@ func TestImageRoles(t *testing.T) {
 		if logs := o.logs(time.Time{}); !strings.Contains(logs, says) {
 			t.Errorf("the log lacks %q:\n%s", says, logs)
 		}
+		// It is healthy only while each service of its roles answers.
+		for _, silent := range map[string][]string{
+			"both.yml":       {"MENAGERIE_HEALTH_URL=http://127.0.0.1:1/healthz", "MENAGERIE_TEMPLATE_SOCKET=/run/menagerie/absent.sock"},
+			"controller.yml": {"MENAGERIE_HEALTH_URL=http://127.0.0.1:1/healthz"},
+			"agent.yml":      {"MENAGERIE_HOOK_RUNNER_SOCKET=/run/menagerie/absent.sock", "MENAGERIE_TEMPLATE_SOCKET=/run/menagerie/absent.sock"},
+		}[config] {
+			if out, code := o.exec("", "env", "MENAGERIE_HEALTH_URL="+site+"/healthz", silent, "menagerie-healthcheck"); code == 0 {
+				t.Errorf("with %s it is healthy with %s: %q", config, silent, out)
+			}
+		}
 		status := o.mustExec("sh", "-c", "cat /proc/$(/command/s6-svstat -o pid /run/service/workspace-service)/status")
 		if want := fmt.Sprintf("Uid:\t%d\t%[1]d\t%[1]d\t%[1]d\n", uid); !strings.Contains(status, want) {
 			t.Errorf("%s does not run as uid %d:\n%s", config, uid, status)
