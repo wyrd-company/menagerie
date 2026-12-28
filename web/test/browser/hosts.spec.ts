@@ -389,6 +389,13 @@ test("changing the host keeps usable choices and explains each unavailable choic
   await expect(page.getByText(/1 backup repository is hidden/)).toBeVisible();
   await expect(page.getByRole("checkbox", { name: /^workspace/ })).toBeChecked();
   await expect(shared).not.toBeChecked();
+  await buildOption.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("radio", { name: /Sample kit/i })).toBeChecked();
+  await expect(example).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /^bob-ssh/ })).toBeChecked();
+
+  await buildOption.check();
   await page.getByRole("radio", { name: /Shared kit/ }).check();
   await page.getByRole("button", { name: "Begin interview" }).click();
   await expect(page.getByText("Choose a backup repository.")).toBeVisible();

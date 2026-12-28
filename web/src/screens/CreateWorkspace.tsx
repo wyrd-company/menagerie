@@ -239,8 +239,9 @@ function StartCreate({
   const [policyError, setPolicyError] = useState("");
   const [checkingPolicies, setCheckingPolicies] = useState(false);
   const policyRead = useRef(0);
+  const invalidatePolicies = useCallback(() => ++policyRead.current, []);
   const readPolicies = useCallback(() => {
-    const current = ++policyRead.current;
+    const current = invalidatePolicies();
     void Promise.resolve().then(() => {
       if (current === policyRead.current) setCheckingPolicies(true);
     });
@@ -258,14 +259,14 @@ function StartCreate({
       .finally(() => {
         if (current === policyRead.current) setCheckingPolicies(false);
       });
-  }, []);
+  }, [invalidatePolicies]);
   const previousHost = useRef<{ name?: string; online: boolean } | null>(null);
   useEffect(() => {
     return () => {
-      policyRead.current++;
+      invalidatePolicies();
       previousHost.current = null;
     };
-  }, []);
+  }, [invalidatePolicies]);
   const selectedUnavailable = !!hostName && !!catalog?.unavailableOn.includes(hostName);
   const checkedHosts = useRef<string[] | null>(null);
   const refreshChoices = useCallback(() => {

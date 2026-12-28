@@ -454,7 +454,7 @@ test("a takeover status accounts for newly taken names and waits for the joining
     takeover: { ...waiting, nameTaken: [...waiting.nameTaken, { name: "extra", host: "keeping" }] },
   });
   expect(screen.getByText(/More names are taken on old/)).toBeVisible();
-  expect(screen.getByText(/Names confirmed for old/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Names confirmed for old/)).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "I’ve read the updated list" }));
   await user.click(screen.getByRole("button", { name: "Take over the rest" }));
