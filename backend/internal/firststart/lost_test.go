@@ -494,12 +494,13 @@ func TestAnAgentThatNobodyToldTakesNoRootForItsOwn(t *testing.T) {
 	assigned := []agentprotocol.Assignment{{Workspace: "alpha", WorkspaceID: "first-alpha", Role: agentprotocol.RoleActive}}
 	for name, c := range map[string]struct {
 		alone, told bool
-		again       bool
+		again, lost bool
 	}{
-		"beside the controller":        {told: true},
-		"beside the controller, again": {told: true, again: true},
-		"alone":                        {alone: true},
-		"alone, again":                 {alone: true, again: true},
+		"beside the controller":                    {told: true},
+		"beside the controller, again":             {told: true, again: true},
+		"beside the controller, its own data lost": {told: true, again: true, lost: true},
+		"alone":        {alone: true},
+		"alone, again": {alone: true, again: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, ctx := newHost(t), context.Background()
@@ -522,6 +523,9 @@ func TestAnAgentThatNobodyToldTakesNoRootForItsOwn(t *testing.T) {
 			if c.again {
 				if err := held.Close(); err != nil {
 					t.Fatal(err)
+				}
+				if c.lost {
+					h.removes(h.agent())
 				}
 				held = open()
 			}

@@ -385,11 +385,14 @@ func TestAKeyIsKept(t *testing.T) {
 		t.Errorf("the file was replaced with %q", data)
 	}
 	// Neither is one that cannot be read taken for one that is not there.
-	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+	if err := errors.Join(os.Remove(path), os.Symlink(path, path)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := LoadOrCreateKey(path); err == nil || !strings.Contains(err.Error(), path) {
 		t.Errorf("a file that cannot be read: %v", err)
+	}
+	if to, err := os.Readlink(path); err != nil || to != path {
+		t.Errorf("the file that cannot be read was replaced: %q, %v", to, err)
 	}
 }
 

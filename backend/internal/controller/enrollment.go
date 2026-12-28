@@ -188,16 +188,14 @@ func (c *Controller) enroll(ctx context.Context, h enrolling, key PendingKey) (k
 	}); err != nil {
 		return "", err
 	}
-	if h != isRemoved {
-		if at >= 0 {
-			e.pending = slices.Delete(e.pending, at, at+1)
+	if at >= 0 {
+		e.pending = slices.Delete(e.pending, at, at+1)
+	}
+	if d.then.key == pending {
+		if len(e.pending) == pendingLimit {
+			e.pending = slices.Delete(e.pending, 0, 1)
 		}
-		if d.then.key == pending {
-			if len(e.pending) == pendingLimit {
-				e.pending = slices.Delete(e.pending, 0, 1)
-			}
-			e.pending = append(e.pending, key)
-		}
+		e.pending = append(e.pending, key)
 	}
 	if d.ends != "" {
 		// Whoever dials from here on is asked again, and is refused.
@@ -241,7 +239,8 @@ func (c *Controller) RemoveHost(ctx context.Context, name string) error {
 }
 
 // leave has the controller forget the jobs of a host that was removed and that had not ended.
-// None comes into the list again until the host is approved and has a session.
+// None comes into the list again until the host is approved and has a session. The session
+// that it had has ended by then, so one that begins right now does not take that back.
 func (c *Controller) leave(host string) {
 	c.mu.Lock()
 	c.removed[host] = true

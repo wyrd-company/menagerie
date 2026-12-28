@@ -155,6 +155,9 @@ func (s *Session) Host() string { return s.host }
 // another key while a call of this session is still under way.
 func (s *Session) Key() string { return s.key }
 
+// Over says that the end of the session has come, also while a call of it is under way.
+func (s *Session) Over() bool { return s.ctx.Err() != nil }
+
 // Hello is the agent's first message.
 func (s *Session) Hello() agentprotocol.Hello { return s.hello }
 

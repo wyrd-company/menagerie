@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -149,7 +150,12 @@ func TestWhatAnAgentSaysCountsOnlyWhileItsKeyIsTheHosts(t *testing.T) {
 					if change != nil && p.assigned.Revision != assigned {
 						r.Errorf("the agent is still sent assignments: %s", text(p.assigned))
 					}
-					if err := <-said; err != nil && change == nil || err == nil && change != nil && name == "a repository to record" {
+					// The agent hears nothing of a record until its session has ended.
+					if waits := len(said) == 0; waits != (change != nil && name == "a repository to record") {
+						r.Errorf("the agent waits for an answer: %t", waits)
+					}
+					p.cut()
+					if err := <-said; err != nil && !errors.Is(err, agentsession.ErrEnded) {
 						r.Errorf("the agent gets %v", err)
 					}
 					for _, line := range r.logged {
@@ -211,6 +217,13 @@ func TestARemovedHostTakesItsUnfinishedJobsWithIt(t *testing.T) {
 				_, over, changed := watched.EventsAfter(2)
 				if over {
 					r.Fatal("the job is over")
+				}
+				var inUse *controller.HostInUseError
+				if err := r.hosts.RemoveHost(r.Context(), otherHost); !errors.As(err, &inUse) {
+					r.Errorf("a host with a workspace: %v", err)
+				}
+				if _, ok := r.hosts.Get(runs); !ok {
+					r.Error("a removal that is refused takes the job")
 				}
 				if away {
 					p.cut()
@@ -306,29 +319,93 @@ func TestAnAnswerIsGivenUpWithItsHost(t *testing.T) {
 	})
 }
 
-// TestAJobThatComesAfterItsHostIsRemovedIsNotShown has the first event of a job wait for the
-// data while its host is removed.
-func TestAJobThatComesAfterItsHostIsRemovedIsNotShown(t *testing.T) {
+// TestAJobThatComesAfterItsHostIsRemovedIsNotKept has the controller hear of a job, and removes
+// the host between the look at whose the job's workspace is and the job's place in the list:
+// by an event of the job, and by a refusal that names it, whose manager waits for the job.
+func TestAJobThatComesAfterItsHostIsRemovedIsNotKept(t *testing.T) {
+	for name, tells := range map[string]func(r *rig, p *peer, id string){
+		"an event": func(r *rig, p *peer, id string) { p.tells(id, mine, "delete", 1, "state", running) },
+		"a refusal": func(r *rig, p *peer, id string) {
+			_, a := next[agentprotocol.StartJob](p)
+			a.answer <- func() (agentprotocol.Result, error) {
+				return nil, &agentprotocol.Error{Kind: "workspace-busy", Message: "busy", ActiveJobID: id}
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			amongPeers(t, func(r *rig) {
+				p := r.peerOn(otherHost)
+				r.has(mine)
+				synctest.Wait()
+				manager := make(chan error, 1)
+				if name == "a refusal" {
+					go func() { _, err := r.hosts.Start(r.Context(), r.command("rebuild", mine)); manager <- err }()
+					synctest.Wait()
+				}
+				if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(mine) }); err != nil {
+					r.Fatal(err)
+				}
+				id, found, goes := agentprotocol.NewID(), make(chan struct{}), make(chan struct{})
+				r.mu.Lock()
+				r.found = func() { close(found); <-goes }
+				r.mu.Unlock()
+				tells(r, p, id)
+				<-found
+				if err := r.hosts.RemoveHost(r.Context(), otherHost); err != nil {
+					r.Fatal(err)
+				}
+				p.cut()
+				close(goes)
+				synctest.Wait()
+				if name == "a refusal" {
+					select {
+					case err := <-manager:
+						var refused *agentprotocol.Error
+						if !errors.As(err, &refused) || refused.Kind != "workspace-busy" || refused.ActiveJobID != "" {
+							r.Errorf("the manager gets %v", err)
+						}
+					default:
+						r.Error("the manager waits for a job that never comes")
+					}
+				}
+				// Another process on the host says nothing of the job.
+				if err := r.data.AddHost(r.Context(), otherHost); err != nil {
+					r.Fatal(err)
+				}
+				p.restarts()
+				if _, ok := r.hosts.Get(id); ok || len(r.alerts()) != 0 {
+					r.Errorf("the job is shown: %t, and the alerts are %q", ok, r.alerts())
+				}
+			})
+		})
+	}
+}
+
+// TestAHostThatIsRemovedAsItsSessionBeginsBringsNoJob removes a host while the controller takes
+// the jobs that its hello names. When the host is there again with another process, nobody hears
+// that they failed.
+func TestAHostThatIsRemovedAsItsSessionBeginsBringsNoJob(t *testing.T) {
 	amongPeers(t, func(r *rig) {
 		p := r.peerOn(otherHost)
-		r.has(mine)
-		synctest.Wait()
-		if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(mine) }); err != nil {
-			r.Fatal(err)
-		}
 		id := agentprotocol.NewID()
+		p.cut()
+		var once sync.Once
 		removed := make(chan error, 1)
-		r.mu.Lock()
-		// Once the data said that no other host has the workspace, the host goes.
-		r.found = func() { removed <- r.hosts.RemoveHost(context.Background(), otherHost) }
-		r.mu.Unlock()
-		p.tells(id, mine, "delete", 1, "state", running)
+		controller.Beginning(r.hosts, func() {
+			once.Do(func() { removed <- r.hosts.RemoveHost(context.Background(), otherHost) })
+		})
+		p.hello.Jobs = []agentprotocol.Job{{JobID: id, Workspace: mine, Operation: "delete", LastEventID: 2}}
+		p.network.Restore()
 		if err := <-removed; err != nil {
 			r.Fatal(err)
 		}
 		p.cut()
-		if _, ok := r.hosts.Get(id); ok {
-			r.Error("the job is shown for ever")
+		if err := r.data.AddHost(r.Context(), otherHost); err != nil {
+			r.Fatal(err)
+		}
+		p.restarts()
+		if _, ok := r.hosts.Get(id); ok || len(r.alerts()) != 0 {
+			r.Errorf("the job is shown: %t, and the alerts are %q", ok, r.alerts())
 		}
 	})
 }
@@ -362,24 +439,24 @@ func TestAHostWithACreateUnderWayStays(t *testing.T) {
 	t.Run("the removal is first", func(t *testing.T) {
 		amongPeers(t, func(r *rig) {
 			r.peerOn(otherHost)
-			// The host goes once the create has found its session.
-			over := r.unread(func() {
-				go func() {
-					if _, err := r.hosts.Start(r.Context(), r.command("create", mine)); !errors.Is(err, controller.ErrOffline) {
-						r.Errorf("the create: %v", err)
-					}
-				}()
-			})
-			removed := make(chan error, 1)
+			// The host goes once the create has found it. Its session is there for a moment.
+			found, goes := make(chan struct{}), make(chan struct{})
+			r.mu.Lock()
+			r.found = func() { close(found); <-goes }
+			r.mu.Unlock()
+			created := make(chan error, 1)
 			go func() {
-				removed <- r.data.Update(context.Background(), func(tx *store.Tx) error { return tx.RemoveHost(otherHost) })
+				_, err := r.hosts.Start(r.Context(), controller.Command{Workspace: mine, Operation: "create", Prepare: r.command("create", mine).Prepare})
+				created <- err
 			}()
-			synctest.Wait()
-			over()
-			if err := <-removed; err != nil {
-				r.Error(err)
+			<-found
+			if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveHost(otherHost) }); err != nil {
+				r.Fatal(err)
 			}
-			synctest.Wait()
+			close(goes)
+			if err := <-created; !errors.Is(err, controller.ErrOffline) {
+				r.Errorf("the create: %v", err)
+			}
 			if r.exists(mine) {
 				r.Error("a workspace is there without a host")
 			}
@@ -547,6 +624,84 @@ func TestTheHostsAreShownAsTheyLastAnswered(t *testing.T) {
 	}
 	if host, _ = e.list(); host.Credentials != nil || !slices.Equal(host.Workspaces, []string{"sample"}) {
 		t.Errorf("with another key the host is %+v", host)
+	}
+}
+
+// TestTheKeyThatDialedLongestAgoGoes fills the list while an agent goes on dialing. It stays,
+// and the ones that do not dial again go in the order in which they last did.
+func TestTheKeyThatDialedLongestAgoGoes(t *testing.T) {
+	t.Parallel()
+	e := newEnrolling(t)
+	dials := func(name string) {
+		t.Helper()
+		if ok, err := controller.Dials(t.Context(), e.hosts, agentsession.Peer{Name: name, Fingerprint: "SHA256:" + name, Address: "192.0.2.7"}); ok || err != nil {
+			t.Fatalf("%t, %v", ok, err)
+		}
+	}
+	dials("waits")
+	for i := range 300 {
+		dials(fmt.Sprintf("host-%03d", i))
+		if i == 99 || i == 199 {
+			dials("waits")
+		}
+	}
+	_, pending, err := e.hosts.Enrolled(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range pending {
+		names = append(names, p.Name)
+	}
+	if len(names) != 256 || names[0] != "host-045" || names[254] != "host-299" || names[255] != "waits" {
+		t.Errorf("%d keys are pending: %v", len(names), names)
+	}
+}
+
+// TestThePoliciesOfAReplacedAgentAreAppliedAgain approves another key for a host whose workspace
+// has its policies applied. The agent that takes its place, whose data are new, does not know
+// that, so the controller has it apply them once its first inventory is there.
+func TestThePoliciesOfAReplacedAgentAreAppliedAgain(t *testing.T) {
+	t.Parallel()
+	e := newEnrolling(t)
+	e.enrolls(e.this)
+	var id string
+	var revision int64
+	e.changes(func(tx *store.Tx) (err error) {
+		if err := errors.Join(tx.AddWorkspace("sample", e.name), tx.SetCreateSelection("sample", []string{"read"}, []string{"read"})); err != nil {
+			return err
+		}
+		if id, err = tx.WorkspaceID("sample"); err != nil {
+			return err
+		}
+		selection, err := tx.Selection("sample")
+		revision = selection.Revision
+		return err
+	})
+	reports := func(a *dialing, applied *int64) {
+		t.Helper()
+		if err := a.visit.session.Send(t.Context(), agentprotocol.Inventory{Host: agentprotocol.Host{MenagerieVersion: "1.2.3", Architecture: "arm64", WorkspaceRoot: "/srv/workspaces"},
+			Workspaces: []agentprotocol.ReportedWorkspace{{Workspace: "sample", WorkspaceID: &id, State: agentprotocol.StateStopped, BoundNames: []string{}, Values: map[string]string{}, AppliedRevision: applied}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reports(e.this, &revision)
+	if !eventually(func() bool { host, _ := e.list(); return !host.ReportedAt.IsZero() }) {
+		t.Fatal("the inventory is not recorded")
+	}
+	_ = e.dials(e.other)
+	if err := e.hosts.Approve(t.Context(), e.name, e.other.fingerprint); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.dials(e.other); err != nil {
+		t.Fatal(err)
+	}
+	reports(e.other, nil)
+	if !eventually(func() bool { return e.other.starts.Load() > 0 }) {
+		t.Error("the agent is not asked to apply the policies")
+	}
+	if e.this.starts.Load() != 0 {
+		t.Error("the agent that had applied them was asked again")
 	}
 }
 

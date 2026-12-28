@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,6 +166,11 @@ func TestDecisionsAtOnceLeaveOneStanding(t *testing.T) {
 			func() error { return e.hosts.RemoveHost(t.Context(), e.name) },
 		} {
 			working.Go(func() {
+				defer func() {
+					if failed := recover(); failed != nil {
+						t.Errorf("a decision fails: %v", failed)
+					}
+				}()
 				for range 150 {
 					if err := does(); err != nil && !errors.Is(err, controller.ErrUnknownKey) {
 						t.Error(err)
@@ -260,8 +266,9 @@ type dialing struct {
 	process     string
 	// visit is its last session, nil for none.
 	visit *visit
-	// offers are its credentials, and received what it is asked.
+	// offers are its credentials, and starts counts the jobs that it was asked to start.
 	offers agentprotocol.CredentialsResult
+	starts atomic.Int64
 }
 
 // visit is one session, seen from the agent.
@@ -272,13 +279,21 @@ type visit struct {
 	leave   context.CancelFunc
 }
 
+// inVain says that a test has waited for an end that did not come. The others wait less then.
+var inVain atomic.Bool
+
 // reason is that of the goodbye with which the session ended.
 func (v *visit) reason(t *testing.T) string {
 	t.Helper()
 	if v.cause == nil {
+		patience := 10 * time.Second
+		if inVain.Load() {
+			patience = 100 * time.Millisecond
+		}
 		select {
 		case v.cause = <-v.ended:
-		case <-time.After(10 * time.Second):
+		case <-time.After(patience):
+			inVain.Store(true)
 			return "nothing: it goes on"
 		}
 	}
@@ -390,6 +405,9 @@ func (e *enrolling) dials(a *dialing) error {
 						return agentprotocol.AssignResult{Revision: p.Revision}, nil
 					case agentprotocol.Credentials:
 						return a.offers, nil
+					case agentprotocol.StartJob:
+						a.starts.Add(1)
+						return nil, &agentprotocol.Error{Kind: "invalid-branch", Message: "refused"}
 					}
 					return nil, errors.New("not asked in this test")
 				},

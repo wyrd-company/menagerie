@@ -547,3 +547,22 @@ func TestAMalformedListingIsRecordedAsUnavailable(t *testing.T) {
 		t.Fatalf("%+v", tpl)
 	}
 }
+
+// TestACheckOfARetiredAgentIsNotRecorded has the key of the agent retired before its answer is
+// recorded, in a check that nobody asked for.
+func TestACheckOfARetiredAgentIsNotRecorded(t *testing.T) {
+	r, _ := world(t)
+	tpl := registered(t, r, "")
+	r.Now = func() time.Time { return testNow.Add(time.Hour) }
+	r.Hosts.(*testHosts).answering = func() {
+		if err := r.Data.Update(t.Context(), func(tx *store.Tx) error { return tx.SetKey("local", "SHA256:another") }); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := r.CheckVersions(t.Context(), tpl.ID); !errors.Is(err, store.ErrRetired) {
+		t.Errorf("the check: %v", err)
+	}
+	if now, err := r.Data.Template(t.Context(), tpl.ID); err != nil || !reflect.DeepEqual(now, tpl) {
+		t.Errorf("the template is %+v, %v, not %+v", now, err, tpl)
+	}
+}

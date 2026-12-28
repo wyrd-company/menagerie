@@ -383,7 +383,7 @@ MUTANTS = PROMISES + [
      "TestASideThatWritesStillReads"),
     ("wait-doubles", AGENT, "wait = min(2*wait, lastWait)", "wait = min(wait, lastWait)", "TestTheAgentDialsAgain"),
     ("wait-has-an-end", AGENT, "wait = min(2*wait, lastWait)", "wait = 2 * wait", "TestTheAgentDialsAgain"),
-    ("wait-starts-again", AGENT, 'wait, said = firstWait, ""\n\t\t}', 'said = ""\n\t\t}', "TestTheAgentDialsAgain"),
+    ("wait-starts-again", AGENT, '\t\t\twait = firstWait\n', '\t\t\t_ = firstWait\n', "TestTheAgentDialsAgain"),
     ("end-ends-only-its-host", CONTROLLER, "\t\tif of == host {", "\t\tif of != \"\" {", "TestEachHostHasASession"),
     ("hosts-are-in-order", CONTROLLER, "\tslices.Sort(out)\n", "\t_ = slices.Sort[[]string]\n", "TestEachHostHasASession"),
     ("late-reply-is-known", RUNNING, "\t\t// The request stays in waiting, so that its late reply is known.\n",

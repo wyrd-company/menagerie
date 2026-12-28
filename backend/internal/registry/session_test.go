@@ -15,6 +15,8 @@ import (
 type testHosts struct {
 	*controller.Controller
 	agent templatecheck.Checks
+	// answering is called before the agent says what a check found, nil for nothing.
+	answering func()
 }
 
 func newTestHosts(t *testing.T, data *store.Store, service templatecheck.TemplateService) *testHosts {
@@ -38,6 +40,9 @@ func newTestHosts(t *testing.T, data *store.Store, service templatecheck.Templat
 		return fixture.agent.ReadAddress(ctx, p)
 	})
 	agentsession.Answers(requests, func(ctx context.Context, _ *agentsession.Session, p agentprotocol.CheckTemplate) (agentprotocol.CheckTemplateResult, error) {
+		if fixture.answering != nil {
+			fixture.answering()
+		}
 		return fixture.agent.CheckTemplate(ctx, p)
 	})
 	agentsession.Answers(requests, func(context.Context, *agentsession.Session, agentprotocol.Credentials) (agentprotocol.CredentialsResult, error) {

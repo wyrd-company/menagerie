@@ -102,6 +102,8 @@ type Controller struct {
 	// known for its error, and what it returns once it is known: a test's hook, nil
 	// otherwise.
 	looking func(workspace string) (found func(), err error)
+	// beginning is called as a session is set up: a test's hook, nil otherwise.
+	beginning func()
 }
 
 // jobOf is a job of a host.
@@ -236,6 +238,9 @@ func Ask[R agentprotocol.Result](ctx context.Context, c *Controller, host string
 // process of the agent are gone, and of the others it says how far they are.
 func (c *Controller) starting(s *agentsession.Session) {
 	host, hello := s.Host(), s.Hello()
+	if c.beginning != nil {
+		c.beginning()
+	}
 	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{})}
 	p.isAssigned = sync.OnceFunc(func() { close(p.assigned) })
 	for _, job := range hello.Jobs {
@@ -245,7 +250,9 @@ func (c *Controller) starting(s *agentsession.Session) {
 	// whoever puts it there does.
 	c.mu.Lock()
 	c.hosts[host] = p
-	delete(c.removed, host)
+	if !s.Over() {
+		delete(c.removed, host)
+	}
 	c.mu.Unlock()
 	c.reports.said(host, s.Key(), &report{
 		what:   "recording what host " + host + " is",
@@ -321,20 +328,12 @@ func (c *Controller) received(ctx context.Context, s *agentsession.Session, repo
 // before the host's next session, so a job whose command the session has accepted is
 // sent by now, and none is accepted for one that this finds chosen. A job that is put in
 // the list later is told by its sender, which finds the session over.
-//
-// The jobs of a host that was removed come to their end here instead. Until now this
-// session could bring one into the list.
-func (c *Controller) ended(s *agentsession.Session, cause error) {
+func (c *Controller) ended(s *agentsession.Session, _ error) {
 	c.mu.Lock()
 	p := c.hosts[s.Host()]
 	delete(c.hosts, s.Host())
 	c.mu.Unlock()
 	p.isAssigned()
-	var told *agentsession.GoodbyeError
-	if errors.As(cause, &told) && told.Reason == agentprotocol.HostRemoved {
-		c.leave(s.Host())
-		return
-	}
 	for _, job := range c.those(func(job *Job) bool { return job.host == s.Host() }) {
 		c.happen(job, happened{h: isCut})
 	}

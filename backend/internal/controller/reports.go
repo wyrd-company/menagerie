@@ -314,8 +314,10 @@ func (c *Controller) recordBackupRepository(ctx context.Context, s *agentsession
 		return none, err
 	}
 	if !speaks {
-		// Its session ends now. Nothing is recorded, neither a repository nor a refusal.
-		return none, agentsession.ErrEnded
+		// Nothing is recorded, neither a repository nor a refusal, so there is no answer. Its
+		// session ends now.
+		<-ctx.Done()
+		return none, ctx.Err()
 	}
 	if refusal != nil {
 		return none, refusal

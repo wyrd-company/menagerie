@@ -573,7 +573,10 @@ func TestTheFirstAssignmentsSayWhatAnAgentHasToHave(t *testing.T) {
 		"one is created, a folder has its name": {[]string{"alpha"}, nil, []agentprotocol.Assignment{creating}, "[alpha=no-container]", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			inBubble(t, func(r *rig) agent.Operations { return agent.Operations{"stop": r.waiting} }, func(r *rig) {
+			begun := func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+				return nil, errors.New("the job begins")
+			}
+			inBubble(t, func(*rig) agent.Operations { return agent.Operations{"stop": begun} }, func(r *rig) {
 				r.session()
 				time.Sleep(5 * time.Minute)
 				for _, report := range r.reports() {
@@ -652,5 +655,26 @@ func TestAnOperatorAcceptsTheRootOfANewAgent(t *testing.T) {
 		}
 		r.again()
 		r.wants("the next session", "[]")
+	}, anew)
+}
+
+// TestNothingIsGoneBeforeTheFirstAssignments sends a command before the assignments of a new
+// agent, for which it looks at a workspace whose folder is not there. It says nothing of that.
+func TestNothingIsGoneBeforeTheFirstAssignments(t *testing.T) {
+	refuses := func(context.Context, agentprotocol.StartJob) (jobs.Runner, error) {
+		return nil, &agentprotocol.Error{Kind: "workspace-not-found", Message: "it has no folder"}
+	}
+	inBubble(t, func(*rig) agent.Operations { return agent.Operations{"start": refuses} }, func(r *rig) {
+		s := r.session()
+		command := start(jobA, "start", "alpha")
+		command.Assignment = at("alpha", "one")
+		command.Assignment.SelectionImported = false
+		if _, err := ask(r, s, command); kind(err) != "workspace-not-found" {
+			r.Errorf("the command: %v", err)
+		}
+		time.Sleep(time.Minute)
+		if reports := r.reports(); len(reports) != 0 {
+			r.Errorf("the host reports %q", said(reports))
+		}
 	}, anew)
 }

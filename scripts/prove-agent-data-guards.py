@@ -238,7 +238,7 @@ MUTANTS = [
     # What an agent reports.
     ("a-slot-is-given-back-after-the-report", ENGINE, "\t\tending(job.workspace)\n", "\t\tgo ending(job.workspace)\n", "TestTheEndOfAJobComesAfterWhatItLeft", AGENT),
     ("an-end-is-sent-after-the-report", EVENTS, "\t\t\t\tc.settle(snap.Workspace)\n", "", "TestTheEndOfAJobComesAfterWhatItLeft"),
-    ("a-job-is-reported-in-its-slot", LOOKS, "\tl.settle(workspace)\n\tl.mu.Lock()\n\ttold :=", "\tl.mu.Lock()\n\ttold :=", "TestAJobIsReportedInItsSlotWhileTheInventoryWaits"),
+    ("a-job-is-reported-in-its-slot", LOOKS, "\tl.settle(workspace)\n\tl.mu.Lock()\n\tawaited :=", "\tl.mu.Lock()\n\tawaited :=", "TestAJobIsReportedInItsSlotWhileTheInventoryWaits"),
     ("a-look-that-answered-is-not-taken-back", LOOKS, "\tif ok && !f.answered {\n", "\tif ok {\n", "TestALookThatAnswersAtTheLastMomentIsNotTakenBack"),
     ("a-docker-that-is-away-says-nothing", LOOKS, "\t\tout.State = agentprotocol.StateUnknown\n\t} else if", "\t\tout.State = agentprotocol.StateNoContainer\n\t} else if", "TestNothingIsConcludedWhileTheHostDoesNotAnswer"),
     ("a-root-that-is-away-says-nothing", LOOKS, "\t\t\tl.trouble(err)\n\t\t\treturn false, \"\", false\n", "\t\t\tl.trouble(err)\n\t\t\treturn false, is, true\n", "TestAbsenceCountsOnlyInTheHostsRoot"),

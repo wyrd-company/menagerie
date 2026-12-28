@@ -22,3 +22,6 @@ func Dials(ctx context.Context, c *Controller, peer agentsession.Peer) (bool, er
 func ProtocolDiffers(c *Controller, peer agentsession.Peer, version int) {
 	c.protocolDiffers(context.Background(), peer, version)
 }
+
+// Beginning calls beginning as each session is set up.
+func Beginning(c *Controller, beginning func()) { c.beginning = beginning }
