@@ -554,24 +554,24 @@ path "transit/sign/sample-operator" { capabilities = ["update"] }
 			out, code := c.exec("", "sh", "-c", "SSH_AUTH_SOCK=/run/wyrwood/ssh-agent.sock ssh-add -l")
 			return code == 0 && strings.Contains(out, fingerprint) && !strings.Contains(out, gitFingerprint)
 		})
+		before := fetch(t, b, http.MethodGet, site+"/api/jobs", nil, nil).body
 		header := http.Header{"Content-Type": {"application/json"}, "Sec-Fetch-Site": {"same-origin"}}
-		started := fetch(t, b, http.MethodPost, site+"/api/jobs", strings.NewReader(`{"operation":"create","workspace":"beta","templateId":"sample-kit"}`), header)
-		if started.status != http.StatusAccepted {
-			t.Fatalf("create answered %d %s", started.status, started.body)
+		response := fetch(t, b, http.MethodPost, site+"/api/jobs", strings.NewReader(`{"operation":"create","workspace":"beta","templateId":"sample-kit"}`), header)
+		var refusal struct {
+			Error struct{ Kind, Message string }
 		}
-		var snap jobs.Snapshot
-		if err := json.Unmarshal([]byte(started.body), &snap); err != nil {
-			t.Fatal(err)
+		if err := json.Unmarshal([]byte(response.body), &refusal); err != nil {
+			t.Fatalf("create answered %d %s: %v", response.status, response.body, err)
 		}
-		snap = waitJob(t, b, site, snap.JobID)
-		// The template names the Git key, so the fetch asks the agent for that
-		// key alone and is refused for its absence.
-		if snap.State != jobs.Failed || snap.Error == nil || snap.Error.Kind != "template-refused" ||
-			!strings.Contains(snap.Error.Message, "does not offer the key") || !strings.Contains(snap.Error.Message, gitFingerprint) {
-			t.Fatalf("create without its Git key ended %s: %+v", snap.State, snap.Error)
+		if response.status != http.StatusConflict || refusal.Error.Kind != "host-lacks-credential" ||
+			!strings.Contains(refusal.Error.Message, gitFingerprint) {
+			t.Fatalf("create without its Git key answered %d %s", response.status, response.body)
+		}
+		if after := fetch(t, b, http.MethodGet, site+"/api/jobs", nil, nil).body; after != before {
+			t.Fatalf("the refused create changed the job list: %s", after)
 		}
 		if _, err := os.Stat(filepath.Join(rootDir, "beta")); !os.IsNotExist(err) {
-			t.Fatalf("the failed private fetch left a folder: %v", err)
+			t.Fatalf("the refused create left a folder: %v", err)
 		}
 	})
 
