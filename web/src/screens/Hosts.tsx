@@ -125,10 +125,9 @@ function AddHost({ hostKey }: { hostKey: string }) {
       </div>
       <div className="field">
         <p>
-          Copy this into Menagerie's configuration on the host. Set the address to the name and SSH
-          port the host uses to reach the controller. The controller listens on the port in{" "}
-          <code>agents.listen</code>. If you leave out the port in this address, the host uses port
-          22.
+          Copy this into Menagerie's configuration on the host. Set <code>agents.listen</code> on
+          the controller to enable the SSH listener. Use the name and port the host can reach on
+          your private network. If the address below has no port, the host uses port 22.
         </p>
         <pre className="host-config mono">{config}</pre>
         <div className="form-actions">
