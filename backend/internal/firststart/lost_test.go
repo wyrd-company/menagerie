@@ -331,7 +331,7 @@ func replaced(h *host, docker bool) (back func()) {
 			h.t.Fatalf("no workspace has a container that Docker starts: %v", err)
 		}
 		for i, e := range made {
-			if err := os.MkdirAll(filepath.Join(root, e.Name(), []string{"", ".git"}[i%2]), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Join(root, e.Name(), []string{".git", ""}[i%2]), 0o755); err != nil {
 				h.t.Fatal(err)
 			}
 		}
