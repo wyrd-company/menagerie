@@ -32,8 +32,8 @@ import (
 // AgentSocketName mirrors the Wyrwood agent socket's name.
 const AgentSocketName = "ssh-agent.sock"
 
-// Host is an isolated Git host: an in-process SSH server on the
-// loopback address that runs git-receive-pack for repositories under its
+// Host is an isolated Git host: an in-process SSH server, by default on the
+// loopback address, that runs git-receive-pack for repositories under its
 // folder, and an in-process SSH agent on a Unix socket holding a key the
 // server accepts. Every key is generated for the test; nothing is read
 // from the host's SSH configuration. The Git subprocess runs only on the
@@ -41,7 +41,7 @@ const AgentSocketName = "ssh-agent.sock"
 type Host struct {
 	// Dir holds the host's repositories.
 	Dir string
-	// Addr is the SSH server's loopback address.
+	// Addr is the SSH server's address.
 	Addr string
 	// AgentPath is the agent's Unix socket.
 	AgentPath string
@@ -61,7 +61,10 @@ type Host struct {
 }
 
 // New starts a Host for the test.
-func New(t *testing.T) *Host {
+func New(t *testing.T) *Host { return NewAt(t, "127.0.0.1") }
+
+// NewAt is New at another address of this machine, which others reach.
+func NewAt(t *testing.T, address string) *Host {
 	t.Helper()
 	if _, err := exec.LookPath("git-receive-pack"); err != nil {
 		if _, err := exec.LookPath("git"); err != nil {
@@ -95,7 +98,7 @@ func New(t *testing.T) *Host {
 		},
 	}
 	config.AddHostKey(hostSigner)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	l, err := net.Listen("tcp", net.JoinHostPort(address, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
