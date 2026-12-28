@@ -84,7 +84,9 @@ var ErrEnded = errors.New("job ended")
 
 // Snapshot is the public view of a job.
 type Snapshot struct {
-	JobID       string     `json:"jobId"`
+	JobID string `json:"jobId"`
+	// Host is the one that runs the job, which the controller knows. It is "" on the host.
+	Host        string     `json:"host"`
 	Workspace   string     `json:"workspace"`
 	Operation   string     `json:"operation"`
 	State       State      `json:"state"`

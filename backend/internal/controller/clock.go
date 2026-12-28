@@ -32,6 +32,8 @@ type presence struct {
 	joined  chan struct{}
 	joins   func()
 	stirred chan struct{}
+	// offered says that the hello named an offer, also once that is settled.
+	offered bool
 }
 
 // hasJoined says that the host has nothing that is still to be taken over.

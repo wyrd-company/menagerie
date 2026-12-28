@@ -158,6 +158,8 @@ export type JobState = "running" | "waiting-for-answers" | "succeeded" | "failed
 
 export interface Job {
   jobId: string;
+  /** The host that runs the job. The workspace of the name can be that of another host. */
+  host: string;
   workspace: string;
   operation: Operation | (string & {});
   state: JobState | (string & {});

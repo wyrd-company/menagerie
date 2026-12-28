@@ -248,10 +248,10 @@ func TestAFolderOfATakenNameIsRemovedThroughTheAPI(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if job, ok := f.server.opts.Hosts.Active("alpha"); ok {
+	if job, ok := f.server.opts.Hosts.Active("site-b", "alpha"); ok {
 		t.Errorf("the workspace of the other host has the job %+v", job)
 	}
-	if resp, body := f.do(t, http.MethodGet, "/api/jobs/"+id, ""); resp.StatusCode != 200 || !strings.Contains(string(body), `"state":"running"`) {
+	if resp, body := f.do(t, http.MethodGet, "/api/jobs/"+id, ""); resp.StatusCode != 200 || !strings.Contains(string(body), `"state":"running"`) || !strings.Contains(string(body), `"host":"local"`) {
 		t.Errorf("the job is %d %s", resp.StatusCode, body)
 	}
 	close(release)

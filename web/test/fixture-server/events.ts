@@ -44,6 +44,7 @@ function sessionText(job: FixtureJob): string {
 
 export const summary = (job: FixtureJob) => ({
   jobId: job.jobId,
+  host: "local",
   workspace: job.workspace,
   operation: job.operation,
   state: job.state,

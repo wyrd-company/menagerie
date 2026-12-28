@@ -1558,12 +1558,12 @@ func TestTheNewestUnfinishedJobIsTheActiveOne(t *testing.T) {
 		for range 8 {
 			p.tellsAt(at.Add(time.Minute), newer, mine, "rebuild", 1, "state", running)
 			p.tellsAt(at, old, mine, "commit", 1, "state", running)
-			if active, ok := r.hosts.Active(mine); !ok || active.JobID != newer {
+			if active, ok := r.hosts.Active(otherHost, mine); !ok || active.JobID != newer {
 				r.Fatalf("the workspace's job is %s", text(active))
 			}
 		}
 		p.tells(newer, mine, "rebuild", 2, "result", result("succeeded", ""))
-		if active, ok := r.hosts.Active(mine); !ok || active.JobID != old {
+		if active, ok := r.hosts.Active(otherHost, mine); !ok || active.JobID != old {
 			r.Errorf("the workspace's job is %s", text(active))
 		}
 	})

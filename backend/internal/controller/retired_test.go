@@ -265,7 +265,7 @@ func TestARemovedHostTakesItsUnfinishedJobsWithIt(t *testing.T) {
 				if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.AddWorkspace(mine, "host-c") }); err != nil {
 					r.Fatal(err)
 				}
-				if job, ok := r.hosts.Active(mine); ok {
+				if job, ok := r.hosts.Active("host-c", mine); ok {
 					r.Errorf("the workspace of another host has the job %+v", job)
 				}
 				if err := r.data.Update(r.Context(), func(tx *store.Tx) error { return tx.RemoveWorkspace(mine) }); err != nil {

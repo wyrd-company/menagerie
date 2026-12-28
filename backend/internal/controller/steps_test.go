@@ -74,7 +74,7 @@ func TestTheActiveJobIsUnfinished(t *testing.T) {
 			go func() {
 				looking.Done()
 				for {
-					if snap, ok := c.Active("alpha"); !ok || snap.State.Terminal() {
+					if snap, ok := c.Active("host-a", "alpha"); !ok || snap.State.Terminal() {
 						found <- snap
 						return
 					}
@@ -361,7 +361,7 @@ func TestTheActiveJobIsLookedForInItsWorkspaceAlone(t *testing.T) {
 		job.mu.Lock()
 	}
 	found := make(chan string, 1)
-	go func() { snap, _ := c.Active(workspaces[0]); found <- snap.JobID }()
+	go func() { snap, _ := c.Active("host-a", workspaces[0]); found <- snap.JobID }()
 	select {
 	case id := <-found:
 		if id != active {

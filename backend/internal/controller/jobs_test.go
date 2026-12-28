@@ -13,6 +13,7 @@ import (
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
@@ -66,7 +67,7 @@ func TestAJobIsShownAsItsAgentHasIt(t *testing.T) {
 		time.Sleep(time.Second)
 		r.build("alpha", 3)
 		r.whole(job.ID())
-		if active, ok := r.hosts.Active("alpha"); !ok || active.JobID != job.ID() || active.Phase != "build" {
+		if active, ok := r.hosts.Active(controllertest.Host, "alpha"); !ok || active.JobID != job.ID() || active.Phase != "build" {
 			r.Errorf("the workspace's job is %s", text(active))
 		}
 		r.question("alpha")
@@ -77,7 +78,7 @@ func TestAJobIsShownAsItsAgentHasIt(t *testing.T) {
 		if snap := job.Snapshot(); snap.State != jobs.Failed || snap.Error == nil || *snap.Error != (jobs.Error{Kind: "backup-failed", Message: "no space"}) || snap.FinishedAt.Sub(snap.CreatedAt) != 2*time.Second {
 			r.Errorf("the job ended as %s", text(snap))
 		}
-		if _, ok := r.hosts.Active("alpha"); ok {
+		if _, ok := r.hosts.Active(controllertest.Host, "alpha"); ok {
 			r.Error("the workspace still has a job")
 		}
 		select {
@@ -189,7 +190,7 @@ func TestARestartedControllerGetsTheJobsBack(t *testing.T) {
 		if list := r.hosts.List(); len(list) != 3 || list[0].JobID != own.ID() || list[1].JobID != job.ID() || list[2].JobID != ended.ID() {
 			r.Errorf("the jobs are %s", text(list))
 		}
-		if snap, ok := r.hosts.Active("alpha"); !ok || snap.JobID != job.ID() || snap.Operation != "rebuild" {
+		if snap, ok := r.hosts.Active(controllertest.Host, "alpha"); !ok || snap.JobID != job.ID() || snap.Operation != "rebuild" {
 			r.Errorf("the workspace's job is %s", text(snap))
 		}
 		r.build("alpha", 5)
@@ -212,7 +213,7 @@ func TestAJobTheAgentStartedIsShownLikeAnyOther(t *testing.T) {
 			r.Fatal(err)
 		}
 		r.whole(own.ID())
-		if active, ok := r.hosts.Active("alpha"); !ok || active.JobID != own.ID() || active.Operation != "commit" {
+		if active, ok := r.hosts.Active(controllertest.Host, "alpha"); !ok || active.JobID != own.ID() || active.Operation != "commit" {
 			r.Errorf("the workspace's job is %s", text(active))
 		}
 		// A manager's job on the workspace is refused, and names it.
@@ -298,7 +299,7 @@ func TestALostRefusalStaysOne(t *testing.T) {
 				if r.ran() != before {
 					r.Error("a refused job ran")
 				}
-				if _, ok := r.hosts.Active("alpha"); ok {
+				if _, ok := r.hosts.Active(controllertest.Host, "alpha"); ok {
 					r.Error("a refused job is shown")
 				}
 			})
@@ -327,7 +328,7 @@ func TestAJobOfAnAgentThatRestartedFails(t *testing.T) {
 		if r.ran() != ran || len(r.jobs.All()) != 0 {
 			r.Errorf("%d jobs ran, %d in the new process", r.ran(), len(r.jobs.All()))
 		}
-		if _, ok := r.hosts.Active("alpha"); ok {
+		if _, ok := r.hosts.Active(controllertest.Host, "alpha"); ok {
 			r.Error("the workspace still has a job")
 		}
 		r.hears("failed rebuild alpha agent-restarted")

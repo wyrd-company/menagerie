@@ -914,6 +914,7 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `jobId` | string |  |  | Yes |  |
+| `host` | string |  |  | Yes | The host that runs the job. A job is on what that host has under the name in workspace. While a workspace of another host has the name, it is no job of that workspace. |
 | `workspace` | string |  |  | Yes |  |
 | `operation` | string |  |  | Yes |  |
 | `state` | [`JobState`](#jobstate-schema) | `running`, `waiting-for-answers`, `succeeded`, `failed`, `ended` |  | Yes |  |

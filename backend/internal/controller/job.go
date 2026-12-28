@@ -115,7 +115,7 @@ func (j *Job) look() (snap jobs.Snapshot, known bool) {
 // not exported, but for lacks.
 func (j *Job) snapshot() jobs.Snapshot {
 	return jobs.Snapshot{
-		JobID: j.id, Workspace: j.workspace, Operation: j.operation,
+		JobID: j.id, Host: j.host, Workspace: j.workspace, Operation: j.operation,
 		State: j.view.State, Phase: j.view.Phase, Deadline: j.view.Deadline, Limit: j.view.Limit,
 		CreatedAt: j.created, FinishedAt: j.finished, LastEventID: int64(len(j.events)), Error: j.failure,
 	}

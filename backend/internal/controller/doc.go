@@ -504,6 +504,12 @@
 // credentials that it offers, the policies that it can grant, and the check of an address, a
 // template or a backup repository, for which any connected host may be chosen.
 //
+// The events of its jobs are taken as those of any host, so a manager hears of a backup that
+// fails. That is so also of a job on a folder whose name a workspace of another host has, because
+// the host backs that folder up until its offer is settled, and such an offer waits the longest. A
+// job is of the host that runs it, and is in the list with that host. The jobs of a workspace are
+// those of the host that has it.
+//
 // The offer is taken whole, in the transaction that stores the report of it, or it waits: for a
 // manager when a workspace of another host has the name of one that it brings, and for the
 // operator when the host does not offer the credential of a registration here that its workspaces

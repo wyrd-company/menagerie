@@ -1460,11 +1460,17 @@ components:
       enum: [running, waiting-for-answers, succeeded, failed, ended]
     Job:
       type: object
-      required: [jobId, workspace, operation, state, phase, createdAt, finishedAt, lastEventId, error, deadline, limit]
+      required: [jobId, host, workspace, operation, state, phase, createdAt, finishedAt, lastEventId, error, deadline, limit]
       additionalProperties: false
       properties:
         jobId:
           type: string
+        host:
+          type: string
+          description: >-
+            The host that runs the job. A job is on what that host has under
+            the name in workspace. While a workspace of another host has the
+            name, it is no job of that workspace.
         workspace:
           type: string
         operation:

@@ -380,7 +380,11 @@ func (c *Controller) take(job *Job, x happened) bool {
 		if job.operation == agentprotocol.OperationApplyPolicies && x.lostRoot() {
 			// The agent refuses them while the root is away, and says when it is back. When it
 			// is already, nobody else tries them.
-			c.policies.want(job.workspace, nil)
+			c.spawn(func() {
+				if c.holds(c.ctx, job.host, job.workspace) {
+					c.policies.want(job.workspace, nil)
+				}
+			})
 		}
 	}
 	return true

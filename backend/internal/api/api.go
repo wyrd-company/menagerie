@@ -174,6 +174,8 @@ type activeJob struct {
 }
 
 type workspaceRow struct {
+	// host is the one that has the workspace.
+	host              string
 	Policies          []string            `json:"policies"`
 	SelectionRevision int64               `json:"selectionRevision"`
 	AppliedRevision   *int64              `json:"appliedRevision"`
@@ -278,7 +280,7 @@ func rowOf(tx *store.Tx, name string, settings store.PolicySettings, alone bool)
 	if report.State == "" {
 		return row, false, nil // Its host has never said.
 	}
-	row = workspaceRow{Name: name, State: report.State, ContainerID: optional(report.ContainerID)}
+	row = workspaceRow{host: host, Name: name, State: report.State, ContainerID: optional(report.ContainerID)}
 	last, err := tx.AppliedVersion(name)
 	if err != nil {
 		return row, false, err
@@ -329,7 +331,7 @@ func optional(s string) *string {
 
 // withJob names the workspace's unfinished job on its row.
 func (s *Server) withJob(row workspaceRow) workspaceRow {
-	if snap, ok := s.opts.Hosts.Active(row.Name); ok {
+	if snap, ok := s.opts.Hosts.Active(row.host, row.Name); ok {
 		row.ActiveJob = &activeJob{JobID: snap.JobID, Operation: snap.Operation, State: snap.State}
 	}
 	return row

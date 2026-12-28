@@ -245,7 +245,7 @@ func (c *Controller) starting(s *agentsession.Session) {
 	if c.beginning != nil {
 		c.beginning()
 	}
-	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{}), joined: make(chan struct{}), stirred: make(chan struct{}, 1)}
+	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{}), joined: make(chan struct{}), stirred: make(chan struct{}, 1), offered: hello.Takeover != nil}
 	p.isAssigned = sync.OnceFunc(func() { close(p.assigned) })
 	p.joins = sync.OnceFunc(func() { close(p.joined) })
 	if hello.Takeover == nil {
@@ -376,8 +376,11 @@ func (c *Controller) ended(s *agentsession.Session, _ error) {
 // job. An agent speaks for its own host alone: not of a job of another or on
 // another's workspace, nor of one of an earlier process. The job is nil then. A name
 // that no host has can be that of a workspace its job deleted. What an agent says in a
-// session that ends, which ctx is of, before the data was read comes again in the next. The
-// removal of a copy is a job on what a host has under the name of another's workspace.
+// session that ends, which ctx is of, before the data was read comes again in the next.
+//
+// Two jobs are on what a host has under the name of another's workspace: the removal of a copy,
+// and the commit of a host that hands over what it had as an install of its own. Such a job is
+// its host's, and none of that workspace.
 func (c *Controller) tell(ctx context.Context, host, process, id, workspace string, x happened) *Job {
 	for {
 		job := c.find(ctx, host, process, id, workspace, x.operation)
@@ -391,7 +394,8 @@ func (c *Controller) tell(ctx context.Context, host, process, id, workspace stri
 // that nothing is known of when the controller has none.
 func (c *Controller) find(ctx context.Context, host, process, id, workspace, operation string) *Job {
 	job, listed := c.job(id)
-	if !listed && (operation == agentprotocol.OperationRemoveCopy || c.holds(ctx, host, workspace)) {
+	p := c.on(host)
+	if !listed && (operation == agentprotocol.OperationRemoveCopy || p != nil && p.offered || c.holds(ctx, host, workspace)) {
 		job = c.enter(host, process, id, workspace)
 	}
 	if job == nil || job.host != host || job.process != process {

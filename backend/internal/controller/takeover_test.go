@@ -14,7 +14,9 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
+	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // These tests have a host offer what managers had registered there as an install of its own. The
@@ -725,16 +727,6 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 		if !r.exists("known") {
 			r.Error("a workspace is taken for gone")
 		}
-		// Its commits go on, and a manager sees them.
-		job := agentprotocol.NewID()
-		o.tells(job, "beta", "commit", 1, "state", running)
-		o.tells(job, "beta", "commit", 2, "result", result("failed", "backup-failed"))
-		if shown, ok := r.hosts.Get(job); !ok || shown.Snapshot().LastEventID != 2 {
-			r.Error("the commit of the host is not shown")
-		}
-		if got := r.alerts(); !slices.Equal(got, []string{"failed commit beta backup-failed"}) {
-			r.Errorf("the alerts are %q", got)
-		}
 		time.Sleep(time.Hour)
 		if o.assigned.Revision != 0 {
 			r.Errorf("it is sent assignments: %s", text(o.assigned))
@@ -759,6 +751,71 @@ func TestAHostThatWaitsIsLeftAlone(t *testing.T) {
 		synctest.Wait()
 		if !r.exists("stray") {
 			r.Error("a folder that the install did not bring is not found")
+		}
+	})
+}
+
+// TestAManagerSeesTheJobsOfAHostThatWaits has the host of an offer that waits commit two workspaces,
+// one of which has the name of another host's. Both are in the list, for that host, and a backup
+// that fails raises its alert. Neither is a job of the other host's workspace, whose policies wait for
+// that one alone. The jobs that begin before the host hears that it was taken over are shown to their
+// end, and later ones of a name that is not the host's are not.
+func TestAManagerSeesTheJobsOfAHostThatWaits(t *testing.T) {
+	amongPeers(t, func(r *rig) {
+		r.on("site-c", "alpha")
+		keeps := r.peerOn("site-c")
+		o := r.joins("site-b", agentprotocol.TakeOver{Workspaces: []agentprotocol.OfferedWorkspace{offered("alpha"), offered("beta")}})
+		shown := func(job string) jobs.Snapshot {
+			r.Helper()
+			for _, snap := range r.hosts.List() {
+				if snap.JobID == job {
+					return snap
+				}
+			}
+			return jobs.Snapshot{}
+		}
+		var alerts []string
+		for _, name := range []string{"alpha", "beta"} {
+			job := agentprotocol.NewID()
+			o.tells(job, name, "commit", 1, "state", running)
+			if got := shown(job); got.Host != "site-b" || got.Workspace != name || got.State != jobs.Running {
+				r.Errorf("the commit of %s is listed as %+v", name, got)
+			}
+			if active, ok := r.hosts.Active("site-c", name); ok {
+				r.Errorf("the workspace %s of the other host has the job %+v", name, active)
+			}
+			o.tells(job, name, "commit", 2, "result", result("failed", "backup-failed"))
+			if got := shown(job); got.State != jobs.Failed {
+				r.Errorf("the commit of %s ends as %+v", name, got)
+			}
+			alerts = append(alerts, "failed commit "+name+" backup-failed")
+			if got := r.alerts(); !slices.Equal(got, alerts) {
+				r.Errorf("the alerts are %q", got)
+			}
+		}
+		// A job says that the workspace root went as it applied policies, which has those of the
+		// workspace applied again, but not of another host's.
+		o.tells(agentprotocol.NewID(), "alpha", "apply-policies", 1, "result", result("failed", workspace.KindUnusable))
+		keeps.idle()
+
+		runs, begins := agentprotocol.NewID(), agentprotocol.NewID()
+		o.tells(runs, "alpha", "commit", 1, "state", running)
+		o.confirms("alpha")
+		o.taken()
+		// The host has not stored the answer yet as the second one begins.
+		o.tells(begins, "alpha", "commit", 1, "state", running)
+		for _, job := range []string{runs, begins} {
+			o.tells(job, "alpha", "commit", 2, "result", result("failed", "name-taken"))
+			if got := shown(job); got.Host != "site-b" || got.Error == nil || got.Error.Kind != "name-taken" {
+				r.Errorf("the job that ran at the answer is listed as %+v", got)
+			}
+		}
+		o.hello.Takeover = nil
+		o.returns()
+		later := agentprotocol.NewID()
+		o.tells(later, "alpha", "commit", 1, "state", running)
+		if got := shown(later); got.JobID != "" {
+			r.Errorf("a host speaks for the workspace of another one: %+v", got)
 		}
 	})
 }
@@ -962,7 +1019,7 @@ func TestWhatWasOfTheWorkspaceBeforeEndsWithIt(t *testing.T) {
 			r.Errorf("whoever sent the command hears %v", err)
 		}
 		for _, name := range []string{"alpha", "beta", "gamma"} {
-			if job, ok := r.hosts.Active(name); ok {
+			if job, ok := r.hosts.Active("site-b", name); ok {
 				r.Errorf("%s has the job %+v", name, job)
 			}
 			r.changes(func(tx *store.Tx) error {

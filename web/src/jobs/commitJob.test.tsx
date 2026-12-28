@@ -9,6 +9,7 @@ import { initialJobView } from "./jobView.ts";
 
 const job = {
   jobId: "j1",
+  host: "local",
   workspace: "sample",
   operation: "commit",
   state: "running",

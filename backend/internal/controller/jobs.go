@@ -382,13 +382,13 @@ func (c *Controller) List() []jobs.Snapshot {
 	return out
 }
 
-// Active returns the workspace's unfinished job, the newest when the end of the
+// Active returns the unfinished job of a host's workspace, the newest when the end of the
 // one before it has not come yet. It looks at no job of another workspace: the
-// workspace list asks for each of its rows. The removal of a folder that has only the name of
-// the workspace is none of its jobs.
-func (c *Controller) Active(workspace string) (active jobs.Snapshot, ok bool) {
-	for _, job := range c.those(func(job *Job) bool { return job.workspace == workspace }) {
-		if snap, known := job.look(); known && !snap.State.Terminal() && snap.Operation != agentprotocol.OperationRemoveCopy && (!ok || order(snap, active) < 0) {
+// workspace list asks for each of its rows. What another host does with a folder that only has
+// the name of the workspace is none of its jobs.
+func (c *Controller) Active(host, workspace string) (active jobs.Snapshot, ok bool) {
+	for _, job := range c.those(func(job *Job) bool { return job.host == host && job.workspace == workspace }) {
+		if snap, known := job.look(); known && !snap.State.Terminal() && (!ok || order(snap, active) < 0) {
 			active, ok = snap, true
 		}
 	}
