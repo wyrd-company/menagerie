@@ -40,6 +40,7 @@ GOES = "TestAnOfferGoesWithItsHost"
 WORKS = "TestAnInstallWorksOnUntilItIsTakenOver"
 MADE = "TestAnOfferIsMadeUntilItsAnswerIsStored"
 STOPPED = "TestAJobOfATakenNameEndsBeforeTheHostHasJoined"
+UNENDED = "TestASessionThatEndsDoesNotWaitForAJobOfATakenName"
 SEES = "TestAManagerSeesTheJobsOfAHostThatWaits"
 SENT = "TestARemovalIsSentOnlyWhileTheNameIsAnothers"
 NO_COPY = "TestAFolderThatIsNoCopyStays"
@@ -64,10 +65,18 @@ MUTANTS = [
     ("nothing-is-reported-before", EVENTS, "\tif s.Hello().Takeover == nil {\n\t\ta.looks.starting(s)\n", "\tif true {\n\t\ta.looks.starting(s)\n", WORKS),
     ("everything-is-after", EVENTS, "s.Hello().Takeover != nil && a.handsOver(ctx, s) {\n", "s.Hello().Takeover != nil && a.handsOver(ctx, s) && false {\n", WORKS),
     ("a-taken-name-is-backed-up-no-more", STORED, "DELETE FROM assignments WHERE workspace = ?", "DELETE FROM assignments WHERE workspace = ? AND 0", WORKS, AGENT),
-    ("its-job-is-stopped", OFFERS, "\t\t\ta.opts.Jobs.Stop(name, ", "\t\t\t_ = fmt.Sprint(name, ", STOPPED),
-    ("and-its-push-does-not-land-later", OFFERS, "\t\t\ta.opts.Jobs.Stop(name, ", "\t\t\t_ = fmt.Sprint(name, ", "TestABackupThatRunsAtTheAnswerEndsWithIt", "backend/cmd/menagerie"),
-    ("which-has-ended-before-the-host-joins", OFFERS, "\tover.Wait()\n", "", STOPPED),
-    ("and-says-why", "backend/internal/jobs/limits.go", "\tcase err != nil && j.stopped != nil:\n", "\tcase false && err != nil && j.stopped != nil:\n", "TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn"),
+    ("its-job-is-stopped", OFFERS, "ended != nil {\n\t\t\t\ta.stopping", "false && ended != nil {\n\t\t\t\ta.stopping", STOPPED),
+    ("and-its-push-does-not-land-later", "backend/internal/jobs/jobs.go", "\tjob.cancel(errors.New(why.Message))\n", "", "TestABackupThatRunsAtTheAnswerEndsWithIt", "backend/cmd/menagerie"),
+    ("which-has-ended-before-the-host-joins", OFFERS, "\t\tcase <-ended:\n", "\t\tcase <-ended:\n\t\tdefault:\n", STOPPED),
+    ("a-session-does-not-wait-for-it", OFFERS, "\t\tcase <-ctx.Done():\n\t\t\treturn false\n\t\t}\n\t}\n\tfor _, name", "\t\t}\n\t}\n\tfor _, name", UNENDED),
+    ("nor-is-the-answer-stored-again", OFFERS, "\tif !a.settled {\n", "\tif true {\n", UNENDED),
+    ("another-job-of-the-name-goes-on", "backend/internal/jobs/jobs.go", "\tif !ok || job.operation != operation {\n", "\tif !ok {\n", STOPPED, AGENT),
+    ("and-says-why", "backend/internal/jobs/limits.go", "\tcase err != nil && j.stopped != nil:\n", "\tcase false && err != nil && j.stopped != nil:\n", "TestAJobThatIsStoppedSaysWhenItHasEnded"),
+    ("not-that-it-timed-out", "backend/internal/jobs/limits.go", "j.timedOut == nil && j.stopped == nil && ", "j.timedOut == nil && ", "TestAJobThatIsStoppedDoesNotTimeOut"),
+    # A transfer to a Git host ends with its context.
+    ("a-transfer-is-bound", "backend/internal/backup/push.go", "\t\tt.proxy, t.release = options, ", "\t\t_ = options\n\t\tt.release = ", "TestEachTransferEndsWithItsContext"),
+    ("its-connection-is-closed", "backend/internal/backup/gitclient/bound.go", "\t\t_ = conn.Close()\n\t})\n", "\t})\n", "TestABoundConnectionSendsNothingAfterItsContext"),
+    ("nothing-is-sent-later", "backend/internal/backup/gitclient/bound.go", "\t\t\t_ = tcp.SetLinger(0)\n", "\t\t\t_ = tcp\n", "TestABoundConnectionSendsNothingAfterItsContext"),
     ("a-failure-is-no-answer", OFFERS, "\t\tcase <-time.After(offerAgain):\n", "\t\tcase <-time.After(offerAgain):\n\t\t\treturn false\n", MADE),
     ("an-answer-that-is-not-stored-is-none", OFFERS, "\t}); err != nil {\n\t\treturn false\n\t}\n\t// A job that begins", "\t}); false && err != nil {\n\t\treturn false\n\t}\n\t// A job that begins", MADE),
     # The controller takes it once.
@@ -96,8 +105,9 @@ MUTANTS = [
     ("its-jobs-are-seen", SESSIONS, "p != nil && p.offered || c.holds", "false && p != nil || c.holds", SEES),
     ("to-their-end", SESSIONS, "p != nil && p.offered || c.holds", "p != nil && !p.hasJoined() || c.holds", SEES),
     ("only-while-it-offers-something", SESSIONS, "p != nil && p.offered || c.holds", "p != nil || c.holds", SEES),
+    ("and-only-those-that-it-begins", SESSIONS, "agentprotocol.HostBegins(operation) && p != nil", "p != nil", SEES),
     ("they-are-not-the-other-workspaces", COMMANDS, "return job.host == host && job.workspace == workspace", "return job.workspace == workspace", SEES),
-    ("nor-do-its-policies-wait-for-them", CONTROLLER + "/life.go", "\t\t\t\tif c.holds(c.ctx, job.host, job.workspace) {\n", "\t\t\t\tif true {\n", SEES),
+    ("nor-do-its-policies-wait-for-them", CONTROLLER + "/life.go", "\t\t\t\tif c.holds(c.ctx, job.host, job.workspace) {\n", "\t\t\t\tif true {\n", "TestPoliciesThatLostTheirRootAreNotThoseOfAnotherHost"),
     # What is taken.
     ("settings-of-a-manager-stay", TAKES, "\tif here.Revision == 0 {\n", "\tif true {\n", RULES),
     ("nor-do-they-reach-other-hosts", TAKES, "\t\tif !others {\n", "\t\tif !others || true {\n", RULES),
