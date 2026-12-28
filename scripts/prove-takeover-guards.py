@@ -51,7 +51,7 @@ MUTANTS = [
     ("an-offer-keeps-its-id", HANDS, '\tif id != "" {\n', '\tif false && id != "" {\n', WALK),
     ("one-that-was-settled-is-not-made", HANDS, "\tif made.Settled {\n", "\tif false && made.Settled {\n", WALK),
     ("a-database-is-put-away-later", START + "/roles.go", "\tcase made.Settled:\n", "\tcase false && made.Settled:\n", WALK),
-    ("the-offer-is-forgotten-last", HANDS, "\tif err := held.ForgetOffer(ctx); err != nil {\n\t\treturn err\n\t}\n\treturn o.reach(stepHandedOver)", "\treturn o.reach(stepHandedOver)", WALK),
+    ("the-offer-is-forgotten-last", HANDS, "\tif err := held.ForgetOffer(ctx); err != nil {\n\t\treturn err\n\t}\n\treturn o.reach(stepHandedOver)", "\treturn o.reach(stepHandedOver)", BACK),
     ("a-controller-of-other-hosts-stops", HANDS, "!h.Own && len(names) > 0", "false && !h.Own && len(names) > 0", STOPS),
     ("hosts-without-workspaces-do-not", HANDS, "!h.Own && len(names) > 0", "!h.Own && len(names) >= 0", STOPS),
     ("a-lost-database-stops", START + "/roles.go", "\tcase made.Open():\n", "\tcase false && made.Open():\n", STOPS),
