@@ -423,7 +423,8 @@
 //
 // The data of a held workspace that go because its host has another folder of the name can be
 // of the very work that is in it, as after a database was restored that names workspaces which
-// the host has ended since. So the log says which repository they had, for a manager to attach.
+// the host has ended since. So the log says which repository they had, for a manager to attach
+// when it is.
 //
 // A workspace whose data is found is a discovery: the data has its host, what its
 // applied record says and what its agent named, and no backup repository. It keeps the ID that

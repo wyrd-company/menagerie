@@ -874,7 +874,7 @@ func TestTheLogSaysWhereADroppedWorkspaceBackedUp(t *testing.T) {
 		has     string
 		want    []string
 	}{
-		"it backed up":               {true, "another", []string{line + " and is not backed up; the dropped one backed up to old, and Move backups attaches that repository again"}},
+		"it backed up":               {true, "another", []string{line + " and is not backed up; the dropped one backed up to old; if the workspace that is listed now is the same one, Move backups attaches that repository again"}},
 		"it had no repository":       {false, "another", []string{line + "; the dropped one had no backup repository"}},
 		"its folder is gone":         {true, "nothing", nil},
 		"its folder is there":        {true, "itself", nil},
