@@ -60,6 +60,7 @@ func TestABoundConnectionSendsNothingAfterItsContext(t *testing.T) {
 			}
 			if given {
 				cancel()
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 				if _, err := conn.Read(piece); !errors.Is(err, net.ErrClosed) {
 					t.Errorf("the connection is not closed: %v", err)
 				}
