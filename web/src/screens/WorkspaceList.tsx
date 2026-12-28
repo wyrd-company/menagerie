@@ -162,6 +162,20 @@ export function WorkspaceList({
     if (inventory !== null && previous !== inventory && (previous !== null || mayHaveNewInventory))
       void refresh();
   }, [inventory, mayHaveNewInventory, refresh]);
+  const lastConnectionCheck = useRef<typeof hosts.data>(null);
+  useEffect(() => {
+    if (!hosts.data || !workspaces || lastConnectionCheck.current === hosts.data) return;
+    lastConnectionCheck.current = hosts.data;
+    if (
+      workspaces.some(
+        (ws) =>
+          !ws.host.connected &&
+          hosts.data?.hosts.some((host) => host.name === ws.host.name && host.connected),
+      )
+    ) {
+      void refresh();
+    }
+  }, [hosts.data, workspaces, refresh]);
   const showHosts = approved.length > 1 || new Set(workspaces?.map((ws) => ws.host.name)).size > 1;
   const grouped = showHosts && view === "host" && !hostFilter;
   const sorted = showHosts

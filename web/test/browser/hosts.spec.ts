@@ -1082,6 +1082,30 @@ for (const [screen, optional] of [
   });
 }
 
+test("a host poll that never answers times out so later polls can finish", async ({ page }) => {
+  await page.clock.install();
+  let reads = 0;
+  let stalled = true;
+  const reply = holdReply();
+  await page.route("**/api/hosts", async (route) => {
+    if (++reads === 2) await reply.promise;
+    await route
+      .fulfill({ json: { ...data, pending: stalled ? data.pending : [] } })
+      .catch(() => {});
+  });
+  await page.goto("/hosts");
+  await expect(page.getByText("SHA256:sample-spare")).toBeVisible();
+  await page.clock.runFor(5_100);
+  await expect.poll(() => reads).toBe(2);
+  await page.clock.runFor(15_100);
+  await expect(page.getByText("Hosts did not answer. Try again.")).toBeVisible();
+  stalled = false;
+  await page.clock.runFor(5_100);
+  await expect(page.getByText("SHA256:sample-spare")).toHaveCount(0);
+  await expect(page.getByText("Hosts did not answer. Try again.")).toHaveCount(0);
+  reply.release();
+});
+
 test("a policy retry keeps the last choices and focus until new policies arrive", async ({
   page,
 }) => {
@@ -1107,4 +1131,29 @@ test("a policy retry keeps the last choices and focus until new policies arrive"
   await expect(retry).toBeFocused();
   await expect(page.getByText("build did not answer the policy check.")).toHaveCount(0);
   await expect(policy).toBeChecked();
+});
+
+test("a fresh host list corrects Not known after a short break between polls", async ({ page }) => {
+  let workspaceReadable = false;
+  await page.clock.install();
+  await severalHosts(page);
+  await page.route("**/api/workspaces", async (route) => {
+    const { workspaces } = (await (await route.fetch()).json()) as { workspaces: Workspace[] };
+    await route.fulfill({
+      json: {
+        workspaces: workspaces.map((workspace) => ({
+          ...workspace,
+          host:
+            workspace.name === "sample-gamma" ? { ...build, connected: workspaceReadable } : office,
+        })),
+      },
+    });
+  });
+  await page.goto("/");
+  const row = page.getByRole("list", { name: "Workspaces on build" }).getByRole("listitem");
+  await expect(row.getByText("Not known")).toBeVisible();
+  workspaceReadable = true;
+  await page.clock.runFor(5_100);
+  await expect(row.getByText("Not known")).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "Start" })).toBeEnabled();
 });

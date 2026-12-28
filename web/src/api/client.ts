@@ -93,7 +93,7 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
   return (await (await request(path, init)).json()) as T;
 }
 
-export const listHosts = () => json<Hosts>("/api/hosts");
+export const listHosts = (signal?: AbortSignal) => json<Hosts>("/api/hosts", { signal });
 
 const approvalsPath = (name: string) => `/api/hosts/${encodeURIComponent(name)}/approvals`;
 

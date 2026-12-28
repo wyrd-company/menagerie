@@ -13,20 +13,30 @@ export function useHosts(screen: string) {
   }, []);
   const refresh = useCallback(() => {
     const current = ++requested.current;
-    return listHosts().then(
-      (result) => {
-        if (current > applied.current) {
+    const abort = new AbortController();
+    const timeout = window.setTimeout(() => abort.abort(), 15_000);
+    return listHosts(abort.signal)
+      .then(
+        (result) => {
+          if (current > applied.current) {
+            applied.current = current;
+            setData(result);
+            setError(null);
+          }
+        },
+        (e: unknown) => {
+          if (current <= applied.current) return;
           applied.current = current;
-          setData(result);
-          setError(null);
-        }
-      },
-      (e: unknown) => {
-        if (current <= applied.current) return;
-        applied.current = current;
-        setError(e instanceof Error ? e.message : String(e));
-      },
-    );
+          setError(
+            abort.signal.aborted
+              ? "Hosts did not answer. Try again."
+              : e instanceof Error
+                ? e.message
+                : String(e),
+          );
+        },
+      )
+      .finally(() => window.clearTimeout(timeout));
   }, []);
 
   useEffect(() => {
