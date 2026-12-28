@@ -831,6 +831,18 @@ var waitingJobs = map[string]struct {
 		})); err != nil {
 			w.t.Fatal(err)
 		}
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+			_, err := w.own.Assignment(w.t.Context(), "alpha")
+			if errors.Is(err, agentstore.ErrNotAssigned) {
+				break
+			}
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				w.t.Fatal("the agent still has the assignment of alpha")
+			}
+		}
 	}, run: func(w *waiting) *controller.Job {
 		return w.ask(`{"operation":"remove-copy","workspace":"alpha","host":"` + controllertest.Host + `"}`)
 	}},
