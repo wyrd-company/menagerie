@@ -40,16 +40,21 @@ import (
 type joining struct {
 	*testing.T
 	git *backuptest.Host
+	// relay is the way of the install to its Git host.
+	relay *backuptest.Relay
 	// remote is the backup repository, dir the workspace root with the workspaces alpha and shared,
 	// and kept the name that the other controller has for the repository.
 	remote, dir, kept string
 	repositories      *backups.Repositories
 	hosts             *controller.Controller
+	there             *store.Store
 	held              *agentstore.Store
 	manager           *jobs.Manager
 	// ticks have the schedule of the host sweep.
 	ticks chan time.Time
 	key   string
+	// stops ends the process of the install.
+	stops func()
 
 	mu     sync.Mutex
 	logged []string
@@ -58,7 +63,8 @@ type joining struct {
 func joins(t *testing.T) *joining {
 	t.Helper()
 	j := &joining{T: t, git: backuptest.New(t), dir: t.TempDir(), kept: "Everything", ticks: make(chan time.Time)}
-	t.Setenv("SSH_KNOWN_HOSTS", j.git.KnownHosts)
+	j.relay = j.git.Relay(t)
+	t.Setenv("SSH_KNOWN_HOSTS", j.git.KnownHosts+string(os.PathListSeparator)+j.relay.KnownHosts)
 	j.remote = filepath.Join(j.git.Dir, "backups.git")
 	if _, err := gogit.PlainInit(j.remote, true); err != nil {
 		t.Fatal(err)
@@ -72,7 +78,7 @@ func joins(t *testing.T) *joining {
 	docker := bareHost{hostname: hostname{name: "crane"}}
 	options := firststart.Options{Controller: filepath.Join(state, "menagerie.db"), Agent: filepath.Join(state, "agent.db"), Runtime: docker, Workspaces: root,
 		Records: firststart.Records{Folder: filepath.Join(state, "records")}, Logf: t.Logf}
-	repository := store.BackupRepository{Name: "Backups", URL: j.git.URL("backups.git"), Credential: store.Credential{Key: backuptest.AuthorizedKey(j.git.UserKey)}}
+	repository := store.BackupRepository{Name: "Backups", URL: j.relay.URL("backups.git"), Credential: store.Credential{Key: backuptest.AuthorizedKey(j.git.UserKey)}}
 
 	// The install, with both roles.
 	decided, held, err := firststart.Run(t.Context(), options)
@@ -104,6 +110,7 @@ func joins(t *testing.T) *joining {
 	if err != nil {
 		t.Fatal(err)
 	}
+	j.there = there
 	t.Cleanup(func() { _ = there.Close() })
 	repository.Name = j.kept
 	if _, err := there.RegisterBackupRepository(t.Context(), repository); err != nil {
@@ -136,15 +143,18 @@ func joins(t *testing.T) *joining {
 	ctx, cancel := context.WithCancel(context.Background())
 	credentials := gitCredentials(&config.Config{WyrwoodDirectory: filepath.Dir(j.git.AgentPath)}, nil)
 	j.held, j.manager, j.repositories = held, jobs.NewManager(ctx, jobs.Options{Place: agent.Places(held, root)}), &backups.Repositories{Credentials: credentials}
-	t.Cleanup(func() { cancel(); j.manager.Wait() })
 	go newCommits(root, held, j.repositories, j.manager).Schedule(ctx, j.ticks, t.Logf)
 	dial, err := agentsession.Enroll(agentsession.SSH{Address: listener.Addr().String(), HostKey: j.hosts.HostKey(), Name: "office"}, filepath.Join(state, "agent-key"), t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	j.key = ssh.FingerprintSHA256(dial.Key.PublicKey())
-	t.Cleanup(dialController(ctx, agent.Options{Data: held, HandOver: handOver, Jobs: j.manager, HostRequests: agent.HostRequests{Root: root, Status: docker, Credentials: credentials},
-		Host: func() agentprotocol.Host { return host(&config.Config{}, root) }, Logf: j.logs}, dial.Dial))
+	leave := dialController(ctx, agent.Options{Data: held, HandOver: handOver, Jobs: j.manager, HostRequests: agent.HostRequests{Root: root, Status: docker, Credentials: credentials},
+		Host: func() agentprotocol.Host { return host(&config.Config{}, root) }, Logf: j.logs}, dial.Dial)
+	j.stops = sync.OnceFunc(func() { cancel(); leave(); j.manager.Wait() })
+	t.Cleanup(j.stops)
+	// A test that fails while its Git host hangs ends too.
+	t.Cleanup(j.relay.Goes)
 	return j
 }
 
@@ -388,5 +398,52 @@ func TestABackupThatRunsAtTheAnswerEndsWithIt(t *testing.T) {
 	commit()
 	if got := j.branch("shared"); got != "of the first host" {
 		t.Errorf("after a commit of the workspace that keeps the name its branch has %q", got)
+	}
+}
+
+// TestATakeoverDoesNotWaitForAGitHostThatHangs has the push of the workspace whose name another host
+// has hang as the offer is settled: the Git host accepts the connection and says nothing. The job
+// ends nevertheless, so the host joins and reports its other workspace, and the push does not land
+// once the Git host answers. Then a push hangs as the process is to stop, and it stops.
+func TestATakeoverDoesNotWaitForAGitHostThatHangs(t *testing.T) {
+	j := joins(t)
+	j.approved()
+	j.writes(j.dir, "shared", "of the office")
+	hung := j.relay.Hangs(backuptest.FromHost, 0)
+	j.sweeps()
+	<-hung
+	job, ok := j.manager.Active("shared")
+	if !ok {
+		t.Fatal("no job of shared runs")
+	}
+	j.confirmed()
+	j.eventually("the host says that shared is not backed up any more", func() bool { return j.says("shared is not committed or backed up here any more") })
+	if snap := job.Snapshot(); snap.State != jobs.Failed || snap.Error.Kind != agent.KindNameTaken {
+		t.Errorf("by then the job is %+v, %+v", snap, snap.Error)
+	}
+	j.eventually("the host has reported its other workspace", func() (found bool) {
+		if err := j.there.Update(t.Context(), func(tx *store.Tx) (err error) { _, found, err = tx.Report("office", "alpha"); return err }); err != nil {
+			t.Fatal(err)
+		}
+		return found
+	})
+	j.relay.Goes()
+	j.git.Wait()
+	if got := j.branch("shared"); got != "" {
+		t.Errorf("once the Git host answers the branch of shared has %q", got)
+	}
+
+	hung = j.relay.Hangs(backuptest.FromHost, 0)
+	j.writes(j.dir, "alpha", "of the office")
+	j.sweeps()
+	<-hung
+	stopped := make(chan struct{})
+	go func() { j.stops(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Error("the process does not stop while a push hangs")
+		j.relay.Goes()
+		<-stopped
 	}
 }

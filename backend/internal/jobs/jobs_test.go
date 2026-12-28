@@ -567,10 +567,10 @@ func TestAFreeSlotIsTaken(t *testing.T) {
 	}
 }
 
-// TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn stops the job of a workspace. Whoever does so goes
-// on once the runner has returned and the slot is free, and the job fails with the reason that was
-// given, unless it had done its work by then.
-func TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn(t *testing.T) {
+// TestAJobThatIsStoppedSaysWhenItHasEnded stops the job of a workspace. Whoever does so hears when
+// the runner has returned and the slot is free, and the job fails with the reason that was given,
+// unless it had done its work by then. A job of another operation or workspace goes on.
+func TestAJobThatIsStoppedSaysWhenItHasEnded(t *testing.T) {
 	why := Error{Kind: "name-taken", Message: "another host has the name"}
 	for name, tt := range map[string]struct {
 		returns func(ctx context.Context) error
@@ -583,7 +583,9 @@ func TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := NewManager(t.Context(), Options{})
-			m.Stop("alpha", why)
+			if m.Stop("alpha", "commit", why) != nil {
+				t.Error("there is a job to stop")
+			}
 			began, returned := make(chan struct{}), false
 			job, err := m.Start("alpha", "commit", func(ctx context.Context, _ *Run) error {
 				close(began)
@@ -599,7 +601,10 @@ func TestAJobThatIsStoppedEndsBeforeItsCallerGoesOn(t *testing.T) {
 				t.Fatal(err)
 			}
 			<-began
-			m.Stop("alpha", why)
+			if m.Stop("alpha", "remove-copy", why) != nil || job.Snapshot().State != Running {
+				t.Error("a job of another operation is stopped")
+			}
+			<-m.Stop("alpha", "commit", why)
 			snap := job.Snapshot()
 			if !returned || snap.State != tt.state || (snap.Error == nil) != (tt.error == nil) || snap.Error != nil && *snap.Error != *tt.error {
 				t.Errorf("returned %t, and the job is %+v, %+v", returned, snap, snap.Error)

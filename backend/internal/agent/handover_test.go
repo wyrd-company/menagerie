@@ -187,7 +187,8 @@ func TestAnInstallWorksOnUntilItIsTakenOver(t *testing.T) {
 
 // TestAJobOfATakenNameEndsBeforeTheHostHasJoined has a job of each workspace run when the answer
 // comes. The one of the name that another host has is stopped once no other can begin, and the log and
-// the inventory wait for its end, however long that takes. The other one goes on.
+// the inventory wait for its end, however long that takes. The other one goes on, and so does a
+// removal of a folder whose name is taken, which a manager asked for.
 func TestAJobOfATakenNameEndsBeforeTheHostHasJoined(t *testing.T) {
 	handsOver(t, none, func(h *handover) {
 		h.offered(1)
@@ -211,8 +212,17 @@ func TestAJobOfATakenNameEndsBeforeTheHostHasJoined(t *testing.T) {
 			}
 		})
 		h.ok(err)
+		removal, err := h.jobs.Start("stray", agentprotocol.OperationRemoveCopy, func(ctx context.Context, _ *jobs.Run) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-goes:
+				return nil
+			}
+		})
+		h.ok(err)
 		synctest.Wait()
-		h.answered(agentprotocol.TakeOverResult{Workspaces: []string{"beta"}, NameTaken: []string{"alpha"}}, nil)
+		h.answered(agentprotocol.TakeOverResult{Workspaces: []string{"beta"}, NameTaken: []string{"alpha", "stray"}}, nil)
 		if len(pushed) != 1 {
 			h.Fatalf("the job of alpha goes on: %+v, %+v", taken.Snapshot(), taken.Snapshot().Error)
 		}
@@ -233,8 +243,49 @@ func TestAJobOfATakenNameEndsBeforeTheHostHasJoined(t *testing.T) {
 		if snap := taken.Snapshot(); snap.State != jobs.Failed || snap.Error.Kind != agent.KindNameTaken || !strings.Contains(snap.Error.Message, "a workspace on another host has the name alpha") {
 			h.Errorf("the job of alpha is %+v, %+v", snap, snap.Error)
 		}
-		if snap := kept.Snapshot(); snap.State != jobs.Succeeded {
-			h.Errorf("the job of beta is %+v, %+v", snap, snap.Error)
+		<-removal.Done()
+		for _, job := range []*jobs.Job{kept, removal} {
+			if snap := job.Snapshot(); snap.State != jobs.Succeeded {
+				h.Errorf("the %s of %s is %+v", snap.Operation, snap.Workspace, snap.Error)
+			}
+		}
+	})
+}
+
+// TestASessionThatEndsDoesNotWaitForAJobOfATakenName has the session end while the job of a taken
+// name takes long to end. The agent dials again, offers the same, and hears the same answer, which it
+// does not store twice. It has joined once the job has ended, in whatever session that is, and an
+// agent that ends does not wait at all.
+func TestASessionThatEndsDoesNotWaitForAJobOfATakenName(t *testing.T) {
+	handsOver(t, none, func(h *handover) {
+		h.offered(1)
+		goes := make(chan struct{})
+		goOn := sync.OnceFunc(func() { close(goes) })
+		defer goOn()
+		_, err := h.jobs.Start("alpha", agentprotocol.OperationCommit, func(ctx context.Context, _ *jobs.Run) error { <-goes; return ctx.Err() })
+		h.ok(err)
+		synctest.Wait()
+		taken := agentprotocol.TakeOverResult{Workspaces: []string{"beta"}, NameTaken: []string{"alpha"}}
+		h.answered(taken, nil)
+		for range 3 {
+			h.again()
+			h.offered(1)
+			if hello := h.hello(); hello.Takeover == nil || *hello.Takeover != h.id {
+				h.Fatalf("the hello names the offer %v", hello.Takeover)
+			}
+			h.answered(taken, nil)
+			time.Sleep(time.Minute)
+			if said := h.said(); len(said) != 0 || len(h.settled) != 1 {
+				h.Errorf("before the job has ended the agent says %q, and has stored %d answers", said, len(h.settled))
+			}
+		}
+		goOn()
+		if said := h.said(); !slices.Contains(said, "inventory alpha beta stray") || h.lines("alpha is not committed or backed up here any more") != 1 {
+			h.Errorf("after it the agent says %q", said)
+		}
+		h.again()
+		if hello := h.hello(); hello.Takeover != nil {
+			h.Errorf("the offer is made again: %s", *hello.Takeover)
 		}
 	})
 }

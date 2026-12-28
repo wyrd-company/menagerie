@@ -283,19 +283,20 @@ func (m *Manager) Active(workspace string) (*Job, bool) {
 	return job, ok
 }
 
-// Stop cancels the workspace's unfinished job, and returns once it has ended, with all that it was
-// doing, and has given back the workspace's slot. It fails with why, unless it succeeds
-// nevertheless because it had done its work by then. Without such a job it returns at once.
-func (m *Manager) Stop(workspace string, why Error) {
+// Stop cancels the workspace's unfinished job of this operation, and gives what is closed once it
+// has ended, with all that it was doing, and has given back the workspace's slot. It fails with why,
+// unless it succeeds nevertheless because it had done its work by then, or had passed a time limit
+// before. It is nil without such a job.
+func (m *Manager) Stop(workspace, operation string, why Error) (ended <-chan struct{}) {
 	job, ok := m.Active(workspace)
-	if !ok {
-		return
+	if !ok || job.operation != operation {
+		return nil
 	}
 	job.mu.Lock()
 	job.stopped = &why
 	job.mu.Unlock()
 	job.cancel(errors.New(why.Message))
-	<-job.done
+	return job.done
 }
 
 // All returns every job of this process, in the order they started.

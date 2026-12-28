@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
@@ -79,20 +78,31 @@ func (a *Agent) handsOver(ctx context.Context, s *agentsession.Session) bool {
 	}
 	// It is stored also when the session has ended. When that fails for as long as the session
 	// lasts, the next one gets the same answer.
-	if err := retry.Until(ctx, a.logged("storing that this install was taken over"), func(ctx context.Context) error {
-		return offer.Settled(context.WithoutCancel(ctx), taken)
-	}); err != nil {
-		return false
+	if !a.settled {
+		if err := retry.Until(ctx, a.logged("storing that this install was taken over"), func(ctx context.Context) error {
+			return offer.Settled(context.WithoutCancel(ctx), taken)
+		}); err != nil {
+			return false
+		}
+		a.settled = true
+		// A job that begins from here on finds no assignment of such a name. A commit that had found
+		// it may be about to push, over the branch that is the other workspace's now, so it ends
+		// first. Any other job of the name is the controller's, which knows whose it is.
+		for _, name := range taken.NameTaken {
+			if ended := a.opts.Jobs.Stop(name, agentprotocol.OperationCommit, jobs.Error{Kind: KindNameTaken, Message: fmt.Sprintf("the job was stopped, because a workspace on another host has the name %s and its backup branch; the folder here stays as it is, and is not backed up any more", name)}); ended != nil {
+				a.stopping = append(a.stopping, ended)
+			}
+		}
 	}
-	// A job that begins from here on finds no assignment of such a name. One that had found it may
-	// be about to push, over the branch that is the other workspace's now, so it ends first.
-	var over sync.WaitGroup
-	for _, name := range taken.NameTaken {
-		over.Go(func() {
-			a.opts.Jobs.Stop(name, jobs.Error{Kind: KindNameTaken, Message: fmt.Sprintf("the job was stopped, because a workspace on another host has the name %s and its backup branch; the folder here stays as it is, and is not backed up any more", name)})
-		})
+	// A session that ends does not wait for it. The next one makes the offer again, hears the same
+	// answer, and waits in its place.
+	for _, ended := range a.stopping {
+		select {
+		case <-ended:
+		case <-ctx.Done():
+			return false
+		}
 	}
-	over.Wait()
 	for _, name := range taken.NameTaken {
 		a.opts.Logf("menagerie: %s is not committed or backed up here any more, because a workspace on another host has the name; its folder and its container stay as they are", name)
 	}

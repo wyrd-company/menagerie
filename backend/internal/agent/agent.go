@@ -91,8 +91,9 @@
 // inventory and no report of a workspace, because nothing here is to be found by the controller
 // before it was handed over. The events of its jobs it sends. With the answer it stores that the
 // offer is settled, and from then on it is an agent as any other. A workspace whose name another
-// host has loses its assignment in that step, and a job of it that runs is stopped: nothing here
-// commits it or pushes to its branch any more.
+// host has loses its assignment in that step, and a commit of it that runs is stopped. The host is
+// an agent as any other once that has ended: nothing here commits the folder or pushes to its
+// branch any more. A session that ends first does not wait, and the next one offers the same.
 //
 // # What the controller decides
 //
@@ -175,8 +176,12 @@ type Agent struct {
 	answers    map[string]*answer
 	// cancelled are the jobs a cancel-job ended.
 	cancelled map[string]bool
-	// handOver is that of the Options until it is settled.
+	// handOver is that of the Options until it is settled and what stops with it has ended.
+	// stopping are those ends, once the answer is stored, which settled says. The sessions look
+	// at the two one after another.
 	handOver *HandOver
+	settled  bool
+	stopping []<-chan struct{}
 
 	looks *looks
 }
