@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.3
+
+### Features
+
+- Before upgrading from 0.6.2, back up Menagerie's configuration and `/var/lib/menagerie` volume, and check that the workspace root is mounted at its configured path. Keep the existing configuration for a single host. The first start divides `menagerie.db` into controller and agent databases and saves `menagerie.db.before-split` for rollback. If you have workspaces but none has a Git repository, check that the correct root is mounted, then accept it with an empty `.menagerie-workspace-root` file before running jobs. Check the startup log for the root warning.
+  
+  Run one controller for several workspace hosts. Set `oidc` for the controller and `workspace-root` for an agent. A standalone controller uses one volume and no Docker or Wyrwood sockets. Expose `agents.listen` on a private network and configure `controller.address`, `controller.host-key` and a stable `controller.name` on each separate agent. In **Hosts**, compare each pending key fingerprint with the agent log before approval. Back up `state/controller-key` and each remote agent's `state/agent-key` with their databases. When upgrading a deployment with multiple hosts, bring the controller and its agents to the same image version. A host with an incompatible protocol keeps running its containers and local backups, while manager operations on it wait for the upgrade.
+  
+  Turn an existing install into an agent without recreating its workspaces. Check that the host offers the credentials on shared template and backup registrations before joining. Check the controller's required policies and the joining host's grant, since every joining workspace receives any required policies the controller keeps. Join the install whose workspace names and policy settings you want to keep first. A takeover with a name conflict waits for confirmation. After the joining host reports again, use **Commit** on its host card once for each workspace that kept its name so that its backup branch has its own files. The other folder can be removed through **Hosts** after you save any work you need. Keep the latest `menagerie.db.taken-over*` archive to return to an independent install on this version.
+  
+  Browse workspaces by host or name, and see which host runs each job. On **Hosts**, **Add a host** gives separate configuration examples for a new machine and an existing Menagerie install. When several hosts are approved, choose a host before creating a workspace. The form shows which template, backup repository and policy choices the selected host cannot use. Keep working on connected hosts when another host is away. An agent can commit and back up locally from its own database while the controller is away.
+  
+  API clients sending `POST /api/jobs` with `create` must supply `host` when more than one host is approved. Workspace responses, jobs and webhook job alerts now identify their host. Update webhook receivers that validate the payload to accept the `host` field. The Host API lists agents, manages approval and takeover, and reports connectivity. A request to a disconnected host can return `host-offline`, and a request needing a host for a check can return `host-unavailable` if none can run it. Requests that need a host to finish joining return `takeover-waiting`. A job that needs a missing credential returns `host-lacks-credential` before it starts. Use `remove-copy` with `host` and the workspace name to remove a folder whose name belongs to a workspace on another host. Set its time limit with `job-limits.operations.remove-copy`.
+
+### Fixes
+
+- Refuse an interview answer that exceeds the 64 MiB message limit with `answer-too-large`, and keep the interview waiting for a valid answer.
+- End an SSH backup when its job is cancelled or reaches its configured time limit, including when the Git server stops responding.
+- Keep workspace records when a disk or share containing the workspace root is missing. Jobs and commits wait for the host's root to be available, and a job already using the missing root fails as `workspace-root-unreadable`. A folder made independently during a create is discovered without inheriting that create's settings. If a workspace definition is unreadable, a start leaves its binding, key and container name intact.
+
 ## 0.6.2
 
 ### Fixes
