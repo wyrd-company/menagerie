@@ -7,16 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/applied"
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
-	"github.com/wyrd-company/menagerie/backend/internal/templates"
-	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 // templateVersions reads a template as the API lists it.
@@ -76,18 +76,13 @@ func TestVersionsAreFoundOnTheScheduleAndOnRequestWithNoRestart(t *testing.T) {
 	if status, body := a.post(t, "/api/templates", `{"name":"Found","address":"`+kit+`"}`); status != http.StatusCreated {
 		t.Fatalf("register: %d %s", status, body)
 	}
-	root, err := workspace.NewRoot(a.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg := &registry.Registry{Data: a.data, Templates: templates.New(a.socket), Root: root}
 	ctx, cancel := context.WithCancel(context.Background())
 	ticks := make(chan time.Time)
 	logged := &lockedText{}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		reg.Schedule(ctx, ticks, func(format string, args ...any) { fmt.Fprintf(logged, format+"\n", args...) })
+		a.registry.Schedule(ctx, ticks, func(format string, args ...any) { fmt.Fprintf(logged, format+"\n", args...) })
 	}()
 	t.Cleanup(func() { cancel(); <-done })
 	waitUntil(t, "the check at start", func() bool {
@@ -181,10 +176,23 @@ func TestAnUnknownAppliedVersionUpgradesOnlyByDescentThroughTheTemplateService(t
 		t.Fatalf("template upgrade: %d %s", status, body)
 	}
 	ctx := context.Background()
-	for name, commit := range map[string]string{"ahead": first, "aside": side} {
-		if err := a.data.SetAppliedVersion(ctx, name, store.AppliedVersion{Commit: commit}); err != nil {
-			t.Fatal(err)
-		}
+	// The commit that one has gives no version, and the record of the other is of the side.
+	if err := a.data.Update(ctx, func(tx *store.Tx) error {
+		return tx.SetAppliedVersion("ahead", store.AppliedVersion{Commit: first})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(a.root, "aside", applied.FileName)
+	record, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(record), first) {
+		t.Fatalf("the applied record is %s, %v", record, err)
+	}
+	if err := os.WriteFile(path, []byte(strings.NewReplacer(first, side, "@1.0.0", "@side").Replace(string(record))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	controllertest.Look(t, a.hosts)
+	if version, err := a.data.AppliedVersion(ctx, "aside"); err != nil || version != (store.AppliedVersion{Commit: side}) {
+		t.Fatalf("the workspace has %+v, %v", version, err)
 	}
 	job, _ := a.drive(t, "upgrade", "aside", "", map[string]any{"extra": "added"})
 	snap := job.Snapshot()

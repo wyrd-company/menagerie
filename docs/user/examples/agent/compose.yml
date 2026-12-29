@@ -1,0 +1,35 @@
+name: menagerie
+
+services:
+  menagerie:
+    image: ${MENAGERIE_IMAGE:-ghcr.io/wyrd-company/menagerie:0.6.3}
+    container_name: menagerie
+    restart: unless-stopped
+    environment:
+      SSH_AUTH_SOCK: /run/wyrwood/ssh-agent.sock
+    volumes:
+      - type: bind
+        source: ${MENAGERIE_WORKSPACE_ROOT:-/srv/menagerie/workspaces}
+        target: ${MENAGERIE_WORKSPACE_ROOT:-/srv/menagerie/workspaces}
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MENAGERIE_WORKSPACE_SOCKETS:-/srv/menagerie/sockets}
+        target: ${MENAGERIE_WORKSPACE_SOCKETS:-/srv/menagerie/sockets}
+        bind:
+          create_host_path: false
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${WYRWOOD_CONSUMER_DIRECTORY:-/run/wyrwood/containers/menagerie}
+        target: /run/wyrwood
+        bind:
+          create_host_path: false
+      # For templates that name a seccomp profile outside the workspace root, mount its folder.
+      # - /srv/menagerie/seccomp:/srv/menagerie/seccomp:ro
+      # For custom SSH Git hosts, mount your verified host keys.
+      # - ./known_hosts:/etc/ssh/ssh_known_hosts:ro
+      - ./config.yml:/etc/menagerie/config.yml:ro
+      - menagerie-data:/var/lib/menagerie
+
+volumes:
+  menagerie-data:

@@ -169,7 +169,7 @@ func TestAJobLimitStopsAStalledTemplateSchemaLoad(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &snapshot); err != nil {
 			t.Fatal(err)
 		}
-		job, _ := a.manager.Get(snapshot.JobID)
+		job, _ := a.hosts.Get(snapshot.JobID)
 		select {
 		case <-held:
 		case <-time.After(5 * time.Second):

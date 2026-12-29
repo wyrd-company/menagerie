@@ -7,7 +7,9 @@
 // services' user. The image's start-up runs it as root before either
 // service starts:
 //
-//	menagerie-folders -uid UID -gid GID -root WORKSPACE_ROOT
+//	menagerie-folders -uid UID -gid GID [-root WORKSPACE_ROOT]
+//
+// A controller that is no agent has no workspace root, and never runs as root.
 //
 // The folders are /run/menagerie, the template service's socket folder,
 // and /var/lib/menagerie with its toha, home, candidates, state and
@@ -64,10 +66,10 @@ var afterCreate = func(path string) {}
 func main() {
 	uid := flag.Int("uid", -1, "the services' user id")
 	gid := flag.Int("gid", -1, "the services' group id")
-	root := flag.String("root", "", "the workspace root, named in messages")
+	root := flag.String("root", "", "the workspace root, named in messages, and none for a controller that is no agent")
 	flag.Parse()
-	if *uid < 0 || *gid < 0 || *root == "" || flag.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: menagerie-folders -uid UID -gid GID -root WORKSPACE_ROOT")
+	if *uid < 0 || *gid < 0 || *root == "" && *uid == 0 || flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "usage: menagerie-folders -uid UID -gid GID [-root WORKSPACE_ROOT]; without a workspace root the user is not root")
 		os.Exit(2)
 	}
 	if err := prepare(folders, *uid, *gid, *root); err != nil {
@@ -207,15 +209,24 @@ func check(fd int, f folder, uid int, root string) error {
 		}
 		switch {
 		case st.Uid != 0:
-			return fmt.Errorf("%s belongs to uid %d, but Menagerie runs as uid %d, the owner of %s. Remove the data volume or give it to uid %d.", f.path(), st.Uid, uid, root, uid)
+			return belongs(f.path(), int(st.Uid), "", uid, root)
 		case !empty:
-			return fmt.Errorf("%s belongs to uid 0 and is not empty, but Menagerie runs as uid %d, the owner of %s. Remove the data volume or give its contents to uid %d.", f.path(), uid, root, uid)
+			return belongs(f.path(), 0, " and is not empty", uid, root)
 		}
 	}
 	if f.contents {
 		return checkContents(fd, f.path(), uid, root)
 	}
 	return nil
+}
+
+// belongs refuses what another user than Menagerie's has. A controller alone can have the only
+// record of what managers decided for every host, so its data are never to be removed.
+func belongs(what string, owner int, is string, uid int, root string) error {
+	if root == "" {
+		return fmt.Errorf("%s belongs to uid %d%s, but Menagerie runs as uid %d, because a controller that is no agent does not run as root. Give the data volume with all that is in it to uid %d.", what, owner, is, uid, uid)
+	}
+	return fmt.Errorf("%s belongs to uid %d%s, but Menagerie runs as uid %d, the owner of %s. Remove the data volume or give its contents to uid %d.", what, owner, is, uid, root, uid)
 }
 
 // checkContents walks a folder through descriptors, never following a
@@ -232,7 +243,7 @@ func checkContents(fd int, path string, uid int, root string) error {
 		}
 		entry := filepath.Join(path, name)
 		if int(st.Uid) != uid {
-			return fmt.Errorf("%s in /var/lib/menagerie belongs to uid %d, but Menagerie runs as uid %d, the owner of %s. Remove the data volume or give its contents to uid %d.", entry, st.Uid, uid, root, uid)
+			return belongs(entry+" in /var/lib/menagerie", int(st.Uid), "", uid, root)
 		}
 		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
 			child, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

@@ -8,34 +8,40 @@ Use the **Workspaces** screen to inspect your fleet, create workspaces, control 
 
 ## Inspect the workspace list
 
-Every direct child folder of `workspace-root` whose name does not start with a dot appears as a row on **Workspaces**, showing:
+**Workspaces** shows workspaces across approved hosts. With several hosts, use **By host** to see each host's workspaces, status, architecture and free space. Choose **By name** for an alphabetical list and use **Host** to filter it. The browser remembers your view. Each workspace row shows:
 
 - **Container state:** **Running**, **Stopped**, **No container**, or **No folder** (a deleted folder that still holds a Wyrwood binding or Xolotl key, offering only **Delete**).
 - **Backup repository:** **Backs up to `<name>`** (hover for the URL) or **No backup repository**.
 - **Template and version:** the registered template name (or **Unregistered template**), the applied version (such as **1.0.0 applied** or **Unknown version**), and **Needs upgrade** when the template's current version is newer.
 - **Policies:** selected policy names (or **No policies**), **Needs choice** for incomplete policy groups, and apply status (**Policies applied**, **Policies pending**, **Policies failed**, or **Policy import pending**).
 
-Choose **Refresh** to re-read workspace folders, Docker containers, and Menagerie's state. While any job runs on a workspace, its row is busy and runs one job at a time while other workspaces remain usable. Open any row in **Jobs since Menagerie started** to view its live console (job history stays in memory until Menagerie restarts).
+An agent notices changes you make by hand to workspace folders and containers on its host. A folder whose name is already held by a workspace on another host appears on **Hosts** instead. While its host is away, a workspace shows **Not known** alongside its last report when there is one. Each workspace runs one job at a time. Open an entry in **Recent jobs** to see its host and live console.
 
-![The workspace list with one stopped and two running workspaces](assets/list.png)
+![Workspaces grouped by host with the By host and By name views above the list](assets/workspaces-by-host.png)
 
 ## Create a workspace
 
-1. Choose **New workspace**.
+1. Choose **New workspace**. If there is more than one approved host, choose the host first.
 2. Pick a registered template (shown with its current version) and a registered backup repository (selected automatically when only one exists).
-3. Enter the workspace name, which becomes its folder name. On a host with provisioning, use 1 to 63 lowercase letters, digits, `_`, or `-`, starting with a letter or digit.
+3. Enter the workspace name, which must be available across all hosts and becomes its folder name. On a host with provisioning, use 1 to 63 lowercase letters, digits, `_`, or `-`, starting with a letter or digit.
 4. Select a policy in every required group (single-select groups take one choice; multi-select groups take at least one) and any optional policies. Required policies are pre-selected.
 5. Choose **Begin interview** and answer each batch of template questions. Invalid answers return marked on their fields with your inputs preserved. Nothing is written until the interview completes.
 
+![The New workspace page asking you to choose a host before continuing](assets/workspace-choose-host.png)
+
+The form hides templates and backup repositories when it knows the host lacks their credentials. If you change hosts, it keeps choices the new host can use and names the ones it cannot use. Pick the missing choices again, choose another host, or give this host the required credential or policy grant. A notice that the host did not answer means the check is unavailable. Use **Check again** for credentials or **Retry policies** for policies.
+
 ![A template interview form when creating a workspace](assets/create-interview.png)
 
-To abandon an unanswered create interview and free the workspace name, choose **Cancel create** while the job shows **Awaiting answers** (or reopen the create job from **Jobs since Menagerie started** and cancel it there).
+To abandon an unanswered create interview and free the workspace name, choose **Cancel create** while the job shows **Awaiting answers** (or reopen the create job from **Recent jobs** and cancel it there).
 
-Once the interview completes, the console runs `initialize-repository`, `generate`, `host-prerequisites`, `commit`, `backup`, `initialize-command`, `build`, and `up`. Templates declaring `customizations.menagerie` also run `read-definition`, `issue-key`, `bind`, `create-container`, `wait-for-sockets`, and `verify` (and `retire` to clean up superseded bindings or keys).
+After the interview, a create without a provisioning declaration runs `initialize-repository`, `generate`, `host-prerequisites`, `commit`, `backup`, `read-definition`, and `up`. Before `up`, the console adds `initialize-command` if the definition has one and `build` if it uses a Compose service or requires a build. A template with `customizations.menagerie` reads the definition before provisioning and can also run `issue-key`, `bind`, `create-container`, `wait-for-sockets`, `verify`, and `retire`.
 
 ![The job console of a completed create job with provisioning phases](assets/provisioning-console.png)
 
 If a create fails after `generate`, fix the cause and choose **Start** on the workspace row to finish committing, backing up, and starting the container. If a branch with the workspace's name already exists in the backup repository from an earlier deleted workspace, `backup` copies it to `archive/<name>-<UTC-stamp>` first and names the copy in the console.
+
+If Menagerie stops just as a create makes its folder, or someone else makes a folder of that name while the create runs, the folder is listed as a workspace of its own, without a template and without a backup repository. When it is empty, choose **Delete** on its row and create the workspace again.
 
 ## Stop, start, and rebuild a workspace
 

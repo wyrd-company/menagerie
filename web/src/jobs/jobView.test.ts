@@ -19,6 +19,7 @@ function fold(events: [string, string][], start: JobView = initialJobView): JobV
 
 const job: Job = {
   jobId: "job-1",
+  host: "local",
   workspace: "sample-space",
   operation: "create",
   state: "waiting-for-answers",

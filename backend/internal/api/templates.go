@@ -10,13 +10,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/backuprepos"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
 	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/templatecheck"
 	"github.com/wyrd-company/menagerie/backend/internal/templates"
 )
 
@@ -47,6 +51,7 @@ type Template struct {
 	// imported, whose URL chooses its credential.
 	Credential *BackupCredential `json:"credential"`
 	Workspaces []string          `json:"workspaces"`
+	UnusableOn []string          `json:"unusableOn"`
 	// NewestVersion is the newest found version, or null when none is.
 	NewestVersion *string `json:"newestVersion"`
 	// Versions are the found versions, in ascending order.
@@ -72,8 +77,8 @@ type LastCheck struct {
 	Failure *string   `json:"failure"`
 }
 
-func templateOf(t store.Template) Template {
-	out := Template{ID: t.ID, Name: t.Name, Address: t.Address, CurrentVersion: t.CurrentVersion, Workspaces: t.Workspaces,
+func (s *Server) templateOf(t store.Template) Template {
+	out := Template{ID: t.ID, Name: t.Name, Address: t.Address, CurrentVersion: t.CurrentVersion, Workspaces: t.Workspaces, UnusableOn: s.opts.Hosts.UnusableOn(t.Credential),
 		Versions: []TemplateVersion{}, CurrentMoved: t.CurrentMoved(), Credential: credentialOf(t.Credential)}
 	if t.RunnerImage != "" {
 		image := t.RunnerImage
@@ -112,7 +117,7 @@ func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]Template, 0, len(registered))
 	for _, t := range registered {
-		out = append(out, templateOf(t))
+		out = append(out, s.templateOf(t))
 	}
 	writeJSON(w, http.StatusOK, map[string][]Template{"templates": out})
 }
@@ -185,11 +190,11 @@ func (s *Server) registerTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Check {
 		// The checks passed; nothing was stored.
-		writeJSON(w, http.StatusOK, templateOf(tpl))
+		writeJSON(w, http.StatusOK, s.templateOf(tpl))
 		return
 	}
 	w.Header().Set("Location", "/api/templates/"+tpl.ID)
-	writeJSON(w, http.StatusCreated, templateOf(tpl))
+	writeJSON(w, http.StatusCreated, s.templateOf(tpl))
 }
 
 // templateCredential is the credential a template request names, or a
@@ -230,7 +235,7 @@ func (s *Server) setTemplateCredential(w http.ResponseWriter, r *http.Request) {
 		writeRegistryError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, templateOf(tpl))
+	writeJSON(w, http.StatusOK, s.templateOf(tpl))
 }
 
 // readTemplateAddress answers the Git URL of an address, for the form
@@ -277,7 +282,7 @@ func (s *Server) upgradeTemplate(w http.ResponseWriter, r *http.Request) {
 		writeRegistryError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, templateOf(tpl))
+	writeJSON(w, http.StatusOK, s.templateOf(tpl))
 }
 
 // checkTemplateVersions checks a template for new versions on request and
@@ -292,7 +297,7 @@ func (s *Server) checkTemplateVersions(w http.ResponseWriter, r *http.Request) {
 		writeRegistryError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, templateOf(tpl))
+	writeJSON(w, http.StatusOK, s.templateOf(tpl))
 }
 
 func (s *Server) editTemplate(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +330,7 @@ func (s *Server) editTemplate(w http.ResponseWriter, r *http.Request) {
 		writeRegistryError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, templateOf(tpl))
+	writeJSON(w, http.StatusOK, s.templateOf(tpl))
 }
 
 func (s *Server) removeTemplate(w http.ResponseWriter, r *http.Request) {
@@ -351,7 +356,8 @@ const KindUnknownTemplate = "unknown-template"
 
 func writeRegistryError(w http.ResponseWriter, err error) {
 	var (
-		check       *registry.CheckError
+		remote      *agentprotocol.Error
+		check       *templatecheck.CheckError
 		invalid     *registry.InvalidError
 		exists      *store.TemplateExistsError
 		inUse       *store.TemplateInUseError
@@ -371,8 +377,14 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNoTemplate):
 		writeError(w, http.StatusNotFound, apiError{Kind: KindUnknownTemplate, Message: "no registered template has this id"})
 	case errors.As(err, &unavailable):
-		writeError(w, http.StatusServiceUnavailable, apiError{Kind: "template-service-unavailable", Message: "the template service could not be reached or failed the request; try again"})
+		message := "the template service could not be reached or failed the request; try again"
+		if errors.Is(unavailable, context.DeadlineExceeded) {
+			message = fmt.Sprintf("the template service did not answer within %s; try again", agentsession.TemplateCheckWait)
+		}
+		writeError(w, http.StatusServiceUnavailable, apiError{Kind: "template-service-unavailable", Message: message})
+	case errors.As(err, &remote):
+		writeHostError(w, remote)
 	default:
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
+		writeHostError(w, err)
 	}
 }

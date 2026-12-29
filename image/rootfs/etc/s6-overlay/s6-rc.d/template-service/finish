@@ -1,2 +1,6 @@
 #!/bin/sh
+# 125 has s6 leave a service down that is not to run beside a controller alone.
+# shellcheck source=/dev/null disable=SC2154 # menagerie-prepare writes these values
+. /run/menagerie-identity
+case " $roles " in *" agent "*) ;; *) exit 125 ;; esac
 exec /etc/s6-overlay/scripts/menagerie-finish template-service "$@"

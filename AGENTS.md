@@ -8,6 +8,8 @@ template service (Toha) under s6-overlay.
 
 Use `task` verbs: `task --list`. `task check` is CI. The live suites
 (`task test:live`) need Docker that may run privileged containers.
+`task hosts:up` leaves a controller and two hosts up to look at, and
+`task hosts:down` removes them (`CONTRIBUTING.md`).
 
 ## Conventions an agent gets wrong
 

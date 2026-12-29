@@ -5,12 +5,13 @@ import { PoliciesScreen } from "./Policies.tsx";
 import type { Policies, PolicySettings } from "../api/types.ts";
 
 const example = (): Policies => ({
+  unavailableOn: [],
   grant: { agents: ["host"], policies: ["*"], actions: ["read", "bind"] },
   policies: [
-    { name: "workspace", valueNames: [], inGrant: true },
-    { name: "one", valueNames: [], inGrant: true },
-    { name: "two", valueNames: [], inGrant: true },
-    { name: "lost", valueNames: [], inGrant: false },
+    { name: "workspace", valueNames: [], inGrant: true, notGrantedOn: [] },
+    { name: "one", valueNames: [], inGrant: true, notGrantedOn: [] },
+    { name: "two", valueNames: [], inGrant: true, notGrantedOn: [] },
+    { name: "lost", valueNames: [], inGrant: false, notGrantedOn: [] },
   ],
   settings: { required: [], groups: [], revision: 3 },
 });

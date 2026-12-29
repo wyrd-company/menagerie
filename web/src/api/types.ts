@@ -11,8 +11,81 @@ export interface ActiveJob {
   state: string;
 }
 
+export interface Hosts {
+  controllerHostKey: string;
+  hosts: Host[];
+  pending: PendingHost[];
+}
+
+export interface Host {
+  name: string;
+  fingerprint: string | null;
+  connected: boolean;
+  reportedAt: string | null;
+  updateNeeded: boolean;
+  menagerieVersion: string | null;
+  architecture: string | null;
+  freeBytes: number | null;
+  credentials: {
+    githubApps: Omit<GitHubAppChoice, "hosts">[];
+    sshKeys: Omit<SSHKeyChoice, "hosts">[];
+    sshAgent: string | null;
+  } | null;
+  workspaces: string[];
+  nameTaken: string[];
+  takeover: Takeover | null;
+}
+
+export interface TakeoverContents {
+  workspaces: string[];
+  templates: string[];
+  backupRepositories: string[];
+  policySettings: boolean;
+}
+
+export interface TakenName {
+  name: string;
+  host: string;
+}
+
+export type Takeover =
+  | {
+      state: "waiting";
+      offerId: string;
+      brings: TakeoverContents;
+      nameTaken: TakenName[];
+      confirmed: boolean;
+      lacksCredentials: {
+        kind: "template" | "backup-repository";
+        name: string;
+        credential: BackupCredential;
+      }[];
+      problem: string | null;
+    }
+  | (TakeoverContents & {
+      state: "done";
+      offerId: string;
+      at: string;
+      replaced: string[];
+      unfinishedCreates: string[];
+      nameTaken: TakenName[];
+      kept: {
+        kind: "template" | "backup-repository" | "policy-settings";
+        name: string;
+        message: string;
+      }[];
+    });
+
+export interface PendingHost {
+  name: string;
+  fingerprint: string;
+  address: string;
+  replaces: boolean;
+}
+
 export interface Workspace {
   name: string;
+  host: { name: string; connected: boolean; reportedAt: string | null };
   state: WorkspaceState | (string & {});
   containerId: string | null;
   activeJob: ActiveJob | null;
@@ -64,6 +137,7 @@ export interface BackupRepository extends BackupRepositoryRef {
    */
   credential: BackupCredential | null;
   workspaces: string[];
+  unusableOn: string[];
 }
 
 /** A backup repository's registration checks, in the order they run. */
@@ -73,6 +147,7 @@ export type BackupCheck = "url" | "credential" | "write";
 export interface GitHubAppChoice {
   name: string;
   server: string;
+  hosts: string[];
 }
 
 /** An SSH key Wyrwood's agent offers, named by its Transit key. */
@@ -81,6 +156,7 @@ export interface SSHKeyChoice {
   fingerprint: string;
   /** Authorized-keys form with no comment: the line a Git host takes. */
   publicKey: string;
+  hosts: string[];
 }
 
 /** The credentials a backup repository can name. */
@@ -89,6 +165,7 @@ export interface Credentials {
   sshKeys: SSHKeyChoice[];
   /** Null when the agent listed its keys, else why it listed none. */
   sshAgent: string | null;
+  unavailableOn: string[];
 }
 
 /** A registered template. */
@@ -107,6 +184,7 @@ export interface Template {
   credential: BackupCredential | null;
   /** The names of the workspaces that use it. */
   workspaces: string[];
+  unusableOn: string[];
   /** The newest found version, or null when none is found. */
   newestVersion: string | null;
   /** The found versions, in ascending order. */
@@ -144,7 +222,8 @@ export type Operation =
   | "apply-branch"
   | "delete"
   | "apply-policies"
-  | "move-backup";
+  | "move-backup"
+  | "remove-copy";
 
 export interface ErrorBody {
   kind: string;
@@ -158,6 +237,8 @@ export type JobState = "running" | "waiting-for-answers" | "succeeded" | "failed
 
 export interface Job {
   jobId: string;
+  /** The host that runs the job. The workspace of the name can be that of another host. */
+  host: string;
   workspace: string;
   operation: Operation | (string & {});
   state: JobState | (string & {});
@@ -296,6 +377,7 @@ export interface PolicySettings {
 }
 export interface Policies {
   grant: { agents: string[]; policies: string[]; actions: string[] } | null;
-  policies: { name: string; valueNames: string[]; inGrant: boolean }[];
+  policies: { name: string; valueNames: string[]; inGrant: boolean; notGrantedOn: string[] }[];
+  unavailableOn: string[];
   settings: PolicySettings;
 }

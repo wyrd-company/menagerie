@@ -8,23 +8,17 @@ Menagerie manages **workspaces** and fleets of development containers through a 
 
 ![The Menagerie workspace list](assets/list.png)
 
-## One container, two services
+## Controller and agents
 
-Menagerie ships as a single container image running two cooperating processes under `s6-overlay`:
+One controller serves the interface and Workspace API, signs in managers through OpenID Connect, and stores the registrations and settings for all hosts. Each agent runs jobs on its own host using that host's Docker Engine and credentials. Its template service runs Toha to fetch templates, run interviews and generate or upgrade files. The agent runs template hooks in short-lived containers when the template service calls its hook runner socket.
 
-- **Workspace service (Go):** serves the web UI and JSON HTTP API, enforces OpenID Connect sign-in, manages Docker devcontainers through [devcontainer-builder](https://wyrd.foo/docs/dcbuild), pushes workspace backups with `go-git`, coordinates Wyrwood and Xolotl provisioning, and hosts per-workspace Unix commit sockets.
-- **Template service (Rust):** wraps Toha over an internal Unix socket (`/run/menagerie/template.sock`) to resolve template repositories, list SemVer tags, run multi-step template interviews, and generate or upgrade workspace files.
-
-The workspace service runs with access to the host Docker socket; the template service never touches Docker. When a template defines hooks, the template service calls back to the workspace service over `template-service.hook-runner-socket`, and the workspace service runs each hook in a short-lived throwaway container.
+The controller and agent can run together in one container on a single host. For several workspace hosts, each agent connects to the controller over SSH. A workspace name is unique across the controller's hosts. The workspace's agent runs scheduled commits and backups from the assignments it last received, even while the controller is away. See [Run a controller and add workspace hosts](add-hosts.md).
 
 ## Where state lives
 
-Menagerie needs no external database server:
-
-- **Workspace files and answers:** live in each workspace folder on the host, with template answers recorded in `.toha.json`.
-- **Containers:** live in the host Docker Engine, matched to folders solely by Docker's `devcontainer.local_folder` label. Unrelated containers on the host never appear in Menagerie.
-- **Persistent metadata:** registered templates, registered backup repositories, policy settings, workspace policy selections, and provisioned Wyrwood bindings and Xolotl keys live in SQLite at `/var/lib/menagerie/state/menagerie.db`.
-- **Jobs and sessions:** live strictly in memory. Restarting Menagerie signs managers out and clears job history while keeping all workspaces, containers, and SQLite state intact.
+- **Workspace files and answers** live in the workspace folder on its host, with template answers recorded in `.toha.json`. Docker matches containers to their folders using the `devcontainer.local_folder` label.
+- **Registrations and settings** live in the controller's SQLite database, `menagerie.db`. The agent's SQLite database, `agent.db`, records its local bindings and keys and the assignments it last received. See [Back up and recover Menagerie](backup-menagerie.md).
+- **Jobs and sessions** live in memory. Restarting the controller signs managers out. A connected agent can replay its jobs and consoles to the restarted controller. Restarting the agent loses its in-memory job history.
 
 ## Throwaway container isolation
 
@@ -41,9 +35,9 @@ See [Wyrwood's reboot recovery rules](https://wyrd.foo/docs/wyrwood/operations#a
 
 ## Security boundary on the host
 
-Menagerie mounts the rootful host Docker socket so it can build and manage devcontainers, which means whoever controls Menagerie has the same host access as an operator running devcontainers directly on that host. Keep these boundaries in place:
+A workspace host's agent mounts the rootful Docker socket to build and manage devcontainers. Managers can ask that agent to run jobs that use the socket. A standalone controller needs no host sockets.
 
-- Restrict `menagerie_managers` group membership in your identity provider; restart Menagerie after removing someone to terminate active sessions immediately.
+- Restrict `menagerie_managers` group membership in your identity provider; restart the controller after removing someone to terminate active sessions immediately.
 - Publish port `8080` only on a private interface behind an HTTPS reverse proxy matching `oidc.redirect-url`.
 - Register only trusted templates, because hooks and `initializeCommand` can write to the workspace folder and reach the network from Docker's default bridge.
 - Configure `job-limits` and `alerts` so runaway builds or hooks terminate automatically and notify operators.

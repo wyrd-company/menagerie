@@ -1,10 +1,12 @@
 package provisioning
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -15,9 +17,10 @@ import (
 
 	"github.com/wyrd-company/wyrwood/operator"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 	"github.com/wyrd-company/menagerie/backend/internal/wyrwood"
 	"github.com/wyrd-company/menagerie/backend/internal/xolotl"
 )
@@ -29,10 +32,13 @@ const sampleAgent = "sample-host"
 // each is asked to a shared list, so that a test reads the order across them.
 type host struct {
 	t *testing.T
+	// onRevoke is called once a key is revoked.
+	onRevoke func()
 	sync.Mutex
 	calls       []string
 	definitions map[string]devcontainer.Definition
 	definedErr  error
+	defined     int
 	// state and container are the workspace's container before Create.
 	state, container string
 	// created is the id Create gives; rebuilds replace container with it.
@@ -54,42 +60,64 @@ type host struct {
 	issued  map[string]bool
 	// unbound lists each unbind as agent/name.
 	unbound []string
-	// data is Menagerie's data of the host.
-	data       *store.Store
+	// data is the agent's data of the host, and assignment the one its jobs work from.
+	data       *agentstore.Store
+	assignment agentprotocol.Assignment
 	logged     strings.Builder
 	phases     []string
 	xolotlKeys []string
 	// failAfterEmptied fails a removal after it has emptied the folder.
+	// keepsFolder has a removal take a folder that it does not find for one that is gone.
+	keepsFolder      bool
 	failAfterEmptied error
+	// volumes are the named volumes of its containers, or volumesErr why they cannot be listed.
+	volumes    []string
+	volumesErr error
 	// onCheck runs in the host prerequisites check.
 	onCheck func()
 	// onWait runs after the first readiness-wait message.
 	onWait func()
-	// containerNames are the names of each folder's containers.
-	containerNames map[string][]string
-	// unreadable are the folders whose definition cannot be read.
-	unreadable map[string]bool
 }
 
 func newHost(t *testing.T) *host {
-	data, err := store.Open(filepath.Join(t.TempDir(), "menagerie.db"))
+	data, err := agentstore.Open(filepath.Join(t.TempDir(), "agent.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = data.Close() })
-	ctx := context.Background()
-	if _, err := data.SavePolicySettings(ctx, store.PolicySettings{Required: []string{"workspace", "client-key"}}, []string{"workspace", "client-key"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := data.Discover(ctx, []string{"sample"}); err != nil {
-		t.Fatal(err)
-	}
 	return &host{
 		t: t, state: devcontainer.StateNoContainer, created: "created-id", containerName: "container-sample",
 		definitions: map[string]devcontainer.Definition{"/root/sample": definition(sampleBlock)},
 		holders:     map[string]string{}, failOn: map[string]error{},
 		bound: map[string]wyrwood.Selection{}, elsewhere: map[string]bool{}, issued: map[string]bool{}, data: data,
+		assignment: agentprotocol.Assignment{Workspace: "sample", Role: agentprotocol.RoleActive, SelectionImported: true, SelectionRevision: 1, Policies: []string{"client-key", "workspace"}},
 	}
+}
+
+// choose has the assignment of the jobs from here on select these policies.
+func (h *host) choose(policies ...string) {
+	h.assignment.Policies = policies
+	h.assignment.SelectionRevision++
+}
+
+// selection is what the assignment selects, and what the agent has done with it.
+type selection struct {
+	Policies        []string
+	Revision        int64
+	AppliedRevision *int64
+	ApplyFailure    *agentstore.ApplyFailure
+	Values          map[string]string
+	Key             *Key
+}
+
+func (h *host) selection() selection {
+	h.t.Helper()
+	holding, err := h.data.Holding(context.Background(), "sample")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	named := holding.Named.With(h.assignment)
+	return selection{h.assignment.Policies, h.assignment.SelectionRevision, holding.AppliedRevision, holding.Failure, named.Values, keyNamed(named.XolotlKey)}
 }
 
 // hold records in the data a name the workspace holds, bound on sampleAgent.
@@ -115,7 +143,7 @@ func (h *host) provisioned() {
 }
 
 // held is what the data holds for a workspace.
-func (h *host) held(workspace string) store.Held {
+func (h *host) held(workspace string) agentstore.Held {
 	h.t.Helper()
 	held, err := h.data.Held(context.Background(), workspace)
 	if err != nil {
@@ -131,11 +159,15 @@ func (h *host) note(call string) error {
 	return h.failOn[call]
 }
 
-func (h *host) Phase(name string) {
+func (h *host) Phase(name string) error {
 	h.Lock()
 	defer h.Unlock()
 	h.phases = append(h.phases, name)
+	return nil
 }
+
+// Here is that of a host whose workspace root stays.
+func (h *host) Here() error          { return nil }
 func (h *host) Log(string) io.Writer { return writerFunc(h.write) }
 func (h *host) write(b []byte) (int, error) {
 	h.Lock()
@@ -177,17 +209,24 @@ func (h *host) Rebuild(context.Context, string, devcontainer.Progress) error {
 	return h.note("plain-rebuild")
 }
 func (h *host) Mounting(context.Context, string) ([]string, error) { return nil, nil }
+func (h *host) NamedVolumes(context.Context, string, devcontainer.Progress) ([]string, error) {
+	return h.volumes, h.volumesErr
+}
+
 func (h *host) RemoveContainers(context.Context, string, devcontainer.Progress) error {
 	return h.note("remove-containers")
 }
-func (h *host) RemoveFolder(_ context.Context, _ string, _ devcontainer.Progress, emptied func() error) error {
+func (h *host) RemoveFolder(_ context.Context, folder string, _ devcontainer.Progress, emptied func() error) error {
 	if err := h.note("remove-folder"); err != nil {
 		return err
 	}
-	if err := emptied(); err != nil {
-		return err
+	if h.keepsFolder {
+		return emptied()
 	}
-	return h.failAfterEmptied
+	if err := emptied(); err != nil || h.failAfterEmptied != nil {
+		return cmp.Or(err, h.failAfterEmptied)
+	}
+	return os.RemoveAll(folder)
 }
 func (h *host) CheckHostPrerequisites(context.Context, string, devcontainer.Progress) error {
 	if h.onCheck != nil {
@@ -198,9 +237,7 @@ func (h *host) CheckHostPrerequisites(context.Context, string, devcontainer.Prog
 func (h *host) Definition(folder string) (devcontainer.Definition, error) {
 	h.Lock()
 	defer h.Unlock()
-	if h.unreadable[folder] {
-		return devcontainer.Definition{}, errUnreadable
-	}
+	h.defined++
 	return h.definitions[folder], h.definedErr
 }
 func (h *host) ContainerHolder(_ context.Context, name string) (string, bool, error) {
@@ -215,11 +252,6 @@ func (h *host) ContainerHolder(_ context.Context, name string) (string, bool, er
 		return folder, true, h.failOn["holder"]
 	}
 	return "", false, h.failOn["holder"]
-}
-func (h *host) ContainerNames(_ context.Context, folder string) ([]string, error) {
-	h.Lock()
-	defer h.Unlock()
-	return h.containerNames[folder], h.failOn["names"]
 }
 func (h *host) BeginStart(string, devcontainer.Progress) (BringUp, error) {
 	return &fakeBringUp{h: h}, h.note("begin-start")
@@ -333,7 +365,11 @@ func (h *host) Issue(_ context.Context, policy, name string) (xolotl.Issued, err
 	return xolotl.Issued{Created: created}, nil
 }
 func (h *host) Revoke(_ context.Context, policy, name string) (xolotl.Revocation, error) {
-	return "revoked", h.note("revoke " + policy + "/" + name)
+	err := h.note("revoke " + policy + "/" + name)
+	if h.onRevoke != nil {
+		h.onRevoke()
+	}
+	return "revoked", err
 }
 
 func (h *host) steps() *Steps {
@@ -345,7 +381,7 @@ func (h *host) with(clients Clients) *Steps {
 	if clients.Keys != nil && clients.KeyPolicy == "" {
 		clients.KeyPolicy = "host-sample"
 	}
-	return New(Options{Clients: clients, Runtime: h, Data: h.data, Poll: time.Millisecond})
+	return New(Options{Clients: clients, Runtime: h, Data: h.data, Poll: time.Millisecond}).For(h.assignment)
 }
 
 func (h *host) seen() []string {
@@ -392,20 +428,10 @@ func TestSelectionSavedDuringProvisioningCreateRemainsUnapplied(t *testing.T) {
 		t.Run(fmt.Sprint(policies), func(t *testing.T) {
 			ctx := context.Background()
 			h := newHost(t)
-			allowed := []string{"a", "client-key", "workspace"}
-			if _, err := h.data.SavePolicySettings(ctx, store.PolicySettings{Revision: 1}, allowed); err != nil {
-				t.Fatal(err)
-			}
-			if err := h.data.BeginCreate(ctx, "sample"); err != nil {
-				t.Fatal(err)
-			}
-			if err := h.data.SetCreateSelection(ctx, "sample", []string{"client-key", "workspace"}, allowed); err != nil {
-				t.Fatal(err)
-			}
 			var boundRevision int64
 			saved := false
 			if err := h.steps().Create(ctx, folder, h, func(ctx context.Context) error {
-				before, err := h.data.Selection(ctx, "sample")
+				before, err := h.selection(), error(nil)
 				if err != nil || before.AppliedRevision == nil || *before.AppliedRevision != before.Revision {
 					t.Fatalf("save ran before binding was confirmed: %+v %v", before, err)
 				}
@@ -415,13 +441,13 @@ func TestSelectionSavedDuringProvisioningCreateRemainsUnapplied(t *testing.T) {
 				}
 				// A policy edit queues behind this job; it must not count as
 				// applied when the create finishes without applying the edit.
-				_, err = h.data.SaveSelection(ctx, "sample", policies, before.Revision, allowed)
+				h.choose(policies...)
 				saved = true
-				return err
+				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
-			after, err := h.data.Selection(ctx, "sample")
+			after, err := h.selection(), error(nil)
 			if err != nil || !saved || after.Revision != boundRevision+1 || !slices.Equal(after.Policies, policies) || after.AppliedRevision == nil || *after.AppliedRevision != boundRevision || after.ApplyFailure != nil {
 				t.Fatalf("create recorded the newer selection as applied: %+v %v", after, err)
 			}
@@ -473,13 +499,20 @@ func TestWithoutADeclarationEachJobRunsAsTheRuntimeDoes(t *testing.T) {
 	}
 }
 
-func TestADefinitionThatCannotBeReadIsReportedByTheStart(t *testing.T) {
+// TestADefinitionThatCannotBeReadDeclaresNothing has a job fail with what the reading came to,
+// before it starts or releases anything: that a definition cannot be read does not say that it
+// no longer declares the name and the key which the workspace holds.
+func TestADefinitionThatCannotBeReadDeclaresNothing(t *testing.T) {
 	h := newHost(t)
 	h.definedErr = errors.New("unreadable")
-	h.failOn["plain-start"] = errors.New("the start reports it")
+	h.provisioned()
 	err := h.steps().Start(context.Background(), folder, h)
-	if err == nil || err.Error() != "the start reports it" {
+	if err == nil || err.Error() != "unreadable" {
 		t.Fatalf("%v", err)
+	}
+	h.wantCalls(t)
+	if held := h.held("sample"); len(held.Names) != 1 || len(held.Keys) != 1 {
+		t.Errorf("the host holds %+v", held)
 	}
 }
 
@@ -500,7 +533,7 @@ func TestAMissingSectionFailsBeforeAnyWrite(t *testing.T) {
 			clients := Clients{Keys: h, KeyPolicy: "host-sample"}
 			if name == "xolotl" {
 				clients = Clients{Bindings: h}
-				if _, err := h.data.Identity(context.Background(), "sample", nil, &Key{Policy: "host-sample", Name: "sample"}); err != nil {
+				if _, err := h.data.NameFor(context.Background(), h.assignment, nil, "host-sample/sample"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -621,7 +654,7 @@ func TestAJobRecordsWhatItProvisionsBeforeItsRequests(t *testing.T) {
 	if err := h.steps().Start(context.Background(), folder, h); err == nil {
 		t.Fatal("passed")
 	}
-	want := []store.Name{{Name: "container-sample", Agent: sampleAgent, Current: true}}
+	want := []agentstore.Name{{Name: "container-sample", Agent: sampleAgent, Current: true}}
 	if held := h.held("sample"); !slices.Equal(held.Names, want) {
 		t.Fatalf("held %+v", held)
 	}
@@ -963,7 +996,7 @@ func TestAStartedJobRetiresWhatTheDefinitionNoLongerDeclaresLast(t *testing.T) {
 		t.Errorf("unbound %v", h.unbound)
 	}
 	held := h.held("sample")
-	if !slices.Equal(held.Names, []store.Name{{Name: "container-sample", Agent: sampleAgent, Current: true, BindingID: "container-sample"}}) || !slices.Equal(held.Keys, []Key{{Policy: "host-sample", Name: "sample"}}) {
+	if !slices.Equal(held.Names, []agentstore.Name{{Name: "container-sample", Agent: sampleAgent, Current: true, BindingID: "container-sample"}}) || !slices.Equal(held.Keys, []Key{{Policy: "host-sample", Name: "sample"}}) {
 		t.Fatalf("held %+v", held)
 	}
 }
@@ -1115,7 +1148,7 @@ func TestABindingOutsideTheGrantStaysAndFailsTheRetire(t *testing.T) {
 	if !errors.As(err, &after) || !strings.Contains(err.Error(), "container-hidden") {
 		t.Fatalf("%v", err)
 	}
-	if held := h.held("sample"); !slices.ContainsFunc(held.Names, func(n store.Name) bool { return n.Name == "container-hidden" }) {
+	if held := h.held("sample"); !slices.ContainsFunc(held.Names, func(n agentstore.Name) bool { return n.Name == "container-hidden" }) {
 		t.Fatalf("held %+v", held)
 	}
 }
@@ -1148,7 +1181,7 @@ func TestAChangedAgentNeverLosesTheRecordedBinding(t *testing.T) {
 			t.Fatal("the binding on the original agent stays")
 		}
 		// The name is recorded on the new agent before its request, as every bind is.
-		if held := h.held("sample"); !slices.Equal(held.Names, []store.Name{{Name: "container-sample", Agent: sampleAgent, Current: true}}) {
+		if held := h.held("sample"); !slices.Equal(held.Names, []agentstore.Name{{Name: "container-sample", Agent: sampleAgent, Current: true}}) {
 			t.Fatalf("held %+v", held)
 		}
 		delete(h.failOn, "bind container-sample")
@@ -1176,7 +1209,7 @@ func TestAChangedAgentNeverLosesTheRecordedBinding(t *testing.T) {
 		if slices.Contains(h.seen(), "bind container-sample") {
 			t.Fatal("bound on the new agent while the original binding stays")
 		}
-		recorded := []store.Name{{Name: "container-sample", Agent: original, Current: true}}
+		recorded := []agentstore.Name{{Name: "container-sample", Agent: original, Current: true}}
 		if held := h.held("sample"); !slices.Equal(held.Names, recorded) {
 			t.Fatalf("held %+v", held)
 		}
@@ -1195,7 +1228,7 @@ func TestAChangedAgentNeverLosesTheRecordedBinding(t *testing.T) {
 		if _, ok := h.bound["container-sample"]; !ok || len(h.elsewhere) != 0 {
 			t.Fatalf("bound %v, elsewhere %v", h.bound, h.elsewhere)
 		}
-		if held := h.held("sample"); !slices.Equal(held.Names, []store.Name{{Name: "container-sample", Agent: sampleAgent, Current: true, BindingID: "container-sample"}}) {
+		if held := h.held("sample"); !slices.Equal(held.Names, []agentstore.Name{{Name: "container-sample", Agent: sampleAgent, Current: true, BindingID: "container-sample"}}) {
 			t.Fatalf("held %+v", held)
 		}
 	})
@@ -1347,7 +1380,7 @@ func TestProvisioningPassesStoredXolotlKeyToBringUp(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				selection, err := h.data.Selection(ctx, "sample")
+				selection, err := h.selection(), error(nil)
 				if err != nil {
 					t.Fatal(err)
 				}

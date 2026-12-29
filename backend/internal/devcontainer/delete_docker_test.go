@@ -11,12 +11,13 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/mount"
 	dockerclient "github.com/docker/docker/client"
 
+	"github.com/wyrd-company/menagerie/backend/internal/controller/controllertest"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
-	"github.com/wyrd-company/menagerie/backend/internal/store"
 )
 
 // A file only root can remove, a repository, and a link out of the folder: the
@@ -118,6 +119,42 @@ func TestRemoveContainersTakesEveryServiceAndKeepsNamedVolumes(t *testing.T) {
 	}
 }
 
+func TestNamedVolumesAreThoseOfTheWholeProjectWithoutItsAnonymousOnes(t *testing.T) {
+	h := newHarness(t)
+	folder := h.workspace("compose-volumes", map[string]string{
+		".devcontainer/compose.yml": `services:
+  app:
+    image: ` + baseImage + `
+    command: ["sleep", "infinity"]
+    volumes: ["data:/data", "/scratch"]
+  sidecar:
+    image: ` + baseImage + `
+    command: ["sleep", "infinity"]
+    volumes: ["data:/data", "cache:/cache"]
+volumes:
+  cache: {}
+  data: {}
+`,
+		".devcontainer/devcontainer.json": `{"dockerComposeFile": "compose.yml", "service": "app", "workspaceFolder": "/data"}`,
+	})
+	h.mustRun(h.rt.Start, folder)
+	primary := h.inspect(h.status(folder).ContainerID)
+	if !slices.ContainsFunc(primary.Mounts, func(m container.MountPoint) bool { return m.Destination == "/scratch" && m.Type == mount.TypeVolume }) {
+		t.Fatalf("the container has no anonymous volume: %+v", primary.Mounts)
+	}
+	project := primary.Config.Labels["com.docker.compose.project"]
+	want := []string{project + "_cache", project + "_data"}
+	if got, err := h.rt.NamedVolumes(h.ctx, folder, &logProgress{t: t}); err != nil || !slices.Equal(got, want) {
+		t.Errorf("named volumes %v, want %v: %v", got, want, err)
+	}
+	if err := h.rt.Stop(h.ctx, folder, &logProgress{t: t}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.rt.NamedVolumes(h.ctx, folder, &logProgress{t: t}); err != nil || !slices.Equal(got, want) {
+		t.Errorf("named volumes of the stopped project %v, want %v: %v", got, want, err)
+	}
+}
+
 func TestDeleteWithAnExternalBindMount(t *testing.T) {
 	for _, name := range []string{"read-only-root", "writable-subfolder"} {
 		t.Run(name, func(t *testing.T) {
@@ -138,15 +175,7 @@ func TestDeleteWithAnExternalBindMount(t *testing.T) {
 				t.Fatalf("mounting %v, want %s: %v", got, id[:12], err)
 			}
 
-			data, err := store.Open(filepath.Join(h.root, "menagerie.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer data.Close()
-			if err := data.Update(h.ctx, func(tx *store.Tx) error { return tx.AddWorkspace(filepath.Base(folder)) }); err != nil {
-				t.Fatal(err)
-			}
-			steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(h.rt), Data: data})
+			steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(h.rt), Data: controllertest.AgentData(t)}).For(assigned(filepath.Base(folder)))
 			if err := steps.Delete(h.ctx, folder, &logProgress{t: t}, func(context.Context) error { return nil }); err != nil {
 				t.Fatal(err)
 			}

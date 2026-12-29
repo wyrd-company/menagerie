@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wyrd-company/menagerie/backend/internal/store"
+	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/wyrwood"
 	"github.com/wyrd-company/wyrwood/operator"
 )
@@ -31,16 +32,7 @@ type policyHost struct {
 
 func newPolicyHost(t *testing.T, selected []string) *policyHost {
 	h := &policyHost{host: newHost(t), bindings: map[string]operator.Binding{}, allowed: []string{"workspace", "ssh", "key"}}
-	ctx := context.Background()
-	if _, err := h.data.SavePolicySettings(ctx, store.PolicySettings{Revision: 1}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.data.BeginCreate(ctx, "sample"); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.data.SetCreateSelection(ctx, "sample", selected, h.allowed); err != nil {
-		t.Fatal(err)
-	}
+	h.assignment.Policies = slices.Sorted(slices.Values(selected))
 	return h
 }
 func (h *policyHost) Policies(context.Context) (operator.Grant, []operator.Policy, error) {
@@ -137,7 +129,7 @@ func (h *policyHost) Change(_ context.Context, b operator.Binding, s wyrwood.Sel
 	return b, nil
 }
 func (h *policyHost) steps() *Steps {
-	return New(Options{Clients: Clients{Bindings: h, Agent: sampleAgent, Wait: time.Second}, Runtime: h.host, Data: h.data, Poll: time.Millisecond})
+	return New(Options{Clients: Clients{Bindings: h, Agent: sampleAgent, Wait: time.Second}, Runtime: h.host, Data: h.data, Poll: time.Millisecond}).For(h.assignment)
 }
 func (h *policyHost) existing(policies []string) {
 	h.hold("sample", "container-sample", true)
@@ -146,13 +138,6 @@ func (h *policyHost) existing(policies []string) {
 	if err := h.data.BindingID(context.Background(), "sample", "container-sample", "existing"); err != nil {
 		h.t.Fatal(err)
 	}
-}
-func (h *policyHost) selection() store.Selection {
-	current, err := h.data.Selection(context.Background(), "sample")
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return current
 }
 
 func TestPolicyApplyChangesRunningBindingWithoutReadingDefinition(t *testing.T) {
@@ -199,14 +184,11 @@ func TestProvisioningConvergesMatchingPoliciesWithChangedSettings(t *testing.T) 
 			ctx := context.Background()
 			h := newHost(t)
 			policies := []string{"client-key", "workspace"}
-			if err := h.data.SetCreateSelection(ctx, "sample", policies, policies); err != nil {
-				t.Fatal(err)
-			}
 			h.hold("sample", "container-sample", true)
 			if err := h.data.BindingID(ctx, "sample", "container-sample", "container-sample"); err != nil {
 				t.Fatal(err)
 			}
-			before, err := h.data.Selection(ctx, "sample")
+			before, err := h.selection(), error(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -229,7 +211,7 @@ func TestProvisioningConvergesMatchingPoliciesWithChangedSettings(t *testing.T) 
 			writes, confirmingReads := 0, 0
 			assertUnapplied := func() {
 				t.Helper()
-				selection, err := h.data.Selection(ctx, "sample")
+				selection, err := h.selection(), error(nil)
 				if err != nil || selection.AppliedRevision != nil {
 					t.Fatalf("unconfirmed settings recorded applied: %+v %v", selection, err)
 				}
@@ -247,7 +229,7 @@ func TestProvisioningConvergesMatchingPoliciesWithChangedSettings(t *testing.T) 
 				assertUnapplied() // A successful write response is not confirmation.
 			}
 			jobErr := h.with(Clients{Bindings: client, Agent: sampleAgent, Keys: h}).Start(ctx, folder, h)
-			after, err := h.data.Selection(ctx, "sample")
+			after, err := h.selection(), error(nil)
 			if err != nil || writes != 1 || confirmingReads != 1 || after.AppliedRevision == nil || *after.AppliedRevision != before.Revision || after.ApplyFailure != nil {
 				t.Fatalf("change/confirmation not recorded: writes %d, reads %d, selection %+v %v; job error %v", writes, confirmingReads, after, err, jobErr)
 			}
@@ -405,23 +387,19 @@ func TestImportKeepsRunningBindingSelectionAndLegacyKey(t *testing.T) {
 	b := h.bindings["existing"]
 	b.Settings.Values = map[string]string{"key_name": "legacy-name"}
 	h.bindings[b.ID] = b
-	if _, err := h.data.Import(context.Background(), 99, func(tx *store.Tx) error {
-		return tx.PrepareSelectionImport("sample", nil, nil, &Key{Policy: "legacy-policy", Name: "legacy-name"})
-	}); err != nil {
-		t.Fatal(err)
+	// The controller does not have the selection: a job changes nothing, and the agent
+	// reads it from the binding.
+	h.assignment.SelectionImported = false
+	key := "legacy-policy/legacy-name"
+	h.assignment.XolotlKey = &key
+	wantKind(t, h.steps().ApplyPolicies(context.Background(), folder, h), KindUnavailable)
+	read, err := h.steps().Binding(context.Background(), "sample")
+	if err != nil || !slices.Equal(read.Policies, []string{"workspace", "ssh"}) || read.Values["key_name"] != "legacy-name" || h.changes != 0 {
+		t.Fatalf("%+v %v", read, err)
 	}
-	before := h.selection()
-	if err := h.steps().EnsureImported(context.Background(), folder); err != nil {
-		t.Fatal(err)
-	}
-	imported := h.selection()
-	if !imported.Imported || !slices.Equal(imported.Policies, []string{"ssh", "workspace"}) || imported.Values["key_name"] != "legacy-name" || imported.Key == nil || imported.Key.String() != "legacy-policy/legacy-name" || imported.Revision <= before.Revision {
-		t.Fatalf("%+v", imported)
-	}
-	next, err := h.data.SaveSelection(context.Background(), "sample", []string{"workspace", "ssh", "key"}, imported.Revision, h.allowed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	h.assignment.SelectionImported, h.assignment.Values = true, read.Values
+	h.choose("key", "ssh", "workspace")
+	next := h.selection()
 	if err = h.steps().ApplyPolicies(context.Background(), folder, h); err != nil {
 		t.Fatal(err)
 	}
@@ -430,10 +408,8 @@ func TestImportKeepsRunningBindingSelectionAndLegacyKey(t *testing.T) {
 	}
 	h.state, h.container = "running", "same-container"
 	h.definedErr = errors.New("definition does not parse")
-	removed, err := h.data.SaveSelection(context.Background(), "sample", []string{"workspace", "key"}, next.Revision, h.allowed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	h.choose("key", "workspace")
+	removed := h.selection()
 	if err = h.steps().ApplyPolicies(context.Background(), folder, h); err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +426,7 @@ func TestProvisioningIgnoresTemplateIdentityAndNeedsConfiguredKeyPolicy(t *testi
 	if err := h.steps().Start(context.Background(), folder, h); err != nil {
 		t.Fatal(err)
 	}
-	selection, err := h.data.Selection(context.Background(), "sample")
+	selection, err := h.selection(), error(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +439,7 @@ func TestProvisioningIgnoresTemplateIdentityAndNeedsConfiguredKeyPolicy(t *testi
 		}
 	}
 	other := newHost(t)
-	steps := New(Options{Clients: Clients{Bindings: other, Agent: sampleAgent, Keys: other}, Runtime: other, Data: other.data})
+	steps := New(Options{Clients: Clients{Bindings: other, Agent: sampleAgent, Keys: other}, Runtime: other, Data: other.data}).For(other.assignment)
 	wantKind(t, steps.Start(context.Background(), folder, other), KindUnavailable)
 	if len(other.calls) != 0 {
 		t.Fatalf("key-policy failure performed operations %v", other.calls)
@@ -640,7 +616,7 @@ func TestInterruptedPolicyWriteIsUnappliedBeforeMutation(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.pending = 1
-			var atWrite store.Selection
+			var atWrite selection
 			steps := h.steps()
 			steps.opts.Bindings = interruptedPolicyWrite{h, func() { atWrite = h.selection() }}
 			func() {
@@ -746,20 +722,17 @@ func TestInterruptedCurrentNameChangeIsUnappliedBeforeNetwork(t *testing.T) {
 				t.Fatal("name change was not interrupted")
 			}()
 			// Read through a fresh database handle, as the next process would.
-			reopened, err := store.Open(h.data.Path())
+			reopened, err := agentstore.Open(h.data.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer reopened.Close()
-			after, err := reopened.Selection(ctx, "sample")
+			after, err := reopened.Holding(ctx, "sample")
 			if err != nil {
 				t.Fatal(err)
 			}
-			held, err := reopened.Held(ctx, "sample")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if held.Current() != "container-b" || after.AppliedRevision != nil || after.ApplyFailure != nil || after.Revision != revision || h.binds != 0 || h.changes != 0 {
+			held := after.Held
+			if held.Current() != "container-b" || after.AppliedRevision != nil || after.Failure != nil || h.binds != 0 || h.changes != 0 {
 				t.Fatalf("interruption left old observation: %+v held %+v writes %d/%d", after, held, h.binds, h.changes)
 			}
 			if err := h.steps().ApplyPolicies(ctx, folder, h); err != nil {
@@ -815,5 +788,94 @@ func TestReplacedBindingChangeRetriesOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// While the controller does not have a workspace's selection, a job that could change
+// its binding fails before it does anything, also when the definition no longer
+// declares it and the job would retire it.
+func TestNoJobChangesABindingWhoseSelectionIsNotImported(t *testing.T) {
+	for name, job := range map[string]func(*Steps, *policyHost) error{
+		"start":   func(s *Steps, h *policyHost) error { return s.Start(t.Context(), folder, h) },
+		"rebuild": func(s *Steps, h *policyHost) error { return s.Rebuild(t.Context(), folder, h) },
+		"apply":   func(s *Steps, h *policyHost) error { return s.ApplyPolicies(t.Context(), folder, h) },
+	} {
+		for _, declared := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s declared=%t", name, declared), func(t *testing.T) {
+				h := newPolicyHost(t, nil)
+				h.existing([]string{"workspace", "ssh"})
+				h.assignment.SelectionImported = false
+				if !declared {
+					h.definitions[folder] = devcontainer.Definition{}
+				}
+				wantKind(t, job(h.steps(), h), KindUnavailable)
+				if h.changes != 0 || h.binds != 0 || len(h.unbound) != 0 || len(h.calls) != 0 || h.held("sample").Current() != "container-sample" || h.selection().AppliedRevision != nil {
+					t.Fatalf("changes %d, binds %d, unbound %v, calls %v", h.changes, h.binds, h.unbound, h.calls)
+				}
+			})
+		}
+	}
+}
+
+// identified has the host know a binding of a name by this ID.
+func (h *policyHost) identified(name, id string) {
+	h.t.Helper()
+	if err := h.data.BindingID(context.Background(), "sample", name, id); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// What stands for a workspace's binding is what Wyrwood shows of its current name, and
+// what its definition declared to an earlier release when that is nothing. When Wyrwood
+// does not answer, or cannot be asked, there is no answer either.
+func TestABindingIsReadForTheController(t *testing.T) {
+	declared := agentstore.Declared{Policies: []string{"legacy"}, Values: map[string]string{"account": "crew"}}
+	for name, tc := range map[string]struct {
+		prepare func(*policyHost)
+		want    []string
+	}{
+		"its binding":      {func(h *policyHost) { h.existing([]string{"workspace", "ssh"}) }, []string{"workspace", "ssh"}},
+		"no binding shown": {func(h *policyHost) { h.hold("sample", "container-sample", true) }, []string{"legacy"}},
+		"one hidden that is not known": {func(h *policyHost) {
+			h.existing([]string{"workspace"})
+			h.identified("container-sample", "")
+			h.hidden = true
+		}, []string{"legacy"}},
+		"by the ID of one that is gone": {func(h *policyHost) {
+			h.hold("sample", "container-sample", true)
+			h.identified("container-sample", "binding-of-another-time")
+		}, []string{"legacy"}},
+		"no current name": {func(h *policyHost) { h.hold("sample", "container-old", false) }, []string{"legacy"}},
+	} {
+		h := newPolicyHost(t, nil)
+		if err := h.data.Update(t.Context(), func(tx *agentstore.Tx) error {
+			return tx.Add(agentstore.Workspace{Name: "sample", Declared: &declared})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		tc.prepare(h)
+		got, err := h.steps().Binding(t.Context(), "sample")
+		if err != nil || !slices.Equal(got.Policies, tc.want) {
+			t.Errorf("%s: %+v, %v", name, got, err)
+		}
+		if len(h.calls) != 0 || h.changes != 0 || h.binds != 0 {
+			t.Errorf("%s: reading it changed something: %v", name, h.calls)
+		}
+	}
+	h := newPolicyHost(t, nil)
+	h.existing([]string{"workspace"})
+	if _, err := New(Options{Runtime: h.host, Data: h.data}).Binding(t.Context(), "sample"); err == nil {
+		t.Error("a host without Wyrwood read a binding")
+	}
+	// The host knows that there is one, and nobody shows what it holds.
+	h.hidden = true
+	if got, err := h.steps().Binding(t.Context(), "sample"); !errors.Is(err, operator.ErrOutsideGrant) {
+		t.Errorf("a binding that the grant hides holds %+v, %v", got, err)
+	}
+	away := newHost(t)
+	away.hold("sample", "container-sample", true)
+	away.readErr = operator.ErrUnreachable
+	if _, err := away.steps().Binding(t.Context(), "sample"); !errors.Is(err, operator.ErrUnreachable) {
+		t.Errorf("while Wyrwood is away: %v", err)
 	}
 }

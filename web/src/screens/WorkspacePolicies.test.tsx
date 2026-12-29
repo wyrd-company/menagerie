@@ -6,11 +6,13 @@ import { CreateWorkspace } from "./CreateWorkspace.tsx";
 import { WorkspacePolicies, policyStatus } from "./WorkspacePolicies.tsx";
 
 const catalog: Policies = {
+  unavailableOn: [],
   grant: { agents: ["host"], policies: ["*"], actions: ["read", "bind", "change"] },
   policies: ["workspace", "bob-ssh", "ira-ssh"].map((name) => ({
     name,
     valueNames: [],
     inGrant: true,
+    notGrantedOn: [],
   })),
   settings: {
     required: ["workspace"],
@@ -33,6 +35,7 @@ const workspace: Workspace = {
   template: null,
   backupRepository: null,
   appliedVersion: null,
+  host: { name: "local", connected: true, reportedAt: null },
   appliedCommit: null,
   needsUpgrade: false,
 };
@@ -47,19 +50,57 @@ it("requires a group choice before create and submits required policies with the
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/policies") return Response.json(catalog);
+      if (url === "/api/credentials") return Response.json({ unavailableOn: [] });
       if (url === "/api/templates")
-        return Response.json({ templates: [{ id: "v1", name: "Sample template" }] });
+        return Response.json({
+          templates: [{ id: "v1", name: "Sample template", unusableOn: [] }],
+        });
       if (url === "/api/backup-repositories")
         return Response.json({
           backupRepositories: [
-            { id: "backups", name: "Backups", url: "git@git.example.test:o/b.git", workspaces: [] },
+            {
+              id: "backups",
+              name: "Backups",
+              url: "git@git.example.test:o/b.git",
+              workspaces: [],
+              unusableOn: [],
+            },
           ],
         });
       posted.push(JSON.parse(String(init?.body)));
       return Response.json({ jobId: "j1" });
     }),
   );
-  render(<CreateWorkspace jobId={null} />);
+  render(
+    <CreateWorkspace
+      jobId={null}
+      requestedHost={null}
+      hosts={{
+        data: {
+          controllerHostKey: "",
+          pending: [],
+          hosts: [
+            {
+              name: "local",
+              connected: true,
+              fingerprint: null,
+              architecture: null,
+              freeBytes: null,
+              reportedAt: null,
+              updateNeeded: false,
+              menagerieVersion: null,
+              credentials: null,
+              workspaces: [],
+              nameTaken: [],
+              takeover: null,
+            },
+          ],
+        },
+        error: null,
+        refresh: async () => {},
+      }}
+    />,
+  );
   await userEvent.click(await screen.findByRole("radio", { name: /Sample template/ }));
   await userEvent.type(screen.getByRole("textbox", { name: /Workspace name/ }), "sample");
   expect(await screen.findByRole("checkbox", { name: /workspace.*Required/ })).toBeDisabled();
@@ -72,6 +113,7 @@ it("requires a group choice before create and submits required policies with the
     expect(posted).toEqual([
       {
         operation: "create",
+        host: "local",
         workspace: "sample",
         templateId: "v1",
         backupRepositoryId: "backups",

@@ -1,5 +1,12 @@
+import { hostErrorMessage } from "../hosts/hostErrors.ts";
 import { useEffect, useState, type FormEvent } from "react";
-import { listPolicies, listWorkspaces, saveWorkspacePolicies, startJob } from "../api/client.ts";
+import {
+  ApiError,
+  listPolicies,
+  listWorkspaces,
+  saveWorkspacePolicies,
+  startJob,
+} from "../api/client.ts";
 import type { Policies, Workspace } from "../api/types.ts";
 import { navigate, paths } from "../router.ts";
 import { PolicyChoices, choiceProblems } from "../ui/PolicyChoices.tsx";
@@ -48,7 +55,8 @@ export function WorkspacePolicies({
         }
       })
       .catch((e: unknown) => {
-        if (live) setError(String(e));
+        if (live)
+          setError(e instanceof ApiError ? (hostErrorMessage(e.kind) ?? String(e)) : String(e));
       });
     return () => {
       live = false;
@@ -68,7 +76,7 @@ export function WorkspacePolicies({
       setSaved("");
       await onSaved();
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof ApiError ? (hostErrorMessage(e.kind) ?? String(e)) : String(e));
     } finally {
       setSaving(false);
     }
@@ -94,7 +102,7 @@ export function WorkspacePolicies({
       await onSaved();
       if (result.jobId) navigate(paths.list(result.jobId));
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof ApiError ? (hostErrorMessage(e.kind) ?? String(e)) : String(e));
     } finally {
       setSaving(false);
     }
@@ -106,7 +114,7 @@ export function WorkspacePolicies({
       const job = await startJob({ operation: "apply-policies", workspace: workspace.name });
       navigate(paths.list(job.jobId));
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof ApiError ? (hostErrorMessage(e.kind) ?? String(e)) : String(e));
     } finally {
       setSaving(false);
     }

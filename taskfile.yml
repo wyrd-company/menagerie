@@ -26,6 +26,10 @@
 # test:acceptance downloads the Wyrwood and OpenBao releases it runs, needs
 # the Playwright browser, and publishes ports 18640 to 18642 on 127.0.0.1
 # (MENAGERIE_ACCEPTANCE_*PORT to move them); it took about 6 minutes.
+# test:hosts downloads the same releases, runs three daemons at once and
+# publishes ports 18650 and 18652 (MENAGERIE_HOSTS_*PORT to move them).
+# hosts:up starts the same rig and leaves it up for a person to look at, and
+# hosts:down removes it.
 version: "3"
 
 includes:
@@ -55,7 +59,7 @@ vars:
   # own owners and checks.
   REPOSITORY_YAML: >-
     taskfile.yml backend/taskfile.yml template-service/taskfile.yml web/taskfile.yml
-    deploy/compose.yml deploy/config.yml .github/*.yml .github/workflows/*.yml
+    deploy/compose.yml deploy/config.yml deploy/*/*.yml .github/*.yml .github/workflows/*.yml
     .github/actions/*/action.yml .github/actions/*/*/action.yml
     .config/lefthook.yml .ryl.yml
 
@@ -95,7 +99,7 @@ tasks:
       - task: docs:check
       - actionlint .github/workflows/*.yml
       - shellcheck .github/actions/intentional-release/*.sh .github/actions/intentional-release/*/*.sh
-      - shellcheck scripts/*.sh web/test/integrated/run.sh web/test/integrated/acceptance.sh docs/demo/record.sh
+      - shellcheck scripts/*.sh web/test/integrated/run.sh web/test/integrated/acceptance.sh docs/demo/*.sh
       - shellcheck -s sh image/rootfs/etc/s6-overlay/scripts/* image/rootfs/etc/s6-overlay/s6-rc.d/*/finish image/rootfs/etc/s6-overlay/s6-rc.d/*/run image/rootfs/usr/local/bin/*
       - ryl check --config-file .ryl.yml {{.REPOSITORY_YAML}}
       - rumdl check .
@@ -172,6 +176,7 @@ tasks:
       - task: test:image
       - task: test:image:cross
       - task: test:acceptance
+      - task: test:hosts
 
   test:docker:
     desc: Run the devcontainer runtime's, the workspace socket's, the throwaway containers' and the T3 Code pairing Docker suites on a disposable Docker daemon
@@ -253,6 +258,55 @@ tasks:
       - web/test/integrated/acceptance.sh fixture '{{.STATE}}'
       - web/test/integrated/acceptance.sh test '{{.STATE}}'
 
+  test:hosts:
+    desc: Run the controller and two agents from the image, exercise the API scenarios and prove the Hosts workflow in Chromium
+    deps: [web:install]
+    vars:
+      STATE:
+        sh: mkdir -p "{{.SCRATCH}}" && mktemp -d "{{.SCRATCH}}/hosts.XXXXXX"
+    env: &hosts-services
+      WYRWOOD_VERSION: '{{.WYRWOOD_VERSION}}'
+      OPENBAO_VERSION: '{{.OPENBAO_VERSION}}'
+      MENAGERIE_XOLOTL_IMAGE: 'ghcr.io/wyrd-company/xolotl:{{.XOLOTL_VERSION}}'
+    cmds:
+      - defer: scripts/hosts-rig.sh down '{{.STATE}}'
+      - scripts/hosts-rig.sh up '{{.STATE}}'
+      - scripts/hosts-rig.sh scenario '{{.STATE}}'
+      - scripts/hosts-rig.sh browser '{{.STATE}}'
+
+  hosts:up:
+    desc: Start the rig of test:hosts, run its scenarios, leave workspaces on both hosts and stay up; prints the address and a link that signs in
+    vars:
+      STATE: '{{.SCRATCH}}/hosts'
+    env: *hosts-services
+    cmds:
+      - scripts/hosts-rig.sh up '{{.STATE}}'
+      - scripts/hosts-rig.sh scenario '{{.STATE}}'
+      - scripts/hosts-rig.sh show '{{.STATE}}'
+
+  hosts:sign-in:
+    desc: Print a new one-time link that signs a manager in to the rig that hosts:up left up
+    cmds:
+      - scripts/hosts-rig.sh sign-in '{{.SCRATCH}}/hosts'
+
+  hosts:down:
+    desc: Remove the rig that hosts:up left up, with everything it made
+    cmds:
+      - scripts/hosts-rig.sh down '{{.SCRATCH}}/hosts'
+      - rm -rf '{{.SCRATCH}}/hosts'
+
+  demo:hosts:
+    desc: Record the Hosts guide images and workflow animation against a fresh live rig
+    deps: [web:install]
+    vars:
+      STATE:
+        sh: mkdir -p "{{.SCRATCH}}" && mktemp -d "{{.SCRATCH}}/demo-hosts.XXXXXX"
+    env: *hosts-services
+    cmds:
+      - defer: scripts/hosts-rig.sh down '{{.STATE}}'
+      - scripts/hosts-rig.sh up '{{.STATE}}'
+      - docs/demo/record-hosts.sh '{{.STATE}}'
+
   demo:
     desc: Record docs/user/assets/demo.gif and the documentation's screenshots against a fresh acceptance fixture (needs ffmpeg, gifsicle and ImageMagick)
     vars:
@@ -269,7 +323,7 @@ tasks:
       - docs/demo/record.sh '{{.STATE}}'
 
   test:image:
-    desc: Build the image on a disposable Docker daemon; start, sign in to, fail and stop it; create and upgrade an operator-owned workspace, and create, start and rebuild a feature-bearing one, through it
+    desc: Build the image on a disposable Docker daemon; start, sign in to, fail and stop it; create and upgrade an operator-owned workspace, and create, start and rebuild a feature-bearing one, through it; change the roles of one install
     vars:
       STATE: '{{.SCRATCH}}/image'
       OWNER:
@@ -281,7 +335,7 @@ tasks:
       - scripts/isolated-docker.sh build '{{.STATE}}' -t menagerie:test
       - >-
         scripts/isolated-docker.sh run '{{.STATE}}' -e MENAGERIE_IMAGE=menagerie:test
-        '{{.STATE}}/image.test' -test.run '^TestImage(OperatorWorkspace|WorkspaceFeatures)?$' -test.v -test.count=1 -test.timeout 10m
+        '{{.STATE}}/image.test' -test.run '^TestImage(OperatorWorkspace|WorkspaceFeatures|Roles)?$' -test.v -test.count=1 -test.timeout 10m
 
   test:image:cross:
     desc: Cross-compile the image's binaries for linux/arm64 on a disposable Docker daemon and check that each is aarch64

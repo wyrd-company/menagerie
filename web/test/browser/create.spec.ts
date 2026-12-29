@@ -180,7 +180,7 @@ test("cancels a create from the workspace list and uses the same name again", as
   await expect(page.getByText("Question batch 2")).toBeVisible();
 
   await page.goto("/");
-  const jobs = page.getByRole("region", { name: "Jobs since Menagerie started" });
+  const jobs = page.getByRole("region", { name: "Recent jobs" });
   await jobs.getByRole("link", { name: "sample-space create" }).click();
   const selected = page.getByRole("complementary", { name: "Selected job" });
   await expect(selected.getByText("Question batch 2")).toBeVisible();
@@ -224,7 +224,7 @@ test("checks the start form and shows the service's refusals", async ({ page }) 
   await page.getByRole("radio", { name: /Sample kit/ }).check();
   await page.getByLabel("Workspace name").fill("sample-alpha");
   await page.getByRole("button", { name: "Begin interview" }).click();
-  await expect(page.getByRole("alert")).toContainText("workspace-exists");
+  await expect(page.getByRole("alert")).toContainText("workspace sample-alpha already exists");
   await expect(page).toHaveURL(/\/create$/);
 });
 

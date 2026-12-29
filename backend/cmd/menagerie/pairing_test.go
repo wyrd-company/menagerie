@@ -16,7 +16,6 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
-	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
@@ -48,7 +47,7 @@ func TestPairingTokenRouteIsWiredBehindManagerSignIn(t *testing.T) {
 		TemplateService: config.TemplateService{Socket: filepath.Join(dir, "absent.sock")},
 		OIDC:            config.OIDC{Issuer: issuer.URL(), ClientID: clientID, RedirectURL: srv.URL + auth.CallbackPath},
 	}
-	h, err = newHandler(cfg, root, testData(t), gitCredentials(cfg, nil), devcontainer.New(docker, devcontainer.Options{}), provisioning.Clients{}, jobs.NewManager(context.Background(), jobs.Options{}), nil, nil, nil)
+	h, err = signedIn(composeServer(t, composition{cfg: cfg, root: root, data: testData(t), runtime: devcontainer.New(docker, devcontainer.Options{}), jobs: jobs.NewManager(context.Background(), jobs.Options{})}), cfg.OIDC)
 	if err != nil {
 		t.Fatal(err)
 	}

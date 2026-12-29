@@ -1,0 +1,17 @@
+name: menagerie
+
+services:
+  menagerie:
+    image: ${MENAGERIE_IMAGE:-ghcr.io/wyrd-company/menagerie:0.6.3}
+    container_name: menagerie
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:8080:8080
+      # Set MENAGERIE_AGENT_BIND to the controller host's private IP.
+      - "${MENAGERIE_AGENT_BIND:-127.0.0.1}:8022:8022"
+    volumes:
+      - ./config.yml:/etc/menagerie/config.yml:ro
+      - menagerie-data:/var/lib/menagerie
+
+volumes:
+  menagerie-data:

@@ -5,7 +5,7 @@ install: true
 product: menagerie
 ---
 
-Menagerie runs as one container on a Linux host with Docker Engine on `amd64` or `arm64`. The image is `ghcr.io/wyrd-company/menagerie:<version>`. Both services use the host's Docker daemon and a Unix socket inside the container, so there is no standalone service for macOS or Windows.
+Run Menagerie on one Linux host with Docker Engine on `amd64` or `arm64`. The image is `ghcr.io/wyrd-company/menagerie:<version>`. For several workspace hosts, [run a controller and add agents](add-hosts.md).
 
 For a complete list of configuration keys, see the [Configuration reference](reference/configuration.md), or download the working [compose.yml](examples/compose.yml) and [config.yml](examples/config.yml) examples.
 
@@ -74,7 +74,7 @@ Bind the container `menagerie` to this policy during host installation below, gi
 
 ### Prepare the host for workspace provisioning
 
-To let Menagerie automatically provision Wyrwood bindings and Xolotl client keys for templates that declare `customizations.menagerie`, prepare the host once. Keep Menagerie's `/var/lib/menagerie` volume in host backups because its `state/menagerie.db` records every binding and key Menagerie provisioned.
+To let Menagerie automatically provision Wyrwood bindings and Xolotl client keys for templates that declare `customizations.menagerie`, prepare the host once. Keep [the agent's data](backup-menagerie.md) with your host backups because it records the bindings and keys Menagerie provisioned.
 
 1. Create an Ed25519 Transit key (for example `menagerie-operator`) and add it plus read access for Xolotl's scoped key secret to Menagerie's Wyrwood policy:
 
@@ -116,36 +116,53 @@ When Menagerie later needs another workspace policy, choose **Edit grant** on it
 
 ## Prepare the host and start Menagerie
 
-Download both [compose.yml](examples/compose.yml) and [config.yml](examples/config.yml) into a deployment folder on the host (for example `~/menagerie`). Edit `config.yml` with your OIDC provider, workspace root, Wyrwood directory, and GitHub Apps, and edit `compose.yml` (or set `MENAGERIE_WORKSPACE_ROOT`, `MENAGERIE_WORKSPACE_SOCKETS`, and `WYRWOOD_CONSUMER_DIRECTORY`) so the host mounts match your paths:
+Download both [compose.yml](examples/compose.yml) and [config.yml](examples/config.yml) into a deployment folder on the host (for example `~/menagerie`). Set `MENAGERIE_IMAGE` in Compose's `.env` file to pin the image you want to run. Edit `config.yml` with your OIDC provider, workspace root, Wyrwood directory, and GitHub Apps, and edit `compose.yml` (or set `MENAGERIE_WORKSPACE_ROOT`, `MENAGERIE_WORKSPACE_SOCKETS`, and `WYRWOOD_CONSUMER_DIRECTORY`) so the host mounts match your paths:
 
 | Mount or setting | Purpose |
 | --- | --- |
 | Workspace root mounted at the same path on host and container | Devcontainers bind-mount their workspace folder through the host Docker daemon, so the host and container paths must match `workspace-root`. |
 | Workspace socket folder mounted at the same path on host and container | Each devcontainer mounts its own socket subfolder from `workspace-socket.folder`. Omit both the mount and config key to run without workspace sockets. |
+| Seccomp profiles that templates name, at the path in the template | Needed when a template's `securityOpt`, or `--security-opt` in its `runArgs`, names a profile file outside the workspace root (`seccomp=/path/to/profile.json`). Menagerie reads the file inside its own container and sends its content to Docker. On every workspace host, mount the file's folder read-only at that path and make the file readable by the workspace root's owner. |
 | `/var/run/docker.sock` | Allows the workspace service to manage devcontainers and throwaway containers for hooks and `initializeCommand`. |
 | Wyrwood consumer directory at `/run/wyrwood` | Provides `vault.sock` and `ssh-agent.sock` at `wyrwood-directory`. Use long-form `type: bind` with `create_host_path: false` so Docker never creates a missing directory as root. |
 | `SSH_AUTH_SOCK=/run/wyrwood/ssh-agent.sock` | Required when using an SSH Git identity; omit when using only GitHub Apps. |
 | `config.yml` mounted read-only at `/etc/menagerie/config.yml` | Configuration read by both services. |
 | `SSL_CERT_FILE` and CA bundle mount | Optional; required for private Git servers signed by a private CA. |
-| Volume at `/var/lib/menagerie` | Stores `state/menagerie.db`, Toha's template cache, `/var/lib/menagerie/toha/session-key`, service home, and upgrade candidates. Back up this volume with the host. |
+| Volume at `/var/lib/menagerie` | Stores `state/menagerie.db` and `state/agent.db`, Toha's template cache, `/var/lib/menagerie/toha/session-key`, service home, and upgrade candidates. Back up this volume with the host. |
 | `restart: unless-stopped` | Restarts Menagerie when either service exits and lets Wyrwood recover it after host reboots. |
 | Port `8080` | Web UI and Workspace API; bind to a private address behind your HTTPS reverse proxy. |
 
-Create the workspace socket folder before the first start, owned by the workspace root's owner:
+If you enabled `workspace-socket`, create its folder before the first start, owned by the workspace root's owner:
 
 ```sh
 sudo install -d -m 0700 -o "$(stat -c %u /srv/menagerie/workspaces)" -g "$(stat -c %g /srv/menagerie/workspaces)" /srv/menagerie/sockets
 ```
 
-Create the Wyrwood consumer directory once, create the container, bind it in Wyrwood, and start it:
+### Create and bind the workspace host container
+
+Create the consumer directory with the user and group of the running Wyrwood agent. On the host, use `ps -eo user,group,args | grep '[w]yrwood agent daemon'` to find them. Replace `wyrwood` below if the process runs as another account, and use your configured consumer path if it differs.
 
 ```sh
-sudo install -d -o wyrwood -g wyrwood -m 0700 /run/wyrwood/containers/menagerie
+wyrwood_user=wyrwood
+wyrwood_group=wyrwood
+consumer=/run/wyrwood/containers/menagerie
+sudo install -d -m 0700 -o "$wyrwood_user" -g "$wyrwood_group" "$consumer"
 docker compose create
-# In Wyrwood: open Bindings, choose Add binding on "menagerie", select its policy and access group.
-docker compose up -d
+```
+
+In Wyrwood, open **Bindings** and choose **Add binding** for Menagerie. Choose the `name` key for a fixed container name, including `menagerie` in these examples. If your deployment uses Compose-generated names, choose the `compose` key for the project and service and use the consumer directory Wyrwood shows as the bind source. Select the policy and access group. For a group outside the list, choose **Another numeric GID** if offered and enter its host GID. Otherwise choose a group the Wyrwood agent can assign.
+
+Check **Ready** on the binding's **Status** tab. The **Bindings** list shows **Conforms**. Confirm both host sockets before starting Menagerie:
+
+```sh
+consumer=/run/wyrwood/containers/menagerie
+sudo ls -l "$consumer/vault.sock" "$consumer/ssh-agent.sock"
+sudo test -S "$consumer/vault.sock" && sudo test -S "$consumer/ssh-agent.sock" &&
+  docker compose up -d
 docker compose logs menagerie
 ```
+
+If the sockets are missing, correct the directory owner or binding access group. Wyrwood checks again on Docker events and periodically. If Menagerie is already running and **Hosts** still shows stale credentials once the sockets are ready, restart Menagerie to reconnect. If you changed its mounts, use `docker compose up -d` to recreate it with the new mounts.
 
 Verify that the startup log prints the non-root user matching the workspace root's owner:
 
@@ -155,11 +172,11 @@ menagerie: services run as menagerie (uid 1000, gid 1000, groups 1000,998,999), 
 
 ### Service user and volume ownership
 
-Both services run as the owner of `workspace-root` (following symlinks if `workspace-root` or `wyrwood-directory` is a link). For a non-root owner:
+Both services run as the owner of `workspace-root` (following symlinks if `workspace-root` or `wyrwood-directory` is a link). For a workspace host with a non-root owner:
 
 - The Wyrwood binding must grant an access group that this user belongs to.
 - `/etc/menagerie/config.yml` must be readable by this user.
-- `/var/lib/menagerie` must be a fresh empty volume or one written by this user, with real directories (not symlinks) for `toha`, `home`, `candidates`, `state`, and `provisioning`. If the owner of `workspace-root` changes, stop Menagerie and change ownership of `/var/lib/menagerie` and its contents to the new UID and GID (for example using `chown -R <uid>:<gid>` from a temporary container mounting `menagerie-data`) rather than removing the volume. Removing `menagerie-data` deletes `state/menagerie.db`, discarding registered templates, backup repository assignments, policy selections, and recorded Wyrwood bindings and Xolotl keys.
+- `/var/lib/menagerie` must be a fresh empty volume or one written by this user, with real directories (not symlinks) for `toha`, `home`, `candidates`, `state`, and `provisioning`. If the owner of `workspace-root` changes, stop Menagerie and change ownership of `/var/lib/menagerie` and its contents to the new UID and GID (for example using `chown -R <uid>:<gid>` from a temporary container mounting `menagerie-data`) rather than removing the volume. Removing `menagerie-data` deletes `state/menagerie.db` and `state/agent.db`, discarding registered templates, backup repository assignments, policy selections, and recorded Wyrwood bindings and Xolotl keys.
 
 ### Custom Git hosts and private certificates
 
@@ -168,8 +185,14 @@ Both services run as the owner of `workspace-root` (following symlinks if `works
 | GitHub (`https://`) | GitHub App | None; the image trusts GitHub's certificates. |
 | GitHub Enterprise Server (`https://`) | GitHub App with `server` | Custom CA bundle when signed by a private authority. |
 | GitHub (SSH) | SSH identity | None; `/etc/ssh/ssh_known_hosts` includes GitHub's host keys. |
-| Other host (SSH) | SSH identity | Mount a `known_hosts` file at `/etc/ssh/ssh_known_hosts:ro` that includes the host. |
+| Other host (SSH) | SSH identity | Mount a `known_hosts` file at `/etc/ssh/ssh_known_hosts:ro` on every workspace host that uses it. Add the verified key for the Git server and port. Include GitHub's host keys in the file if you also use GitHub over SSH. |
 | Other host (`https://`) | None | Public templates only. |
+
+For a non-default SSH port, put the host in brackets and put the port after it. Replace the sample host, port and key with the ones you verified for your server.
+
+```text
+[git.example.test]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK+M2+QSZbv+We2bYCa8ZiwOCLYJShmyLJFYwvGgc3Si
+```
 
 To trust a private certificate authority, append it to the image's CA bundle and set `SSL_CERT_FILE`:
 
@@ -187,9 +210,39 @@ volumes:
 
 ## Upgrade Menagerie
 
-Pull the target image tag and recreate the container. Running jobs end with the container, job history starts empty, and everyone signs in again; workspace folders, `.toha.json`, containers, Menagerie's SQLite state, and OIDC configuration remain intact.
+[Back up each host's data and configuration](backup-menagerie.md) first. On a workspace host, check that the workspace root is mounted at its configured path. Let running Menagerie jobs finish before you recreate the container. An older release refuses to start on a database with a schema it cannot read. To roll back across a schema change, restore the database or volume you backed up before the upgrade.
 
-Always back up `/var/lib/menagerie` before upgrading. A release refuses to start on data written by a newer release, so rolling back requires the pre-upgrade backup.
+Set `MENAGERIE_IMAGE` to the target release tag and run:
+
+```sh
+docker compose pull
+docker compose up -d
+docker compose logs menagerie
+```
+
+A single-host install can keep its configuration. When upgrading a controller and agents, upgrade them in any order. Use the same target image version for every container. When two sides use different protocol versions, **Hosts** shows that the host needs an update. Its containers and local commits and backups continue, but managers cannot run jobs, answer interviews or mint pairing tokens on that host until its agent and controller can connect again. Check **Hosts** after the upgrade to see that each agent has reconnected and reported its workspaces.
+
+### Upgrade from 0.6.2
+
+The first start divides `state/menagerie.db` into a controller database of the same name and an agent database named `state/agent.db`. It saves the original as `state/menagerie.db.before-split`. This step does not restart workspace containers. If interrupted, it completes at the next successful start. Upgrade with the existing configuration before splitting one install into a separate controller and agent. If Menagerie cannot recognize the workspace root, [check the mount and startup log](troubleshooting.md#the-workspace-root-is-not-the-one-it-was).
+
+### Return to 0.6.2
+
+If this host joined another controller and lost a workspace name, [protect the shared backup branch](join-controller.md#protect-shared-backup-branches-before-rolling-back) before restoring the database.
+
+1. Stop Menagerie and [back up the current state](backup-menagerie.md#copy-the-volume-and-workspaces-while-menagerie-is-stopped). Keep a copy of the configuration you used on 0.6.2.
+
+2. From `/var/lib/menagerie/state`, move any current `menagerie.db`, `menagerie.db-wal` and `menagerie.db-shm` to your backup folder outside the volume. Copy the archived database while keeping its owner and mode. For a local Docker volume, use your deployment's data volume name in this command:
+
+   ```sh
+   volume=menagerie_menagerie-data
+   state="$(docker volume inspect --format '{{ .Mountpoint }}' "$volume")/state" &&
+     sudo cp -p "$state/menagerie.db.before-split" "$state/menagerie.db"
+   ```
+
+3. Restore the 0.6.2 configuration with both roles and set `MENAGERIE_IMAGE` to `ghcr.io/wyrd-company/menagerie:0.6.2`. Start it with `docker compose up -d`. Sign in and verify that your workspaces and backup repository registrations are present.
+
+The old database lacks later registrations and policy selections. Workspace folders and containers stay on the host. Check for workspaces created after the restored database and reattach their backup repositories with **Move backups** if they have no assignment. When you upgrade again, Menagerie divides the database anew and keeps the newer release's earlier `agent.db` as `agent.db.replaced`. See [Make the agent its own install again](join-controller.md#make-the-agent-its-own-install-again) for the effect on a controller that took over this host.
 
 ### Roll back from 0.6.0 to 0.5.x
 

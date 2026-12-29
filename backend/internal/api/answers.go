@@ -8,27 +8,14 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
-	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
+	"github.com/wyrd-company/menagerie/backend/internal/controller"
 )
-
-// Interviews takes answers and cancellation requests for interview jobs.
-type Interviews interface {
-	// Answer submits one batch to the job's interview and returns the next
-	// interview reply's exact text. A job that is not waiting for answers
-	// returns a *RequestError with job-not-waiting.
-	Answer(ctx context.Context, jobID string, session, submission json.RawMessage) (json.RawMessage, error)
-	// Cancel admits a cancellation in place of an answer.
-	Cancel(jobID string) bool
-}
-
-// ErrNotWaiting is the job-not-waiting refusal.
-var ErrNotWaiting = &RequestError{Status: http.StatusConflict, Kind: "job-not-waiting", Message: "the job is not waiting for answers"}
 
 // AnswerRequest is the body of POST /api/jobs/{id}/answers. Both members
 // are opaque JSON objects, forwarded as received.
@@ -39,13 +26,12 @@ type AnswerRequest struct {
 
 func (s *Server) answerJob(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.opts.Jobs.Get(id); !ok {
-		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: "no job with this id in this process"})
+	if _, ok := s.opts.Hosts.Get(id); !ok {
+		s.writeRequestError(w, controller.ErrNoJob)
 		return
 	}
-	// The body carries the whole interview session, which the template
-	// service accepts at any size, so it is not held to the bound of a job
-	// request.
+	// The body carries the whole interview session, so its only bound is that of
+	// the message it becomes, not that of a job request.
 	var req AnswerRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -61,18 +47,17 @@ func (s *Server) answerJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, apiError{Kind: "invalid-request", Message: "session and submission must be JSON objects"})
 		return
 	}
-	if s.opts.Interviews == nil {
-		writeError(w, ErrNotWaiting.Status, apiError{Kind: ErrNotWaiting.Kind, Message: ErrNotWaiting.Message})
-		return
-	}
-	reply, err := s.opts.Interviews.Answer(r.Context(), id, req.Session, req.Submission)
-	var re *RequestError
+	reply, err := s.opts.Hosts.Answer(r.Context(), id, req.Session, req.Submission)
+	var invalid *agentprotocol.InvalidError
 	switch {
-	case errors.As(err, &re):
-		writeError(w, re.Status, apiError{Kind: re.Kind, Message: re.Message})
+	case errors.Is(err, agentprotocol.ErrTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, apiError{Kind: "answer-too-large", Message: "the answer, which carries the whole interview, is larger than the 64 MiB that a message to the workspace's host can have; the job is still waiting"})
+		return
+	case errors.As(err, &invalid):
+		writeError(w, http.StatusBadRequest, apiError{Kind: KindInvalidRequest, Message: "the answer cannot be sent to the workspace's host: " + invalid.Error()})
 		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: err.Error()})
+		s.writeRequestError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -87,23 +72,23 @@ func isObject(raw json.RawMessage) bool {
 }
 
 func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
-	job, ok := s.opts.Jobs.Get(r.PathValue("id"))
+	id := r.PathValue("id")
+	job, ok := s.opts.Hosts.Get(id)
 	if !ok {
-		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: "no job with this id in this process"})
+		s.writeRequestError(w, controller.ErrNoJob)
 		return
 	}
-	if job.Snapshot().Operation != OperationCreate || s.opts.Interviews == nil || !s.opts.Interviews.Cancel(job.ID()) {
-		writeError(w, http.StatusConflict, apiError{Kind: ErrNotWaiting.Kind, Message: "only a create waiting for answers can be cancelled"})
-		return
+	err := controller.ErrNotWaiting
+	if job.Operation() == agentprotocol.OperationCreate {
+		err = s.opts.Hosts.Cancel(r.Context(), id)
 	}
-	select {
-	case <-r.Context().Done():
-		return
-	case <-job.Done():
+	var refused *agentprotocol.Error
+	switch {
+	case errors.Is(err, controller.ErrNotWaiting), errors.As(err, &refused) && refused.Kind == "job-not-waiting":
+		writeError(w, http.StatusConflict, apiError{Kind: "job-not-waiting", Message: "only a create waiting for answers can be cancelled"})
+	case err != nil:
+		s.writeRequestError(w, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	if job.Snapshot().State != jobs.Ended {
-		writeError(w, http.StatusInternalServerError, apiError{Kind: "internal-error", Message: "could not cancel the create; see the job log"})
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }

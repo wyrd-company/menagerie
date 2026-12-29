@@ -6,7 +6,9 @@ describe("App shell", () => {
   beforeEach(() => {
     window.history.replaceState(null, "", "/unknown-route");
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({}), { status: 200 }),
+      new Response(JSON.stringify({ hosts: [], pending: [], controllerHostKey: "" }), {
+        status: 200,
+      }),
     );
   });
 

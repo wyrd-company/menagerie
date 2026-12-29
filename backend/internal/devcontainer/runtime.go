@@ -17,11 +17,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
@@ -36,6 +39,7 @@ import (
 	"github.com/wyrd-company/devcontainer-builder/pkg/spec"
 
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
+	"github.com/wyrd-company/menagerie/backend/internal/workspace"
 )
 
 const (
@@ -73,8 +77,13 @@ type RegistryAuth = buildkit.RegistryAuth
 
 // Progress receives an operation's phases and output.
 type Progress interface {
-	// Phase records the step the operation is in.
-	Phase(name string)
+	// Phase records the step the operation is in. It fails as Here does, and the step must
+	// not begin then.
+	Phase(name string) error
+	// Here fails when the workspace folder is no longer the one that the operation began
+	// with. A step asks after each wait: before it writes to the folder or has Docker mount
+	// it, and before anything rests on what it read or made there.
+	Here() error
 	// Log returns a writer for output; prefix starts each line.
 	Log(prefix string) io.Writer
 }
@@ -226,9 +235,14 @@ func (r *Runtime) BeginRebuild(folder string, p Progress) (*BringUp, error) {
 }
 
 func (r *Runtime) begin(folder string, p Progress, replace bool) (*BringUp, error) {
-	p.Phase("read-definition")
+	if err := p.Phase("read-definition"); err != nil {
+		return nil, err
+	}
 	dc, err := spec.LoadFromWorkspace(folder)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.Here(); err != nil {
 		return nil, err
 	}
 	local := newLocalEnvironment(r.opts.Environ(), r.opts.LocalEnv)
@@ -285,6 +299,9 @@ func (b *BringUp) Build(ctx context.Context) error {
 		return err
 	}
 	r := b.r
+	if err := b.reaches(ctx); err != nil {
+		return err
+	}
 	if err := createBindSources(ctx, b.dc, b.folder, b.env, b.p); err != nil {
 		return err
 	}
@@ -335,32 +352,167 @@ func (b *BringUp) Build(ctx context.Context) error {
 // SELinux `z` or `Z` option or with `bind-create-src`, fails here and not in
 // Up.
 func (b *BringUp) Create(ctx context.Context) (string, error) {
+	if err := b.reaches(ctx); err != nil {
+		return "", err
+	}
 	if err := b.removeForRebuild(ctx); err != nil {
 		return "", err
 	}
-	b.p.Phase("create-container")
+	if err := b.p.Phase("create-container"); err != nil {
+		return "", err
+	}
 	id, err := b.host(ctx, true)
 	if err != nil {
 		return "", fmt.Errorf("create container: %w", err)
 	}
-	return id, nil
+	return id, b.p.Here()
 }
 
 // Up starts the workspace's container, creating it when none exists, runs
 // its lifecycle commands according to their markers and publishes the
 // feature lockfile.
-func (b *BringUp) Up(ctx context.Context) error {
+//
+// From the moment that Docker may have started something every way out ends in settled, which
+// takes a start back that Docker made on another folder.
+func (b *BringUp) Up(ctx context.Context) (err error) {
+	if err := b.reaches(ctx); err != nil {
+		return err
+	}
 	if err := b.removeForRebuild(ctx); err != nil {
 		return err
 	}
-	b.p.Phase("up")
+	if err := b.p.Phase("up"); err != nil {
+		return err
+	}
+	ran, err := b.r.running(ctx, b.folder, b.p)
+	if err != nil {
+		return fmt.Errorf("up: %w", err)
+	}
+	if err := b.p.Here(); err != nil {
+		return err
+	}
+	defer func() { err = b.settled(ctx, ran, err) }()
 	if _, err := b.host(ctx, false); err != nil {
 		return fmt.Errorf("up: %w", err)
+	}
+	// The lockfile goes into the workspace folder, by its path.
+	if err := b.p.Here(); err != nil {
+		return err
 	}
 	if err := b.lock.Publish(ctx); err != nil {
 		return fmt.Errorf("publish feature lockfile: %w", err)
 	}
 	return nil
+}
+
+// withdrawLimit bounds the stop of a container that was started on another folder.
+const withdrawLimit = time.Minute
+
+// settled is what a start comes to that ended with err, which says nothing of the workspace
+// folder: a command in the container that fails because the folder is empty can be all that
+// anyone sees of a root that went. When the folder is no longer the one that the start began
+// with, Docker can have mounted another one, which it keeps for as long as the container runs.
+// So what this start has started is stopped again, and the next start mounts the folder anew.
+// ran are the containers that ran before, which keep the folder that they have.
+func (b *BringUp) settled(ctx context.Context, ran map[string]string, err error) error {
+	gone := b.p.Here()
+	if gone == nil {
+		return err
+	}
+	// The job can have been cancelled, or its time be up.
+	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), withdrawLimit)
+	defer cancel()
+	why := gone
+	runs, listed := b.r.running(stopping, b.folder, b.p)
+	maps.DeleteFunc(runs, func(id, since string) bool { return ran[id] == since })
+	if listed != nil || len(runs) > 0 {
+		var stopped error
+		for _, id := range slices.Sorted(maps.Keys(runs)) {
+			fmt.Fprintf(b.p.Log(""), "stopping container %s\n", shortID(id))
+			if err := b.r.dockerHost(b.p, anonymous).StopByID(stopping, id); !dockerclient.IsErrNotFound(err) {
+				stopped = errors.Join(stopped, err)
+			}
+		}
+		if listed != nil {
+			// Which of them this start has started cannot be told.
+			stopped = b.r.stop(stopping, b.folder, b.p)
+		}
+		if stopped != nil {
+			why = fmt.Errorf("%w; the container can run on another folder, and stopping it failed: %v; stop the workspace and start it again when the root is back", gone, stopped)
+		} else {
+			why = fmt.Errorf("%w; the container was stopped again, because it can have another folder mounted", gone)
+		}
+	}
+	if err != nil && !errors.As(err, new(*workspace.Unusable)) {
+		why = fmt.Errorf("%w; before that, the start had failed: %v", why, err)
+	}
+	return why
+}
+
+// running are the containers of a workspace that run, those of its Compose project included,
+// each with when it was started.
+func (r *Runtime) running(ctx context.Context, folder string, p Progress) (map[string]string, error) {
+	ids := map[string]bool{}
+	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
+	switch {
+	case err == nil:
+		for _, c := range project.Containers {
+			ids[c.ID] = true
+		}
+	case !errors.Is(err, dockercompose.ErrProjectNotFound):
+		return nil, err
+	}
+	own, err := r.dockerHost(p, anonymous).Inspect(ctx, folder)
+	switch {
+	case err == nil:
+		ids[own.ID] = true
+	case !errors.Is(err, hostdocker.ErrContainerNotFound):
+		return nil, err
+	}
+	out := map[string]string{}
+	for id := range ids {
+		info, err := r.client.ContainerInspect(ctx, id)
+		if dockerclient.IsErrNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect container %s: %w", shortID(id), err)
+		}
+		if info.State != nil && info.State.Running {
+			out[id] = info.State.StartedAt
+		}
+	}
+	return out, nil
+}
+
+// reaches fails when the workspace folder is not the one that this start began with, for
+// Menagerie or for Docker. The two reach the workspace root through mounts of their own: when
+// a disk goes away on the host, Menagerie can still have the root, while its path leads
+// Docker to the empty folder below. Docker makes the source of a bind mount that is missing,
+// and would start the workspace on an empty folder. So Docker is asked for the definition
+// file that this start read.
+func (b *BringUp) reaches(ctx context.Context) error {
+	if err := b.p.Here(); err != nil {
+		return err
+	}
+	if b.r.opts.BindSources == nil || b.r.opts.RunnerImage == nil {
+		return nil
+	}
+	found, err := b.r.bindSourceExists(ctx, b.dc.Path, b.p)
+	var image *throwaway.ImageError
+	switch {
+	case errors.As(err, &image):
+		fmt.Fprintf(b.p.Log(""), "whether Docker has the workspace folder was not checked: %v\n", err)
+		return nil
+	case err != nil:
+		return err
+	case !found:
+		if err := b.p.Here(); err != nil {
+			return err
+		}
+		return &workspace.Unusable{Message: fmt.Sprintf("Docker does not have %s, which Menagerie read, so the path of the workspace root leads Docker to another folder; check on the host that its disk is mounted, and start Menagerie again when it is", b.dc.Path)}
+	}
+	return b.p.Here()
 }
 
 // removeForRebuild removes the old containers of a rebuild, once.
@@ -484,7 +636,9 @@ func (r *Runtime) initialize(ctx context.Context, dc *spec.DevContainer, folder 
 	if cmd.IsZero() {
 		return nil
 	}
-	p.Phase("initialize-command")
+	if err := p.Phase("initialize-command"); err != nil {
+		return err
+	}
 	cmd = SubstituteCommand(SubstitutionContext(dc, folder, env), cmd)
 	if r.opts.Containers == nil || r.opts.RunnerImage == nil {
 		return &InitializeError{Err: errors.New("no container runner is configured")}
@@ -492,6 +646,9 @@ func (r *Runtime) initialize(ctx context.Context, dc *spec.DevContainer, folder 
 	image, err := r.opts.RunnerImage(ctx)
 	if err != nil {
 		return &InitializeError{Err: err}
+	}
+	if err := p.Here(); err != nil {
+		return err
 	}
 	fmt.Fprintf(p.Log(""), "running initializeCommand in throwaway containers of %s\n", image)
 	runner := CommandRunner{
@@ -501,7 +658,7 @@ func (r *Runtime) initialize(ctx context.Context, dc *spec.DevContainer, folder 
 	if err := runner.Run(ctx, cmd); err != nil {
 		return &InitializeError{Err: err}
 	}
-	return nil
+	return p.Here()
 }
 
 // jobID is the id of the job p reports to, when it has one.
@@ -517,7 +674,9 @@ func (b *BringUp) buildSingle(ctx context.Context) error {
 	if !needsBuild(b.dc) {
 		return nil
 	}
-	b.p.Phase("build")
+	if err := b.p.Phase("build"); err != nil {
+		return err
+	}
 	b.image = ImageName(b.folder)
 	built, err := builder.New().Build(ctx, b.builderOptions([]string{b.image}))
 	if err != nil {
@@ -528,7 +687,9 @@ func (b *BringUp) buildSingle(ctx context.Context) error {
 }
 
 func (b *BringUp) buildCompose(ctx context.Context) error {
-	b.p.Phase("build")
+	if err := b.p.Phase("build"); err != nil {
+		return err
+	}
 	primary, err := dockercompose.BuildPrimaryImage(ctx, dockercompose.BuildPrimaryInputs{Spec: b.dc, Workspace: b.folder, LocalEnv: b.env, BuilderOptions: b.builderOptions(nil)})
 	if err != nil {
 		return fmt.Errorf("build: %w", err)
@@ -616,7 +777,13 @@ func (b *BringUp) noteCreated(created bool) {
 // definition cannot select the wrong stop. A Compose primary stops its
 // whole project. A workspace without a container is already stopped.
 func (r *Runtime) Stop(ctx context.Context, folder string, p Progress) error {
-	p.Phase("stop")
+	if err := p.Phase("stop"); err != nil {
+		return err
+	}
+	return r.stop(ctx, folder, p)
+}
+
+func (r *Runtime) stop(ctx context.Context, folder string, p Progress) error {
 	host := r.dockerHost(p, anonymous)
 	info, err := host.Inspect(ctx, folder)
 	if errors.Is(err, hostdocker.ErrContainerNotFound) {
@@ -648,7 +815,9 @@ func (r *Runtime) Stop(ctx context.Context, folder string, p Progress) error {
 // with the container, as devcontainer-builder's Remove does; named
 // volumes and networks are kept.
 func (r *Runtime) removeWorkspaceContainers(ctx context.Context, folder string, p Progress) error {
-	p.Phase("remove-container")
+	if err := p.Phase("remove-container"); err != nil {
+		return err
+	}
 	host := r.dockerHost(p, anonymous)
 	for {
 		info, err := host.Inspect(ctx, folder)
@@ -656,6 +825,9 @@ func (r *Runtime) removeWorkspaceContainers(ctx context.Context, folder string, 
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if err := p.Here(); err != nil {
 			return err
 		}
 		fmt.Fprintf(p.Log(""), "removing container %s\n", shortID(info.ID))
@@ -668,7 +840,9 @@ func (r *Runtime) removeWorkspaceContainers(ctx context.Context, folder string, 
 // RemoveContainers removes the workspace's containers, and for Compose every
 // container of its project. Named volumes and networks stay.
 func (r *Runtime) RemoveContainers(ctx context.Context, folder string, p Progress) error {
-	p.Phase("remove-container")
+	if err := p.Phase("remove-container"); err != nil {
+		return err
+	}
 	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
 	switch {
 	case errors.Is(err, dockercompose.ErrProjectNotFound):
@@ -676,6 +850,9 @@ func (r *Runtime) RemoveContainers(ctx context.Context, folder string, p Progres
 		return err
 	default:
 		for _, c := range project.Containers {
+			if err := p.Here(); err != nil {
+				return err
+			}
 			fmt.Fprintf(p.Log(""), "removing container %s\n", shortID(c.ID))
 			err := r.client.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
 			if err != nil && !dockerclient.IsErrNotFound(err) {
@@ -708,7 +885,9 @@ find . -mindepth 1 -delete
 // content is left, also when the folder is already gone. The service's user owns
 // the workspace root, and then removes the empty folder.
 func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, emptied func() error) error {
-	p.Phase("remove-folder")
+	if err := p.Phase("remove-folder"); err != nil {
+		return err
+	}
 	if r.opts.RemoveWorkspaceSocket != nil {
 		if err := r.opts.RemoveWorkspaceSocket(folder); err != nil {
 			return err
@@ -724,6 +903,9 @@ func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, e
 	}
 	image, err := r.opts.RunnerImage(ctx)
 	if err != nil {
+		return err
+	}
+	if err := p.Here(); err != nil {
 		return err
 	}
 	out := p.Log("remove-folder: ")
@@ -745,7 +927,13 @@ func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, e
 	if code != 0 {
 		return fmt.Errorf("the container that removes the workspace folder exited with code %d", code)
 	}
+	if err := p.Here(); err != nil {
+		return err
+	}
 	if err := emptied(); err != nil {
+		return err
+	}
+	if err := p.Here(); err != nil {
 		return err
 	}
 	return os.Remove(folder)
@@ -860,6 +1048,48 @@ func (r *Runtime) ContainerNames(ctx context.Context, folder string) ([]string, 
 	}
 	slices.Sort(names)
 	return names, nil
+}
+
+// anonymousVolume is the name that Docker gives a volume that has none. It goes with its
+// container.
+var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// NamedVolumes returns the named volumes that the workspace's containers mount, for Compose
+// those of its whole project, in name order. RemoveContainers leaves them.
+func (r *Runtime) NamedVolumes(ctx context.Context, folder string, p Progress) ([]string, error) {
+	list, err := r.client.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", labelLocalFolder+"="+folder))})
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, c := range list {
+		ids = append(ids, c.ID)
+	}
+	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
+	if err != nil && !errors.Is(err, dockercompose.ErrProjectNotFound) {
+		return nil, err
+	} else if err == nil {
+		for _, c := range project.Containers {
+			ids = append(ids, c.ID)
+		}
+	}
+	var names []string
+	for _, id := range ids {
+		info, err := r.client.ContainerInspect(ctx, id)
+		if dockerclient.IsErrNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range info.Mounts {
+			if m.Type == mount.TypeVolume && !anonymousVolume.MatchString(m.Name) {
+				names = append(names, m.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 // Mounting returns the short ids of the running containers, other than

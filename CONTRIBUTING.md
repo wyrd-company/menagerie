@@ -20,6 +20,18 @@ The repository's devcontainer has every tool the checks use. Without it you
 need Go, Rust, Node.js with pnpm, Task, Docker and the linters that
 `.devcontainer/devcontainer.json` installs.
 
+## A controller and two hosts to try
+
+`task hosts:up` builds the image and starts a controller and the agents of two hosts, each host with a Docker daemon of its own, beside a Wyrwood, an OpenBao, a Xolotl, a Pocket ID and a Git host that exist for it alone. It has a manager approve both agents, runs the API scenarios of `task test:hosts`, leaves two workspaces on each host and stays up. It takes about ten minutes, most of them for the image. It ends with the address and a link that signs you in as a manager once; `task hosts:sign-in` prints another. The link opens Pocket ID: choose **Sign in** there, then open the interface and choose **Continue**. The default local interface is on port 18650 and Pocket ID on port 18652. When the browser is on another machine, publish both services through an HTTPS reverse proxy and set `MENAGERIE_HOSTS_SITE_URL` and `MENAGERIE_HOSTS_SIGN_IN_URL` before starting the rig. The proxies translate the local and browser-facing origins, including OIDC redirects.
+
+`task demo:hosts` records the host setup, approval, takeover, workspace list and host chooser screenshots and the Hosts workflow animation under `docs/user/assets/`. It uses a fresh live rig, Chromium, ffmpeg, gifsicle and ImageMagick.
+
+`task hosts:down` removes all of it. The rig holds nothing of yours: every key, token and password is generated.
+
+To add a scenario, write a test `TestHosts...` in `backend/cmd/menagerie/hosts_test.go` and name it in `scripts/hosts-rig.sh`. A scenario is a process of its own that finds the rig that stands, so `scripts/hosts-rig.sh scenario ~/.cache/menagerie/hosts '^TestHostsWork$'` runs one again without a new start, once the workspaces that `hosts:up` left are deleted.
+
+`task test:hosts` uses a fresh rig and also runs the Hosts screen in Chromium. Install Chromium with `task tools:install:browser`. To prepare a fresh rig for review, set `MENAGERIE_HOSTS_REVIEW=1` on `scripts/hosts-rig.sh up <scratch>` and run `scripts/hosts-rig.sh browser <scratch>`. It leaves a finished takeover, a takeover waiting for confirmation, an away host with workspaces and a key waiting for approval. Use `scripts/hosts-rig.sh sign-in <scratch>` to print a fresh sign-in link.
+
 ## Making a change
 
 - Write tests with the change. The live suites run real services: a

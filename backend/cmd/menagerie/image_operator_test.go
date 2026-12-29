@@ -203,14 +203,20 @@ func upgradeTemplate(t *testing.T, c *http.Client, site, id, version string) {
 // answers, waits for the job to end and returns its snapshot.
 func runInterviewJob(t *testing.T, c *http.Client, site, operation, workspace, templateID string, answers map[string]any) jobs.Snapshot {
 	t.Helper()
-	header := http.Header{"Content-Type": {"application/json"}, "Sec-Fetch-Site": {"same-origin"}}
 	body := fmt.Sprintf(`{"operation":%q,"workspace":%q,"templateId":%q}`, operation, workspace, templateID)
 	if templateID == "" {
 		body = fmt.Sprintf(`{"operation":%q,"workspace":%q}`, operation, workspace)
 	}
+	return runInterview(t, c, site, body, answers)
+}
+
+// runInterview is runInterviewJob for the body of a request.
+func runInterview(t *testing.T, c *http.Client, site, body string, answers map[string]any) jobs.Snapshot {
+	t.Helper()
+	header := http.Header{"Content-Type": {"application/json"}, "Sec-Fetch-Site": {"same-origin"}}
 	s := fetch(t, c, http.MethodPost, site+"/api/jobs", strings.NewReader(body), header)
 	if s.status != http.StatusAccepted {
-		t.Fatalf("%s answered %d %s", operation, s.status, s.body)
+		t.Fatalf("%s answered %d %s", body, s.status, s.body)
 	}
 	var snap jobs.Snapshot
 	if err := json.Unmarshal([]byte(s.body), &snap); err != nil {
@@ -248,7 +254,7 @@ func runInterviewJob(t *testing.T, c *http.Client, site, operation, workspace, t
 			return snap
 		}
 		if i == jobAttempts {
-			t.Fatalf("the %s job did not end: %s", operation, s.body)
+			t.Fatalf("the job of %s did not end: %s", body, s.body)
 		}
 		time.Sleep(imageReadyInterval)
 	}

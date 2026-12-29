@@ -7,6 +7,15 @@
 schemaVersion: 1
 assets:
   - assets/demo.gif
+  - assets/hosts-add.png
+  - assets/hosts-add-existing.png
+  - assets/hosts-approval.png
+  - assets/hosts-takeover.png
+  - assets/hosts-followup.png
+  - assets/hosts-remove-copy.png
+  - assets/workspaces-by-host.png
+  - assets/workspace-choose-host.png
+  - assets/hosts-demo.gif
   - assets/list.png
   - assets/create-interview.png
   - assets/template-upgrade.png
@@ -21,6 +30,10 @@ assets:
   - assets/social-image.png
   - examples/compose.yml
   - examples/config.yml
+  - examples/controller/compose.yml
+  - examples/controller/config.yml
+  - examples/agent/compose.yml
+  - examples/agent/config.yml
   - examples/provisioning-declaration.json
   - examples/start-job.json
   - examples/register-backup-repository.json
@@ -37,12 +50,10 @@ products:
     docs-version: 0.2.14
     tagline: Manage workspaces and fleets of development containers through a web UI.
     blurb: >-
-      One container that creates workspaces from Toha templates through their
-      interviews, provisions the Wyrwood binding and Xolotl key a template
-      declares, shows every workspace with its devcontainer, starts, stops,
-      rebuilds, upgrades and deletes them, and backs each one up to its own Git
-      branch. Managers sign in through OpenID Connect; Wyrwood supplies its SSH
-      key and registry credentials.
+      Manage workspaces on one or several hosts from one interface. Create
+      workspaces from Toha templates, provision Wyrwood bindings and Xolotl
+      keys, operate devcontainers and back up each workspace to its own Git
+      branch. Managers sign in through OpenID Connect.
     status: preview
     category: Dev Containers
     order: 10
@@ -56,6 +67,9 @@ products:
           - group: How-to guides
             pages:
               - install
+              - add-hosts
+              - join-controller
+              - backup-menagerie
               - manage-workspaces
               - manage-templates
               - manage-backups
@@ -99,9 +113,9 @@ products:
         Backs up each workspace to its own branch in one Git repository after
         each job that changes it, and can commit and back it up on a schedule.
       - >-
-        Runs as one container with no database. Managers sign in through your
-        OpenID Connect provider; Git private keys stay in OpenBao and signing
-        uses Wyrwood.
+        Runs both roles in one container on a single host, or uses a controller
+        and a separate agent on each workspace host. State is kept in SQLite.
+        Git private keys stay in OpenBao and signing uses Wyrwood.
     media:
       - src: assets/demo.gif
         caption: >-
@@ -161,4 +175,4 @@ products:
         install:
           - method: docker
             default: true
-            command: docker pull ghcr.io/wyrd-company/menagerie:0.6.2
+            command: docker pull ghcr.io/wyrd-company/menagerie:0.6.3

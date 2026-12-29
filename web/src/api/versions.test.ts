@@ -29,6 +29,7 @@ describe("checkLine", () => {
     currentVersion: "1.0.0",
     runnerImage: null,
     credential,
+    unusableOn: [],
     workspaces: [],
     newestVersion: "1.0.0",
     versions: [],

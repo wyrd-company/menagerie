@@ -19,6 +19,7 @@
   "include": [
     "vite.config.ts",
     "playwright.config.ts",
+    "playwright.hosts.config.ts",
     "playwright.integrated.config.ts",
     "playwright.acceptance.config.ts",
     "playwright.demo.config.ts",

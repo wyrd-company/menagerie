@@ -21,9 +21,9 @@ it("reads a URL's kind as the service does", () => {
 
 it("finds the Apps that serve an https URL as the service does", () => {
   const apps = [
-    { name: "a", server: "https://git.example.test" },
-    { name: "b", server: "https://GIT.example.test:443/" },
-    { name: "c", server: "https://elsewhere.example.test" },
+    { name: "a", server: "https://git.example.test", hosts: ["local"] },
+    { name: "b", server: "https://GIT.example.test:443/", hosts: ["local"] },
+    { name: "c", server: "https://elsewhere.example.test", hosts: ["local"] },
   ];
   const names = (url: string) => servingApps(url, apps).map((a) => a.name);
   expect(names("https://git.example.test/o/r.git")).toEqual(["a", "b"]);

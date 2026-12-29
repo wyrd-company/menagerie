@@ -8,7 +8,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -107,38 +106,24 @@ type ApplyFailure struct {
 	Message string `json:"message"`
 }
 
-// Selection holds the desired policies and the last observed application.
+// Selection is what the bindings of a workspace are to hold.
 type Selection struct {
-	Policies        []string
-	Revision        int64
-	AppliedRevision *int64
-	ApplyFailure    *ApplyFailure
-	Imported        bool
-	Values          map[string]string
-	Key             *Key
+	Policies []string
+	Revision int64
+	// Imported says that the controller has the selection. Without it Policies are the
+	// required ones alone, and the workspace's binding says which it has.
+	Imported bool
+	Values   map[string]string
+	// Key is the name of the workspace's Xolotl key as policy/name, "" for none.
+	Key string
 }
 
 // Selection reads a workspace's selection in this transaction.
 func (t *Tx) Selection(name string) (Selection, error) {
 	out := Selection{Policies: []string{}}
-	var applied sql.NullInt64
-	var failure, key sql.NullString
 	var values string
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT selection_revision, applied_revision, apply_failure, selection_imported, policy_values, xolotl_identity FROM workspaces WHERE name = ?`, name).Scan(&out.Revision, &applied, &failure, &out.Imported, &values, &key); err != nil {
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT selection_revision, selection_imported, policy_values, coalesce(xolotl_key, '') FROM workspaces WHERE name = ?`, name).Scan(&out.Revision, &out.Imported, &values, &out.Key); err != nil {
 		return out, err
-	}
-	if applied.Valid {
-		out.AppliedRevision = &applied.Int64
-	}
-	if failure.Valid {
-		if err := json.Unmarshal([]byte(failure.String), &out.ApplyFailure); err != nil {
-			return out, err
-		}
-	}
-	if key.Valid {
-		if err := json.Unmarshal([]byte(key.String), &out.Key); err != nil {
-			return out, err
-		}
 	}
 	if err := json.Unmarshal([]byte(values), &out.Values); err != nil {
 		return out, err
@@ -154,7 +139,13 @@ func (t *Tx) Selection(name string) (Selection, error) {
 // new required or group memberships need to be inside the current grant.
 // Required policies propagate to every selection, including no-folder and
 // being-created workspaces; removing a requirement retains each selection.
-func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, allowed []string) (saved PolicySettings, err error) {
+func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, allowed []string) (PolicySettings, error) {
+	saved, _, err := s.SavePolicySettingsWithChanges(ctx, next, allowed)
+	return saved, err
+}
+
+// SavePolicySettingsWithChanges also returns the workspace names whose selection changed.
+func (s *Store) SavePolicySettingsWithChanges(ctx context.Context, next PolicySettings, allowed []string) (saved PolicySettings, workspaces []string, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		old, e := t.PolicySettings()
 		if e != nil {
@@ -244,36 +235,11 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 				}
 			}
 		}
-		outside := []string{}
-		for _, p := range added {
-			if !slices.Contains(allowed, p) {
-				outside = append(outside, p)
-			}
+		if e := CheckAllowed(added, allowed); e != nil {
+			return e
 		}
-		slices.Sort(outside)
-		outside = slices.Compact(outside)
-		if len(outside) > 0 {
-			return &PolicyError{"policy-outside-grant", "Policies outside the operator key's grant or missing in Wyrwood: " + strings.Join(outside, ", ")}
-		}
-		changed := map[string]bool{}
-		for _, p := range next.Required {
-			names, e := t.names(`SELECT name FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p)
-			if e != nil {
-				return e
-			}
-			for _, name := range names {
-				changed[name] = true
-			}
-			// A revision changes only when the selection changes, once per settings
-			// save even when several required policies are added.
-			if _, e := t.exec(`INSERT INTO workspace_policies (workspace, policy) SELECT name, ? FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p, p); e != nil {
-				return e
-			}
-		}
-		for name := range changed {
-			if _, e := t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); e != nil {
-				return e
-			}
+		if workspaces, e = t.require(next.Required); e != nil {
+			return e
 		}
 		next.Revision++
 		raw, e := json.Marshal(next)
@@ -284,5 +250,33 @@ func (s *Store) SavePolicySettings(ctx context.Context, next PolicySettings, all
 		saved = next
 		return e
 	})
-	return saved, err
+	slices.Sort(workspaces)
+	return saved, workspaces, err
+}
+
+// require has policies join every selection that lacks them, and returns the workspaces whose
+// selection is another one since.
+func (t *Tx) require(policies []string) (workspaces []string, err error) {
+	changed := map[string]bool{}
+	for _, p := range policies {
+		names, err := t.names(`SELECT name FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			changed[name] = true
+		}
+		// A revision changes only when the selection changes, once per settings
+		// save even when several required policies are added.
+		if _, err := t.exec(`INSERT INTO workspace_policies (workspace, policy) SELECT name, ? FROM workspaces WHERE NOT EXISTS (SELECT 1 FROM workspace_policies WHERE workspace = workspaces.name AND policy = ?)`, p, p); err != nil {
+			return nil, err
+		}
+	}
+	for name := range changed {
+		workspaces = append(workspaces, name)
+		if _, err := t.exec(`UPDATE workspaces SET selection_revision = selection_revision + 1 WHERE name = ?`, name); err != nil {
+			return nil, err
+		}
+	}
+	return workspaces, nil
 }

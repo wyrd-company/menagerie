@@ -47,7 +47,7 @@
   min-width: 0;
 }
 
-.entry-name h2 {
+.entry-heading {
   font-family: var(--font-mono);
   font-size: 0.95rem;
   font-weight: 600;
@@ -63,9 +63,17 @@
 
 .entry-state {
   grid-area: state;
+  min-width: 0;
   display: grid;
   justify-items: start;
   gap: 0.3rem;
+  overflow-wrap: anywhere;
+}
+
+.entry-state .status,
+.entry-host .status {
+  max-width: 100%;
+  white-space: normal;
 }
 
 .busy-link {
@@ -248,7 +256,7 @@
 
 @media (max-width: 720px) {
   .entry {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas: "name state" "actions actions" "token token" "delete delete" "error error";
     gap: 0.6rem 1rem;
   }
