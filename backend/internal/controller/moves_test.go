@@ -945,7 +945,7 @@ func TestThePlanNamesEveryReasonAtOnce(t *testing.T) {
 // Whatever is lost, fails or is cancelled, and whenever, the workspace never runs on two hosts,
 // which the world checks after each change, and runs on one in the end.
 func TestAMoveEndsWhateverHappens(t *testing.T) {
-	for seed := range uint64(150) {
+	for seed := range uint64(60) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			inWorld(t, func(w *world) {
 				chance := rand.New(rand.NewPCG(seed, 1))

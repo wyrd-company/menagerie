@@ -520,13 +520,14 @@ func (v *move) waits(side, why string) {
 			of = side
 		}
 	}
-	v.mu.Unlock()
+	// Both sides say it at the same time, and what the later one finds stays.
 	v.job.mu.Lock()
 	if v.job.state.over() {
 		of = ""
 	}
 	v.job.move.WaitingFor = optional(of)
 	v.job.mu.Unlock()
+	v.mu.Unlock()
 	if why != "" && !was {
 		v.log(why)
 	}

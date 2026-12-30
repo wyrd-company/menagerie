@@ -530,7 +530,7 @@ func (h *simulated) copies(ctx context.Context, j *simulatedJob, name, side stri
 	if err != nil {
 		return cut(err)
 	}
-	defer stream.Close()
+	defer func() { _ = stream.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = stream.Close() })()
 	defer context.AfterFunc(connected, func() { _ = stream.Close() })()
 	if side == agentprotocol.SideSource {
