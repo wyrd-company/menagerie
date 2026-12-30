@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.18
+
+### Fixes
+
+- Guide a manager through moving a workspace to another host.
+
 ## 0.2.17
 
 ### Fixes
