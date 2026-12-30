@@ -117,6 +117,19 @@ func TestACancelEndsAStepThatRuns(t *testing.T) {
 				if job, _ := r.jobs.Get(jobA); (err == nil) != ends || job.Snapshot().State.Terminal() != ends {
 					t.Errorf("the cancel answered %v, and the job is %s", err, job.Snapshot().State)
 				}
+				// Another step takes the place of one that can be ended.
+				if ends {
+					step.JobID = strings.Repeat("8", 32)
+					_, err := ask(r, r.session(), step)
+					again := step
+					again.JobID = strings.Repeat("9", 32)
+					if _, second := ask(r, r.session(), again); err != nil || second != nil {
+						t.Errorf("the steps were answered %v and %v", err, second)
+					}
+					if job, _ := r.jobs.Get(step.JobID); !job.Snapshot().State.Terminal() {
+						t.Error("the step before still runs")
+					}
+				}
 				close(r.release)
 			})
 		})

@@ -77,6 +77,11 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 	if err := a.usable(ctx); err != nil {
 		return err
 	}
+	if agentprotocol.MoveStep(p.Operation) {
+		if err := a.replaces(ctx, workspace); err != nil {
+			return err
+		}
+	}
 	checkedCredentials := false
 	for {
 		ended := a.opts.Jobs.Ended(workspace)
@@ -113,6 +118,25 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 			return &agentprotocol.Error{Kind: KindWorkspaceBusy, Message: busy.Error(), ActiveJobID: busy.ActiveJobID}
 		}
 		return err
+	}
+}
+
+// replaces ends a step of a move that still runs as another one is sent: the controller has given up
+// the first, as after a lost connection. The others are short, and refuse the new one as busy.
+func (a *Agent) replaces(ctx context.Context, name string) error {
+	running, ok := a.opts.Jobs.Active(name)
+	if !ok || !stops[running.Snapshot().Operation] {
+		return nil
+	}
+	ended := a.opts.Jobs.Stop(name, running.Snapshot().Operation, jobs.Error{Kind: "cancelled", Message: "another step of the move was sent"})
+	if ended == nil {
+		return nil
+	}
+	select {
+	case <-ended:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
