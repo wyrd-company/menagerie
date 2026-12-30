@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.20
+
+### Fixes
+
+- Say that other containers do not stop **Apply branch**.
+
 ## 0.2.19
 
 ### Fixes
