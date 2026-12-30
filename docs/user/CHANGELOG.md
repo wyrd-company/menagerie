@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.16
+
+### Fixes
+
+- Document changing a workspace's answers and pairing T3 Code with a URL.
+
 ## 0.2.15
 
 ### Fixes
