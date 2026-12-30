@@ -66,8 +66,9 @@ func TestMain(m *testing.M) {
 type two struct {
 	*testing.T
 	source, destination *host
-	// move is the one whose steps begin sends.
-	move string
+	// move is the one whose steps begin sends, and chosen are its volumes.
+	move   string
+	chosen []string
 
 	mu      sync.Mutex
 	waiting map[string]agentsession.Stream
@@ -497,7 +498,7 @@ func end(job *jobs.Job) error {
 
 func (h *host) does(operation string) error {
 	h.t.Helper()
-	return end(h.begin(operation, agentprotocol.MoveParameters{Side: h.name, Volumes: []string{"data"}, Bytes: 1000}))
+	return end(h.begin(operation, agentprotocol.MoveParameters{Side: h.name, Volumes: h.t.chosen, Bytes: 1000}))
 }
 
 func (h *host) must(operation string) {
@@ -565,6 +566,7 @@ func (h *host) moving() bool {
 func TestAWorkspaceMoves(t *testing.T) {
 	m := newTwo(t)
 	data := "data"
+	m.chosen = []string{data}
 	m.source.engine.volumes[data], m.source.engine.folders[data] = "", m.TempDir()
 	if err := os.WriteFile(filepath.Join(m.source.engine.folders[data], "row"), []byte("in the volume"), 0o644); err != nil {
 		t.Fatal(err)
@@ -932,6 +934,7 @@ func TestAnotherVolumeOfTheNameStays(t *testing.T) {
 
 func TestACopyThatIsStoppedGoesOnLater(t *testing.T) {
 	m := newTwo(t)
+	m.chosen = []string{"data"}
 	m.source.must(agentprotocol.OperationMoveStop)
 	m.destination.engine.fails = func(what string) error {
 		if what == "copy" {
@@ -943,7 +946,16 @@ func TestACopyThatIsStoppedGoesOnLater(t *testing.T) {
 		t.Fatalf("the copy ended with %v and %v", sent, received)
 	}
 	m.destination.engine.fails = nil
+	if err := m.destination.does(agentprotocol.OperationMoveStart); err == nil || m.destination.engine.runs() {
+		t.Errorf("a copy that is not whole was started: %v", err)
+	}
 	m.copied(nil, true)
+	if err := m.destination.does(agentprotocol.OperationMoveStart); err == nil {
+		t.Error("a workspace was started without the volume that was chosen")
+	}
+	if err := func() error { m.chosen = nil; return m.destination.does(agentprotocol.OperationMoveStart) }(); err != nil {
+		t.Errorf("a copy that is whole was not started: %v", err)
+	}
 	if got := m.destination.read("ignored/state.db"); got != "rows" {
 		t.Errorf("the copy has %q", got)
 	}

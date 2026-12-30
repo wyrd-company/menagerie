@@ -41,6 +41,8 @@ type Copy struct {
 	// Made is when Docker made each of its volumes. Another volume of the name, which somebody made
 	// since, is none of the copy.
 	Made map[string]string
+	// Whole are the parts that the move has copied to the end: "" for the folder, and the volumes.
+	Whole []string
 }
 
 // Move is what this host has of a move of a workspace, nil for none.
@@ -64,14 +66,14 @@ func (s *Store) Move(ctx context.Context, name string) (m *Move, err error) {
 // Copy is the copy that a workspace's folder is, nil for none.
 func (t *Tx) Copy(name string) (*Copy, error) {
 	var c Copy
-	var volumes string
+	var volumes, whole string
 	var at int64
-	found, err := t.row(`SELECT state, move_id, bytes, volumes, made_at FROM copies WHERE workspace = ?`, []any{name}, &c.State, &c.MoveID, &c.Bytes, &volumes, &at)
+	found, err := t.row(`SELECT state, move_id, bytes, volumes, whole, made_at FROM copies WHERE workspace = ?`, []any{name}, &c.State, &c.MoveID, &c.Bytes, &volumes, &whole, &at)
 	if err != nil || !found {
 		return nil, err
 	}
 	c.At = time.UnixMilli(at).UTC()
-	if err := json.Unmarshal([]byte(volumes), &c.Made); err != nil {
+	if err := errors.Join(json.Unmarshal([]byte(volumes), &c.Made), json.Unmarshal([]byte(whole), &c.Whole)); err != nil {
 		return nil, failed(err)
 	}
 	c.Volumes = slices.Sorted(maps.Keys(c.Made))
@@ -190,9 +192,16 @@ func (t *Tx) setCopy(name string, c Copy) error {
 	if err != nil {
 		return err
 	}
-	_, err = t.exec(`INSERT INTO copies (workspace, state, move_id, bytes, volumes, made_at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (workspace) DO UPDATE SET state = excluded.state, move_id = excluded.move_id, bytes = excluded.bytes, volumes = excluded.volumes, made_at = excluded.made_at`,
-		name, c.State, c.MoveID, c.Bytes, volumes, time.Now().UnixMilli())
+	if c.Whole == nil {
+		c.Whole = []string{}
+	}
+	whole, err := encode(c.Whole)
+	if err != nil {
+		return err
+	}
+	_, err = t.exec(`INSERT INTO copies (workspace, state, move_id, bytes, volumes, whole, made_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (workspace) DO UPDATE SET state = excluded.state, move_id = excluded.move_id, bytes = excluded.bytes, volumes = excluded.volumes, whole = excluded.whole, made_at = excluded.made_at`,
+		name, c.State, c.MoveID, c.Bytes, volumes, whole, time.Now().UnixMilli())
 	return err
 }
 
@@ -201,7 +210,9 @@ var ErrNotACopy = errors.New("this host has a folder of the workspace's name tha
 
 // copying records that the folder of a name, which is there, is an incomplete copy from here on, in
 // the root with the identity in. It is false when that is not the host's.
-func (s *Store) copying(ctx context.Context, name, in string, c Copy, empty bool) (recorded bool, err error) {
+//
+// part is what is to be copied now, which is not whole from here on.
+func (s *Store) copying(ctx context.Context, name, in, part string, c Copy, empty bool) (recorded bool, err error) {
 	err = s.Update(ctx, func(t *Tx) error {
 		if recorded, err = t.hosts(in); err != nil || !recorded {
 			return err
@@ -225,6 +236,9 @@ func (s *Store) copying(ctx context.Context, name, in string, c Copy, empty bool
 			made := maps.Clone(had.Made)
 			maps.Copy(made, c.Made)
 			c.Made = made
+			if had.MoveID == c.MoveID {
+				c.Whole = slices.DeleteFunc(had.Whole, func(p string) bool { return p == part })
+			}
 		}
 		if err := t.HasFolder(name); err != nil {
 			return err
@@ -234,10 +248,29 @@ func (s *Store) copying(ctx context.Context, name, in string, c Copy, empty bool
 	return recorded && err == nil, err
 }
 
+// Copied records that a move has copied a part of its copy to the end: "" for the folder, or a volume.
+func (s *Store) Copied(ctx context.Context, name, move, part string) error {
+	return s.Update(ctx, func(t *Tx) error {
+		c, err := t.Copy(name)
+		if err != nil {
+			return err
+		}
+		if c == nil || c.MoveID != move {
+			return ErrNotACopy
+		}
+		c.Whole = append(slices.DeleteFunc(c.Whole, func(p string) bool { return p == part }), part)
+		return t.setCopy(name, *c)
+	})
+}
+
 // MakeCopy has the folder of the workspace be an incomplete copy, and makes it when it is not there.
-// A folder that is there and no copy is ErrNotACopy. volumes are those that this call adds to the
-// copy, each with when Docker made it.
+// A folder that is there and no copy is ErrNotACopy. volumes has the one that is to be copied
+// now, with when Docker made it, and is empty for the folder.
 func (p *Place) MakeCopy(ctx context.Context, move string, bytes int64, volumes map[string]string) error {
+	part := ""
+	for name := range volumes {
+		part = name
+	}
 	if err := p.Here(); err != nil {
 		return err
 	}
@@ -254,7 +287,7 @@ func (p *Place) MakeCopy(ctx context.Context, move string, bytes int64, volumes 
 	if err != nil {
 		return err
 	}
-	recorded, err := p.data.copying(ctx, p.name, p.root.Identity(), Copy{MoveID: move, Made: volumes, Copy: agentprotocol.Copy{State: agentprotocol.CopyIncomplete, Bytes: bytes}}, len(entries) == 0)
+	recorded, err := p.data.copying(ctx, p.name, p.root.Identity(), part, Copy{MoveID: move, Made: volumes, Copy: agentprotocol.Copy{State: agentprotocol.CopyIncomplete, Bytes: bytes}}, len(entries) == 0)
 	if err == nil && !recorded {
 		err = &workspace.Unusable{Message: "the workspace root was replaced by another folder meanwhile"}
 	}

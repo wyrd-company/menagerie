@@ -18,7 +18,7 @@
 //     undo, for which they must still have it. While it holds it no other job of the workspace begins, and its containers have no
 //     restart policy, so Docker starts none by itself.
 //   - The source copies only what it holds and what nothing runs in.
-//   - The destination starts only a folder that is its copy of this move. Its containers have no
+//   - The destination starts only a folder that is its copy of this move, once that is whole. Its containers have no
 //     restart policy until the release, for which an assignment must have made the copy the
 //     workspace. An undo is refused from then on.
 //   - Once a move has ended on a host, by a release or an undo, no late step of it does anything.
@@ -329,6 +329,11 @@ func (m *Moves) start(ctx context.Context, j *job) error {
 	}
 	if err := m.isCopy(ctx, j); err != nil {
 		return err
+	}
+	if c, err := m.opts.Data.Copy(ctx, j.name); err != nil {
+		return err
+	} else if c == nil || !slices.Contains(c.Whole, "") || slices.ContainsFunc(j.with.Volumes, func(v string) bool { return !slices.Contains(c.Whole, v) }) {
+		return fails(KindCopyFailed, "the copy of workspace %s on this host is not whole, so it is not started", j.name)
 	}
 	if err := m.opts.Data.Hold(ctx, j.name, agentstore.Move{ID: j.move, Side: agentprotocol.SideDestination, Containers: json.RawMessage(`[]`)}); err != nil {
 		return err

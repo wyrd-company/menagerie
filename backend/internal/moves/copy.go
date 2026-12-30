@@ -116,7 +116,14 @@ func (m *Moves) receive(ctx context.Context, j *job, with agentprotocol.MoveCopy
 	if err := j.MakeCopy(ctx, j.move, with.Bytes, volumes); err != nil {
 		return err
 	}
-	return m.carry(ctx, j, "receive", with)
+	if err := m.carry(ctx, j, "receive", with); err != nil {
+		return err
+	}
+	part := ""
+	if with.Volume != nil {
+		part = *with.Volume
+	}
+	return m.opts.Data.Copied(ctx, j.name, j.move, part)
 }
 
 // carry runs one side of rsync in a container, and joins it to the stream that the controller joins

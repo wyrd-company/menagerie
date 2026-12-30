@@ -131,7 +131,8 @@ var migrations = []string{
 	);`,
 	// 2: the moves that this host takes part in, with the containers whose restart policy each
 	// changed, and the folders that are copies and no workspaces. volumes has when Docker made
-	// each, by which another of its name is known. The moves that have ended here take no step.
+	// each, by which another of its name is known, and whole
+	// what its move has copied to the end. The moves that have ended here take no step.
 	`CREATE TABLE moves (
 		workspace TEXT PRIMARY KEY CHECK (workspace != ''),
 		move_id TEXT NOT NULL CHECK (move_id != ''),
@@ -144,6 +145,7 @@ var migrations = []string{
 		move_id TEXT NOT NULL,
 		bytes INTEGER NOT NULL,
 		volumes TEXT NOT NULL,
+		whole TEXT NOT NULL DEFAULT '[]',
 		made_at INTEGER NOT NULL
 	);
 	CREATE TABLE ended_moves (
