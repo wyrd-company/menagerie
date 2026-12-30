@@ -22,8 +22,8 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
 )
 
-// upgrading is one upgrade job: it applies the version of the workspace's
-// template that its command pins.
+// upgrading is one upgrade or change-answers job: it applies the version of the
+// workspace's template that its command pins, which a change-answers keeps.
 type upgrading struct {
 	w        *Workflows
 	runtime  Runtime
@@ -36,6 +36,23 @@ type upgrading struct {
 	// reanswer asks every question again, with the recorded answers as
 	// the defaults.
 	reanswer bool
+	// keeps is that the workspace keeps the version it has: only its answers change.
+	keeps bool
+}
+
+// job names the job in its messages, and done what it does to the workspace.
+func (u *upgrading) job() string {
+	if u.keeps {
+		return "change of answers"
+	}
+	return "upgrade"
+}
+
+func (u *upgrading) done() string {
+	if u.keeps {
+		return "changed"
+	}
+	return "upgraded"
 }
 
 func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
@@ -52,15 +69,23 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 		// refuses a tag moved since.
 		tpl.Version.Commit = approved
 	}
-	fmt.Fprintf(run.Log(""), "upgrading from %s to template %s, version %s\n", from, tpl.ID, tpl.Version.Version)
+	if u.keeps {
+		fmt.Fprintf(run.Log(""), "changing the answers of template %s, version %s\n", tpl.ID, tpl.Version.Version)
+	} else {
+		fmt.Fprintf(run.Log(""), "upgrading from %s to template %s, version %s\n", from, tpl.ID, tpl.Version.Version)
+	}
 	target := tpl.ID + " " + tpl.Version.Version
 	if err := run.Phase("backup-local-changes"); err != nil {
-		return fmt.Errorf("%w; nothing was upgraded", err)
+		return fmt.Errorf("%w; nothing was "+u.done(), err)
 	}
 	own := run.Own(u.folder)
-	before, err := backup.CommitTracked(own, u.name, fmt.Sprintf("Back up local changes before upgrading to %s", target))
+	beforehand, message := "Back up local changes before upgrading to "+target, fmt.Sprintf("Upgrade workspace %s to %s", u.name, target)
+	if u.keeps {
+		beforehand, message = "Back up local changes before changing the answers of "+target, fmt.Sprintf("Change the answers of workspace %s, %s", u.name, target)
+	}
+	before, err := backup.CommitTracked(own, u.name, beforehand)
 	if err != nil {
-		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("committing local changes failed: %w; nothing was upgraded", err)}
+		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("committing local changes failed: %w; nothing was "+u.done(), err)}
 	}
 	if before.Changed {
 		fmt.Fprintf(run.Log(""), "committed local changes to tracked files as %s\n", before.Hash)
@@ -68,10 +93,10 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 		fmt.Fprintf(run.Log(""), "no local changes to tracked files; branch %s is at %s\n", u.name, before.Hash)
 	}
 	if err := run.Phase("backup"); err != nil {
-		return fmt.Errorf("%w; nothing was upgraded", err)
+		return fmt.Errorf("%w; nothing was "+u.done(), err)
 	}
 	if err := push(ctx, u.remote, u.folder, u.name, run); err != nil {
-		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace before the upgrade failed: %w; nothing was upgraded", err)}
+		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("backing up the workspace before the "+u.job()+" failed: %w; nothing was "+u.done(), err)}
 	}
 
 	t := u.w.opts.Templates
@@ -90,19 +115,19 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 	}
 
 	if err := run.Phase("apply"); err != nil {
-		return fmt.Errorf("%w; nothing was upgraded", err)
+		return fmt.Errorf("%w; nothing was "+u.done(), err)
 	}
 	grant, err := u.w.grantHooks(ctx, run, u.folder, tpl, throwaway.TargetCandidate)
 	if err != nil {
-		return fmt.Errorf("%w; nothing was upgraded", err)
+		return fmt.Errorf("%w; nothing was "+u.done(), err)
 	}
 	result, err := t.ApplyUpgrade(ctx, sel, reply.Session, grant.token())
 	grant.revoke()
 	if err != nil {
-		return &jobs.Failure{Kind: grant.kind(KindUpgradeFailed), Err: fmt.Errorf("%s; files written before the failure remain in %s; the state before the upgrade is backed up as %s; recovery is manual", applyError(err), u.folder, before.Hash)}
+		return &jobs.Failure{Kind: grant.kind(KindUpgradeFailed), Err: fmt.Errorf("%s; files written before the failure remain in %s; the state before the "+u.job()+" is backed up as %s; recovery is manual", u.applyError(err), u.folder, before.Hash)}
 	}
 	if err := run.Here(); err != nil {
-		return fmt.Errorf("%w; the upgrade was written at the path of the workspace folder %s meanwhile; the state before it is backed up as %s", err, u.folder, before.Hash)
+		return fmt.Errorf("%w; the "+u.job()+" was written at the path of the workspace folder %s meanwhile; the state before it is backed up as %s", err, u.folder, before.Hash)
 	}
 	if err := run.SetApply(result.Raw); err != nil {
 		return err
@@ -113,37 +138,37 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 		fmt.Fprintln(run.Log(""), "the workspace is already current; nothing was written and the devcontainer was not rebuilt")
 		return nil
 	case templates.NeedsTrust, templates.Planned:
-		return &jobs.Failure{Kind: KindNotApplied, Err: fmt.Errorf("the upgrade reported %s and wrote nothing; the workspace is unchanged", result.Outcome)}
+		return &jobs.Failure{Kind: KindNotApplied, Err: fmt.Errorf("the "+u.job()+" reported %s and wrote nothing; the workspace is unchanged", result.Outcome)}
 	}
 
 	if err := run.Phase("commit"); err != nil {
-		return fmt.Errorf("%w; the upgrade was written and is not committed", err)
+		return fmt.Errorf("%w; the "+u.job()+" was written and is not committed", err)
 	}
-	commit, err := backup.CommitUpgrade(own, u.name, output(result), fmt.Sprintf("Upgrade workspace %s to %s", u.name, target), run.Log("commit: "))
+	commit, err := backup.CommitUpgrade(own, u.name, output(result), message, run.Log("commit: "))
 	if err != nil {
-		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the upgrade was written, but committing it failed: %w; the devcontainer was not rebuilt", err)}
+		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the "+u.job()+" was written, but committing it failed: %w; the devcontainer was not rebuilt", err)}
 	}
 	if commit.Changed {
-		fmt.Fprintf(run.Log(""), "committed the upgrade as %s\n", commit.Hash)
+		fmt.Fprintf(run.Log(""), "committed the "+u.job()+" as %s\n", commit.Hash)
 	} else {
-		fmt.Fprintln(run.Log(""), "the upgrade changed no tracked file")
+		fmt.Fprintln(run.Log(""), "the "+u.job()+" changed no tracked file")
 	}
 
 	if err := run.Phase("backup"); err != nil {
-		return fmt.Errorf("%w; the upgrade was written and committed as %s, and is not backed up", err, commit.Hash)
+		return fmt.Errorf("%w; the "+u.job()+" was written and committed as %s, and is not backed up", err, commit.Hash)
 	}
 	if err := push(ctx, u.remote, u.folder, u.name, run); err != nil {
-		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the upgrade was written and committed as %s, but its backup failed: %w; the devcontainer was not rebuilt", commit.Hash, err)}
+		return &jobs.Failure{Kind: KindBackupFailed, Err: fmt.Errorf("the "+u.job()+" was written and committed as %s, but its backup failed: %w; the devcontainer was not rebuilt", commit.Hash, err)}
 	}
 
 	if result.Outcome == templates.Conflicted {
-		return &jobs.Failure{Kind: KindMergeConflicted, Err: fmt.Errorf("the upgrade is not complete: it wrote merge conflict markers into %s, which need manual resolution; the conflicted files are committed and backed up as %s, and the state before the upgrade as %s; the devcontainer was not rebuilt: resolve the conflicts, then rebuild", strings.Join(result.Conflicts, ", "), commit.Hash, before.Hash)}
+		return &jobs.Failure{Kind: KindMergeConflicted, Err: fmt.Errorf("the "+u.job()+" is not complete: it wrote merge conflict markers into %s, which need manual resolution; the conflicted files are committed and backed up as %s, and the state before the "+u.job()+" as %s; the devcontainer was not rebuilt: resolve the conflicts, then rebuild", strings.Join(result.Conflicts, ", "), commit.Hash, before.Hash)}
 	}
 	if err := u.runtime.Rebuild(ctx, u.folder, run); err != nil {
 		if started(err) {
-			return agent.ContainerFailure(fmt.Errorf("the workspace was upgraded and backed up as %s: %w", commit.Hash, err))
+			return agent.ContainerFailure(fmt.Errorf("the workspace was "+u.done()+" and backed up as %s: %w", commit.Hash, err))
 		}
-		return agent.ContainerFailure(fmt.Errorf("the workspace was upgraded and backed up as %s, but its devcontainer did not rebuild: %w", commit.Hash, err))
+		return agent.ContainerFailure(fmt.Errorf("the workspace was "+u.done()+" and backed up as %s, but its devcontainer did not rebuild: %w", commit.Hash, err))
 	}
 	return nil
 }
@@ -154,10 +179,15 @@ func (u *upgrading) run(ctx context.Context, run *jobs.Run) error {
 // commit has no version tag, goes on only when the template service
 // answers that the current version's commit descends from that commit. It
 // says what the workspace is upgraded from, and the commit a descent check
-// approved, if one ran.
+// approved, if one ran. A change of answers stays at the version the workspace has.
 func (u *upgrading) forward(ctx context.Context, run *jobs.Run, tpl template) (string, string, error) {
 	previous := u.previous
 	switch {
+	case u.keeps:
+		if tpl.Version.Version != previous.Version {
+			return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("the workspace has version %q, and its answers were to change for version %s; nothing was changed", previous.Version, tpl.Version.Version)}
+		}
+		return "version " + previous.Version, "", nil
 	case previous.Version != "":
 		if !applied.Newer(tpl.Version.Version, previous.Version) {
 			return "", "", &jobs.Failure{Kind: KindTemplateRefused, Err: fmt.Errorf("the workspace already has version %s, and template %s's current version is %s; nothing was upgraded", previous.Version, tpl.ID, tpl.Version.Version)}
@@ -191,15 +221,15 @@ func refusalKind(err error) string {
 	return "no reply"
 }
 
-// applyError describes a failed upgrade apply.
-func applyError(err error) string {
+// applyError describes a failed apply.
+func (u *upgrading) applyError(err error) string {
 	var refusal *templates.Error
 	if errors.As(err, &refusal) {
-		msg := fmt.Sprintf("the upgrade failed (%s): %s", refusal.Kind, refusal.Message)
+		msg := fmt.Sprintf("the "+u.job()+" failed (%s): %s", refusal.Kind, refusal.Message)
 		if len(refusal.Paths) > 0 {
 			msg += " [paths: " + strings.Join(refusal.Paths, ", ") + "]"
 		}
 		return msg
 	}
-	return "the upgrade failed: " + err.Error()
+	return "the " + u.job() + " failed: " + err.Error()
 }

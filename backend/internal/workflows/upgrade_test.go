@@ -207,6 +207,46 @@ func TestAReansweredUpgradeAsksTheTemplateServiceToReanswer(t *testing.T) {
 	}
 }
 
+// A change of answers pins the version and commit the workspace has, whatever the template's
+// current version is, and is committed, backed up and rebuilt as an upgrade is.
+func TestAChangeOfAnswersKeepsTheVersion(t *testing.T) {
+	w := newWorld(t)
+	w.createWorkspace(t, "alpha")
+	w.newVersion(t)
+	var pinned templates.Selector
+	apply := w.tmpl.applyUpgrade
+	w.tmpl.applyUpgrade = func(s templates.Selector) (*templates.Applied, error) {
+		pinned = s
+		return apply(s)
+	}
+	job := w.startJob(t, "change-answers", "alpha", "")
+	waitWaiting(t, job, 0)
+	if status, body := w.answer(t, job, sessionAsking); status != http.StatusOK {
+		t.Fatalf("answer %d %s", status, body)
+	}
+	if snap := waitEnded(t, job); snap.State != jobs.Succeeded {
+		t.Fatalf("%+v %+v", snap, snap.Error)
+	}
+	if pinned.Ref != "1.0.0" || pinned.Commit != sampleTemplate.CurrentCommit {
+		t.Fatalf("pinned %+v", pinned)
+	}
+	w.tmpl.mu.Lock()
+	reanswered := w.tmpl.reanswered
+	w.tmpl.mu.Unlock()
+	if !reflect.DeepEqual(reanswered, []bool{true}) {
+		t.Fatalf("reanswer %v", reanswered)
+	}
+	if got := w.rt.seen(); !reflect.DeepEqual(got, []string{"up alpha", "rebuild alpha"}) {
+		t.Fatalf("runtime %v", got)
+	}
+	if message := w.remoteHistory(t, "alpha")[0].Message; message != "Change the answers of workspace alpha, sample 1.0.0" {
+		t.Fatalf("commit message %q", message)
+	}
+	if strings.Contains(logText(job), "upgrad") {
+		t.Fatalf("the console speaks of an upgrade:\n%s", logText(job))
+	}
+}
+
 func TestUpgradeFailuresAreVisibleAndReleaseTheSlot(t *testing.T) {
 	cases := []struct {
 		name    string

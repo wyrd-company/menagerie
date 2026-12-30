@@ -86,7 +86,11 @@ func (h HostRequests) mintWorkspaceToken(ctx context.Context, name string) (agen
 	if err != nil || token.Token == "" {
 		return out, &agentprotocol.Error{Kind: "pairing-token-failed", Message: t3code.ErrFailed.Error()}
 	}
-	return agentprotocol.PairingTokenResult{Token: token.Token, ExpiresAt: expires}, nil
+	out = agentprotocol.PairingTokenResult{Token: token.Token, ExpiresAt: expires}
+	if token.URL != "" {
+		out.URL = &token.URL
+	}
+	return out, nil
 }
 
 func (a *Agent) policies(ctx context.Context, _ *agentsession.Session, _ agentprotocol.Policies) (agentprotocol.PoliciesResult, error) {
@@ -145,7 +149,7 @@ func (a *Agent) checkJobCredentials(ctx context.Context, job agentprotocol.Start
 		if job.Assignment.BackupRepository != nil {
 			backup = job.Assignment.BackupRepository.Credential
 		}
-	case agentprotocol.OperationUpgrade:
+	case agentprotocol.OperationUpgrade, agentprotocol.OperationChangeAnswers:
 		if job.Assignment.Template != nil {
 			template = job.Assignment.Template.Credential
 		}

@@ -31,7 +31,7 @@ func TestTheOperationsOfTheWorkflows(t *testing.T) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	if !reflect.DeepEqual(names, []string{agentprotocol.OperationApplyBranch, agentprotocol.OperationCreate, agentprotocol.OperationDelete, agentprotocol.OperationMoveBackup, agentprotocol.OperationRemoveCopy, agentprotocol.OperationStart, agentprotocol.OperationUpgrade}) {
+	if !reflect.DeepEqual(names, []string{agentprotocol.OperationApplyBranch, agentprotocol.OperationChangeAnswers, agentprotocol.OperationCreate, agentprotocol.OperationDelete, agentprotocol.OperationMoveBackup, agentprotocol.OperationRemoveCopy, agentprotocol.OperationStart, agentprotocol.OperationUpgrade}) {
 		t.Fatalf("operations %v", names)
 	}
 }

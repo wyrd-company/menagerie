@@ -129,13 +129,14 @@ func New(opts Options) *Workflows {
 // remove-copy and move-backup operations.
 func (w *Workflows) Operations() agent.Operations {
 	return agent.Operations{
-		agentprotocol.OperationStart:       w.start,
-		agentprotocol.OperationCreate:      w.create,
-		agentprotocol.OperationUpgrade:     w.upgrade,
-		agentprotocol.OperationApplyBranch: w.applyBranch,
-		agentprotocol.OperationDelete:      w.delete,
-		agentprotocol.OperationRemoveCopy:  w.removeCopy,
-		agentprotocol.OperationMoveBackup:  w.moveBackup,
+		agentprotocol.OperationStart:         w.start,
+		agentprotocol.OperationCreate:        w.create,
+		agentprotocol.OperationUpgrade:       w.upgrade,
+		agentprotocol.OperationChangeAnswers: w.changeAnswers,
+		agentprotocol.OperationApplyBranch:   w.applyBranch,
+		agentprotocol.OperationDelete:        w.delete,
+		agentprotocol.OperationRemoveCopy:    w.removeCopy,
+		agentprotocol.OperationMoveBackup:    w.moveBackup,
 	}
 }
 
@@ -199,6 +200,33 @@ func (w *Workflows) create(_ context.Context, command agentprotocol.StartJob) (j
 // upgrade applies the version the command names, for a workspace whose folder
 // exists.
 func (w *Workflows) upgrade(_ context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	parameters, err := parametersOf[agentprotocol.UpgradeParameters](command)
+	if err != nil {
+		return nil, err
+	}
+	u, err := w.upgrading(command, parameters.Template)
+	if err != nil {
+		return nil, err
+	}
+	u.reanswer = parameters.Reanswer
+	return u.run, nil
+}
+
+// changeAnswers asks every question of the version that the workspace has again.
+func (w *Workflows) changeAnswers(_ context.Context, command agentprotocol.StartJob) (jobsRunner, error) {
+	parameters, err := parametersOf[agentprotocol.ChangeAnswersParameters](command)
+	if err != nil {
+		return nil, err
+	}
+	u, err := w.upgrading(command, parameters.Template)
+	if err != nil {
+		return nil, err
+	}
+	u.reanswer, u.keeps = true, true
+	return u.run, nil
+}
+
+func (w *Workflows) upgrading(command agentprotocol.StartJob, version agentprotocol.PinnedVersion) (*upgrading, error) {
 	name := command.Assignment.Workspace
 	if _, err := w.named(name); err != nil {
 		return nil, err
@@ -207,15 +235,11 @@ func (w *Workflows) upgrade(_ context.Context, command agentprotocol.StartJob) (
 	if err != nil {
 		return nil, err
 	}
-	parameters, err := parametersOf[agentprotocol.UpgradeParameters](command)
-	if err != nil {
-		return nil, err
-	}
 	if command.Assignment.Template == nil {
-		return nil, fmt.Errorf("the upgrade of workspace %s names no template", name)
+		return nil, fmt.Errorf("the %s of workspace %s names no template", command.Operation, name)
 	}
-	return (&upgrading{w: w, runtime: w.opts.Runtime(command.Assignment), name: name, folder: folder, template: templateOf(command.Assignment, parameters.Template),
-		remote: w.backups(command.Assignment), previous: appliedOf(command.Assignment), reanswer: parameters.Reanswer}).run, nil
+	return &upgrading{w: w, runtime: w.opts.Runtime(command.Assignment), name: name, folder: folder, template: templateOf(command.Assignment, version),
+		remote: w.backups(command.Assignment), previous: appliedOf(command.Assignment)}, nil
 }
 
 // template is the template of a job: that of the command's assignment at the version

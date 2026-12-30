@@ -215,6 +215,7 @@ export type TemplateCheck = "address" | "credential" | "fetch" | "version" | "re
 export type Operation =
   | "create"
   | "upgrade"
+  | "change-answers"
   | "start"
   | "stop"
   | "rebuild"
@@ -362,6 +363,8 @@ export type JobEvent =
 export interface T3CodePairingToken {
   token: string;
   expiresAt: string;
+  /** The address that pairs a client, or null when the workspace's container names none. */
+  url: string | null;
 }
 
 export interface PolicyGroup {

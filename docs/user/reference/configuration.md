@@ -72,6 +72,7 @@ The workspace service and, beside an agent, the template service read one strict
 | `job-limits.operations.rebuild` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.create` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.upgrade` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
+| `job-limits.operations.change-answers` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.commit` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.apply-branch` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.delete` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |

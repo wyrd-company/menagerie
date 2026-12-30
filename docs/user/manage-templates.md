@@ -52,7 +52,7 @@ If the target tag moved since the last version check, validation fails under `ve
 
 ## Upgrade a workspace
 
-Upgrade the workspace's template first so its current version is newer than the workspace's applied version.
+Upgrade the workspace's template first so its current version is newer than the workspace's applied version. To change answers without an upgrade, [change the workspace's answers](manage-workspaces.md#change-a-workspaces-answers) instead.
 
 1. On **Workspaces**, choose **Upgrade** on the workspace's row.
 2. Check **Ask every question again** only if you want to revise previously answered questions (filled with recorded answers as defaults); otherwise leave it unchecked to answer only new questions.

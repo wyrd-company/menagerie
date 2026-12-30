@@ -56,10 +56,22 @@ When a configured [job time limit](configure-operations.md#configure-job-time-li
 On any running workspace whose devcontainer includes the [t3code-server Feature](https://github.com/wyrd-company/devcontainers/tree/main/src/features/t3code-server):
 
 1. Choose **T3 Code token** on the workspace's row (available even while a job is running).
-2. Copy the pairing token and pair your T3 Code client before the displayed expiry time. Menagerie shows the token once, keeps no copy, and grants T3 Code's default scopes under the `menagerie` connection label.
+2. Copy the pairing URL or the token and pair your T3 Code client before the displayed expiry time. The URL holds the token, so treat it as a secret. Menagerie shows both once, keeps no copy, and grants T3 Code's default scopes under the `menagerie` connection label.
 3. Choose **Dismiss** to clear the token from the page.
 
 ![A T3 Code pairing token on a workspace row with the token text hidden](assets/t3-code-token.png)
+
+Menagerie reads the workspace's T3 Code address from the labels that [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) routes by. A container needs a site label with a host name and, directly in that site, a `reverse_proxy` that sends every path to the port T3 Code listens on, for example `caddy=t3.example.com` and `caddy.reverse_proxy={{upstreams 3773}}`. A workspace without such labels, or whose site also routes to another app, shows the token alone.
+
+## Change a workspace's answers
+
+Answer the template's questions again without upgrading the workspace:
+
+1. Choose **Change answers** on the workspace's row, then **Begin interview**. Menagerie commits tracked changes and backs the workspace up first.
+2. Change the answers you want. Every question is asked, with your current answers filled in.
+3. Submit the answers. Menagerie merges what they change with your local edits, commits, backs up and rebuilds the container.
+
+The workspace keeps its template version, also when the template has a newer one. Resolve merge conflicts as [after an upgrade](manage-templates.md#upgrade-a-workspace). If the button is unavailable because the applied version is unknown, upgrade the workspace with **Ask every question again** checked.
 
 ## Commit from inside a workspace
 

@@ -34,7 +34,7 @@ export function createFixture(options: { distDir: string }) {
     workspaces: initialWorkspaces(),
     templates: initialTemplates(),
     backupRepositories: initialBackupRepositories(),
-    options: { upgradeDocument: "raw", t3CodeInstalled: true },
+    options: { upgradeDocument: "raw", t3CodeInstalled: true, t3CodeAddress: true },
   };
   // A workspace's backup repository: absent, the first registered one.
   const backupsOf = (w: FixtureWorkspace) =>
@@ -64,7 +64,7 @@ export function createFixture(options: { distDir: string }) {
     world.workspaces = initialWorkspaces();
     world.templates = initialTemplates();
     world.backupRepositories = initialBackupRepositories();
-    world.options = { upgradeDocument: "raw", t3CodeInstalled: true };
+    world.options = { upgradeDocument: "raw", t3CodeInstalled: true, t3CodeAddress: true };
     jobs = new Map();
     signedIn = true;
     dockerAvailable = true;
@@ -379,6 +379,8 @@ export function createFixture(options: { distDir: string }) {
       applied.set(name, revision);
       return json(res, 200, { selectionRevision: revision, jobId: null });
     }
+    if (pathname === "/api/version" && method === "GET")
+      return json(res, 200, { version: "1.2.3" });
     const pairing = /^\/api\/workspaces\/([^/]+)\/t3-code-pairing-tokens$/.exec(pathname);
     if (pairing && method === "POST") {
       const name = decodeURIComponent(pairing[1]!);
@@ -396,6 +398,9 @@ export function createFixture(options: { distDir: string }) {
       return json(res, 201, {
         token: "SAMPLETOKEN123",
         expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+        url: world.options.t3CodeAddress
+          ? `https://t3.${name}.example.test/pair#token=SAMPLETOKEN123`
+          : null,
       });
     }
     const found = (t: FixtureTemplate) => t.found ?? t.versions;
@@ -833,6 +838,7 @@ export function createFixture(options: { distDir: string }) {
         ![
           "create",
           "upgrade",
+          "change-answers",
           "start",
           "stop",
           "rebuild",
@@ -944,6 +950,23 @@ export function createFixture(options: { distDir: string }) {
             `workspace ${name} already has version ${ws.applied} of template ${template.id}, whose current version is ${template.currentVersion}`,
           );
         if (template.currentMoved === true) return refuseMoved(template);
+      }
+      if (operation === "change-answers" && ws && ws.state !== "no-folder") {
+        const template = world.templates.find((t) => t.id === ws.template);
+        if (!template)
+          return fail(
+            res,
+            409,
+            "template-not-registered",
+            `workspace ${name} has no registered template`,
+          );
+        if (!ws.applied || !template.versions.includes(ws.applied))
+          return fail(
+            res,
+            409,
+            "applied-version-unknown",
+            `the version of template ${template.id} that workspace ${name} has is not one of the template's known versions`,
+          );
       }
       if (operation === "create" && ws)
         return fail(res, 409, "workspace-exists", `workspace ${name} already exists`);

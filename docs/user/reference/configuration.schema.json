@@ -320,6 +320,9 @@
             "upgrade": {
               "$ref": "#/$defs/duration"
             },
+            "change-answers": {
+              "$ref": "#/$defs/duration"
+            },
             "commit": {
               "$ref": "#/$defs/duration"
             },

@@ -326,6 +326,7 @@ const (
 	OperationStop          = "stop"
 	OperationRebuild       = "rebuild"
 	OperationUpgrade       = "upgrade"
+	OperationChangeAnswers = "change-answers"
 	OperationCommit        = "commit"
 	OperationApplyBranch   = "apply-branch"
 	OperationApplyPolicies = "apply-policies"
@@ -374,6 +375,12 @@ type UpgradeParameters struct {
 	Reanswer bool          `json:"reanswer"`
 }
 
+// ChangeAnswersParameters are those of change-answers.
+type ChangeAnswersParameters struct {
+	// Template is the version the workspace has.
+	Template PinnedVersion `json:"template"`
+}
+
 // CommitParameters are those of commit.
 type CommitParameters struct {
 	Message string `json:"message"`
@@ -415,14 +422,15 @@ type MoveCopyParameters struct {
 	ChangedSince *time.Time `json:"changedSince"`
 }
 
-func (NoParameters) parameters()          {}
-func (CreateParameters) parameters()      {}
-func (UpgradeParameters) parameters()     {}
-func (CommitParameters) parameters()      {}
-func (ApplyBranchParameters) parameters() {}
-func (MoveBackupParameters) parameters()  {}
-func (RemoveCopyParameters) parameters()  {}
-func (MoveCopyParameters) parameters()    {}
+func (NoParameters) parameters()            {}
+func (CreateParameters) parameters()        {}
+func (UpgradeParameters) parameters()       {}
+func (ChangeAnswersParameters) parameters() {}
+func (CommitParameters) parameters()        {}
+func (ApplyBranchParameters) parameters()   {}
+func (MoveBackupParameters) parameters()    {}
+func (RemoveCopyParameters) parameters()    {}
+func (MoveCopyParameters) parameters()      {}
 
 // UnmarshalJSONFrom decodes the parameters as the type of the operation.
 func (p *StartJob) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
@@ -441,6 +449,8 @@ func (p *StartJob) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		p.Parameters, err = parametersAs[CreateParameters](raw.Parameters, opts)
 	case "upgrade":
 		p.Parameters, err = parametersAs[UpgradeParameters](raw.Parameters, opts)
+	case OperationChangeAnswers:
+		p.Parameters, err = parametersAs[ChangeAnswersParameters](raw.Parameters, opts)
 	case "commit":
 		p.Parameters, err = parametersAs[CommitParameters](raw.Parameters, opts)
 	case "apply-branch":
@@ -525,6 +535,9 @@ type PairingToken struct {
 type PairingTokenResult struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expiresAt"`
+	// URL is the workspace's T3 Code address with the token, or nil when its container
+	// names none.
+	URL *string `json:"url"`
 }
 
 // Policies reads the host's Wyrwood grant and the policies inside it.

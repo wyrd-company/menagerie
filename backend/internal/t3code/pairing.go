@@ -57,6 +57,9 @@ var (
 type PairingToken struct {
 	Token     string `json:"token"`
 	ExpiresAt string `json:"expiresAt"`
+	// URL is the address that pairs a client: the workspace's T3 Code address with the
+	// token in its fragment, or "" when the container names no address.
+	URL string `json:"url"`
 }
 
 // Docker is the part of the Docker library a Minter uses.
@@ -92,7 +95,17 @@ func (m *Minter) Mint(ctx context.Context, id string) (PairingToken, error) {
 	}
 	switch code {
 	case 0:
-		return parseToken(output)
+		token, err := parseToken(output)
+		if err != nil {
+			return PairingToken{}, err
+		}
+		// The token is minted: a container that cannot be read now costs only its address.
+		if info, err := m.docker.ContainerInspect(ctx, id); err == nil && info.Config != nil {
+			if address := address(info.Config.Labels, service.port); address != nil {
+				token.URL = pairingURL(*address, token.Token)
+			}
+		}
+		return token, nil
 	case 126, 127:
 		return PairingToken{}, ErrNotInstalled
 	default:
@@ -103,6 +116,8 @@ func (m *Minter) Mint(ctx context.Context, id string) (PairingToken, error) {
 type service struct {
 	user string
 	home string
+	// port is the one T3 Code listens on in the container, "" when the record names none.
+	port string
 }
 
 func (m *Minter) readService(ctx context.Context, id string) (service, error) {
@@ -144,6 +159,8 @@ func parseConfig(r io.Reader) (service, error) {
 			s.user = value
 		case "T3CODE_SERVER_HOME":
 			s.home = value
+		case "T3CODE_SERVER_PORT":
+			s.port = value
 		}
 	}
 	if lines.Err() != nil || !plainUser.MatchString(s.user) || !plainHome.MatchString(s.home) {

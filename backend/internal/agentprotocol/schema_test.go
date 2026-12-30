@@ -262,13 +262,14 @@ var bodies = map[string]any{
 
 // operationParameters are the Go types of an operation's parameters.
 var operationParameters = map[string]any{
-	"create":       CreateParameters{},
-	"upgrade":      UpgradeParameters{},
-	"commit":       CommitParameters{},
-	"apply-branch": ApplyBranchParameters{},
-	"move-backup":  MoveBackupParameters{},
-	"remove-copy":  RemoveCopyParameters{},
-	"move-copy":    MoveCopyParameters{},
+	"create":         CreateParameters{},
+	"upgrade":        UpgradeParameters{},
+	"change-answers": ChangeAnswersParameters{},
+	"commit":         CommitParameters{},
+	"apply-branch":   ApplyBranchParameters{},
+	"move-backup":    MoveBackupParameters{},
+	"remove-copy":    RemoveCopyParameters{},
+	"move-copy":      MoveCopyParameters{},
 }
 
 // comparison compares the schema to the Go types.

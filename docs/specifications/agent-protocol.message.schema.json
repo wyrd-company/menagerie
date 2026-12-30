@@ -721,7 +721,7 @@
           "const": "hello"
         },
         "protocol": {
-          "const": 1
+          "const": 2
         },
         "at": {
           "$ref": "#/$defs/time"
@@ -924,6 +924,7 @@
                 "stop",
                 "rebuild",
                 "upgrade",
+                "change-answers",
                 "commit",
                 "apply-branch",
                 "apply-policies",
@@ -1005,6 +1006,32 @@
                       "reanswer",
                       "template"
                     ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "change-answers"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "template": {
+                        "$ref": "#/$defs/pinnedVersion"
+                      }
+                    },
+                    "required": [
+                      "template"
+                    ],
+                    "description": "The version that the workspace has, which it keeps."
                   }
                 }
               }
@@ -2311,11 +2338,23 @@
             },
             "expiresAt": {
               "$ref": "#/$defs/time"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace's T3 Code address with the token in its fragment, or null when the container's labels name none."
             }
           },
           "required": [
             "expiresAt",
-            "token"
+            "token",
+            "url"
           ]
         }
       },
@@ -2834,7 +2873,7 @@
   "examples": [
     {
       "type": "hello",
-      "protocol": 1,
+      "protocol": 2,
       "at": "2026-01-01T00:05:00Z",
       "host": {
         "menagerieVersion": "1.0.0",
@@ -3540,6 +3579,57 @@
       "method": "start-job",
       "params": {
         "jobId": "0000000000000000000000000000000a",
+        "operation": "change-answers",
+        "assignment": {
+          "workspace": "sample",
+          "workspaceId": "5c1e0f7a9b3d4e6f8a0b2c4d6e8f1a3b",
+          "role": "active",
+          "template": {
+            "id": "template",
+            "source": "github.com/example-org/template",
+            "address": "gh:example-org/template",
+            "runnerImage": null,
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "backupRepository": {
+            "id": "workspace-backups",
+            "name": "Workspace backups",
+            "url": "https://github.com/example-org/workspace-backups.git",
+            "credential": {
+              "githubApp": "example-org"
+            }
+          },
+          "policies": [
+            "workspace"
+          ],
+          "selectionImported": true,
+          "selectionRevision": 3,
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "xolotlKey": "workspaces/sample",
+          "applied": {
+            "version": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
+        },
+        "parameters": {
+          "template": {
+            "version": "1.4.0",
+            "tag": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          }
+        }
+      }
+    },
+    {
+      "type": "request",
+      "id": "0000000000000000000000000000000b",
+      "method": "start-job",
+      "params": {
+        "jobId": "0000000000000000000000000000000a",
         "operation": "commit",
         "assignment": {
           "workspace": "sample",
@@ -3884,7 +3974,8 @@
       "method": "pairing-token",
       "result": {
         "token": "example",
-        "expiresAt": "2026-01-01T00:05:00Z"
+        "expiresAt": "2026-01-01T00:05:00Z",
+        "url": "https://t3.sample.example.com/pair#token=example"
       }
     },
     {

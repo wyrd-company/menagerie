@@ -37,6 +37,8 @@ type Options struct {
 	Registry Registry
 	// Backups registers backup repositories. Nil registers none.
 	Backups BackupRegistry
+	// Version is Menagerie's version, which the interface shows.
+	Version string
 	// UI holds the built web UI (index.html and assets/). Nil serves no UI.
 	UI fs.FS
 }
@@ -62,6 +64,7 @@ func (s *Server) routes() []struct {
 		handler http.HandlerFunc
 	}{
 		{Route{http.MethodGet, "/healthz"}, health},
+		{Route{http.MethodGet, "/api/version"}, s.version},
 		{Route{http.MethodGet, "/api/workspaces"}, s.listWorkspaces},
 		{Route{http.MethodPost, "/api/workspaces/{name}/t3-code-pairing-tokens"}, s.mintPairingToken},
 		{Route{http.MethodGet, "/api/policies"}, s.listPolicies},
@@ -123,6 +126,10 @@ func health(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
+func (s *Server) version(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"version": s.opts.Version})
+}
+
 // ServeHTTP implements http.Handler. What a request stores relies on what the agents said that
 // it asked, so none of it is stored once the key of one of them was taken back.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +155,7 @@ func (s *Server) mountUI(ui fs.FS) {
 	s.mux.HandleFunc("GET /templates", index)
 	s.mux.HandleFunc("GET /backup-repositories", index)
 	s.mux.HandleFunc("GET /workspaces/{name}/upgrade", index)
+	s.mux.HandleFunc("GET /workspaces/{name}/answers", index)
 }
 
 type apiError struct {

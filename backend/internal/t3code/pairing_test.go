@@ -12,7 +12,7 @@ func TestParseConfigReadsTheFeaturesRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.user != "sample" || got.home != "/home/sample" {
+	if got.user != "sample" || got.home != "/home/sample" || got.port != "3773" {
 		t.Errorf("got %+v", got)
 	}
 }

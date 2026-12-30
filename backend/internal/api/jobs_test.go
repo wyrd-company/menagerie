@@ -70,6 +70,9 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		current = `{"version":"1.0.0","tag":"1.0.0","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
 		found   = `[` + current + `,{"version":"1.1.0","tag":"v1.1.0","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]`
 	)
+	// A change of answers names the version the workspace has, once the template has it.
+	const older, newer = `"applied":{"version":"0.9.0",`, `"applied":{"version":"1.1.0",`
+	changes := strings.Replace(alpha, older, newer, 1)
 	asked := map[string]bool{}
 	for _, c := range []struct{ request, assignment, parameters string }{
 		{`{"operation":"start","workspace":"alpha"}`, alpha, `{}`},
@@ -84,7 +87,15 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		{`{"operation":"move-backup","workspace":"alpha","backupRepositoryId":"other"}`, alpha, `{"destination":{"id":"other","name":"Other","url":"git@git.example.test:other.git","credential":null}}`},
 		{`{"operation":"create","workspace":"new","templateId":"sample","backupRepositoryId":"other"}`, created, `{"template":` + current + `}`},
 		{`{"operation":"remove-copy","workspace":"gamma","host":"local"}`, whose, `{"volumes":[]}`},
+		{`{"operation":"change-answers","workspace":"alpha"}`, changes, `{"template":{"version":"1.1.0","tag":"v1.1.0","commit":"9999999999999999999999999999999999999999"}}`},
 	} {
+		if c.assignment == changes {
+			if err := f.data.Update(ctx, func(tx *store.Tx) error {
+				return tx.SetAppliedVersion("alpha", store.AppliedVersion{Version: "1.1.0", Commit: strings.Repeat("9", 40)})
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if c.assignment == whose {
 			// A workspace of another host has the name of a folder of this one.
 			f.moves(t, "gamma", "other-host")
@@ -120,6 +131,30 @@ func TestEveryOperationIsACommandWithItsAssignment(t *testing.T) {
 		if !asked[name] {
 			t.Errorf("%s was not asked for", name)
 		}
+	}
+}
+
+// A change of answers is refused when the template does not have the version of the workspace.
+func TestAChangeOfAnswersNeedsAKnownVersion(t *testing.T) {
+	f := newFixture(t, nil)
+	f.register(t)
+	refused := func(status int, kind, request string) {
+		t.Helper()
+		if resp, data := f.do(t, "POST", "/api/jobs", request); resp.StatusCode != status || !strings.Contains(string(data), `"kind":"`+kind+`"`) {
+			t.Errorf("%s: %d %s, not %s", request, resp.StatusCode, data, kind)
+		}
+	}
+	const request = `{"operation":"change-answers","workspace":"alpha"}`
+	refused(http.StatusBadRequest, KindInvalidRequest, `{"operation":"change-answers","workspace":"alpha","templateId":"sample"}`)
+	refused(http.StatusConflict, KindTemplateNotRegistered, request)
+	for _, version := range []string{"", "0.9.0"} {
+		if err := f.data.Update(t.Context(), func(tx *store.Tx) error {
+			return errors.Join(tx.ReadRecord("alpha", applied.Record{Source: "github.com/example-org/sample"}),
+				tx.SetAppliedVersion("alpha", store.AppliedVersion{Version: version, Commit: strings.Repeat("9", 40)}))
+		}); err != nil {
+			t.Fatal(err)
+		}
+		refused(http.StatusConflict, KindAppliedVersionUnknown, request)
 	}
 }
 

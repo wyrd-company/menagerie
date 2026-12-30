@@ -15,6 +15,7 @@ interface Props {
 const operationVerb: Record<string, string> = {
   create: "Create",
   upgrade: "Upgrade",
+  "change-answers": "Change answers of",
   start: "Start",
   stop: "Stop",
   rebuild: "Rebuild",

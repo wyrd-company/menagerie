@@ -479,6 +479,8 @@ proposed-design:
     definition, so a template that declares new needs gets them in that
     rebuild. An upgrade changes neither the workspace's selection, nor its
     values, nor its Xolotl key.
+  change-answers-flow: >-
+    A manager changes the answers of a workspace without upgrading it. The job is an upgrade to the version the workspace already has, with every question asked again and the recorded answers as the defaults. Toha merges what the new answers change, so local edits stay, and the workspace is committed, backed up and rebuilt as after an upgrade. It keeps its version when the template has a newer one. It is refused when the version is unknown or is no longer one of the template's, because Toha reads the template at the version's tag; an upgrade that asks every question again is the way then.
   apply-branch-flow: >-
     Apply branch brings a branch of the workspace repository, such as a
     reviewed pull request's head, into a workspace through Git. The manager
@@ -1039,7 +1041,7 @@ proposed-design:
     service user and home from the container, and runs `t3 auth pairing
     create` there through Docker exec in the Docker library, as that user and
     with the server's data directory. T3 Code owns the token's scopes and
-    lifetime. The route answers the token directly and is not a job: job logs
+    lifetime. With the token comes the address that pairs a client. The container's labels for caddy-docker-proxy say which host name reaches the server's port, so a workspace needs no setting for it, and one behind another proxy gets the token alone. The route answers the token directly and is not a job: job logs
     and events are kept for later readers, and a token must have one reader.
     A long job must not block it, so it takes no job slot. Docker cannot stop
     an exec, so a command that hangs stays in the container. The Feature's

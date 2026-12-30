@@ -482,7 +482,7 @@ func TestAnotherVersionOfTheProtocolIsShown(t *testing.T) {
 			e.Fatal(err)
 		}
 		defer conn.Close()
-		if _, err := conn.Write([]byte(`{"type":"hello","protocol":2,"later":"unknown here"}` + "\n")); err != nil {
+		if _, err := conn.Write([]byte(`{"type":"hello","protocol":3,"later":"unknown here"}` + "\n")); err != nil {
 			e.Fatal(err)
 		}
 		line := make([]byte, 100)
@@ -532,11 +532,11 @@ func TestAnotherVersionOfTheProtocolIsShown(t *testing.T) {
 			t.Fatal(err)
 		}
 		needs(e, false)
-		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, 2)
+		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, agentprotocol.Version+1)
 		if err := e.dials(e.other); err != nil {
 			t.Fatal(err)
 		}
-		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, 2)
+		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, agentprotocol.Version+1)
 		time.Sleep(200 * time.Millisecond)
 		needs(e, false)
 	})

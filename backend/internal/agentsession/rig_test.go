@@ -57,7 +57,7 @@ func testHello() agentprotocol.Hello {
 	}
 }
 
-const helloText = `{"type":"hello","protocol":1,"at":"2026-01-01T00:05:00Z","host":{"menagerieVersion":"1.0.0","architecture":"arm64","workspaceRoot":"/srv/workspaces","freeBytes":1,"workspaceRootProblem":null,"xolotlKeyPolicy":null,"credentials":[]},"jobs":[],"assignmentRevision":0,"processId":"` + idC + `","takeover":null}`
+const helloText = `{"type":"hello","protocol":2,"at":"2026-01-01T00:05:00Z","host":{"menagerieVersion":"1.0.0","architecture":"arm64","workspaceRoot":"/srv/workspaces","freeBytes":1,"workspaceRootProblem":null,"xolotlKeyPolicy":null,"credentials":[]},"jobs":[],"assignmentRevision":0,"processId":"` + idC + `","takeover":null}`
 
 const welcomeText = `{"type":"welcome","controllerVersion":"1.0.0"}`
 

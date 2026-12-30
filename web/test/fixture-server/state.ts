@@ -106,6 +106,8 @@ export interface FixtureOptions {
   upgradeDocument: "raw" | "uncovered";
   /** Whether running workspaces have the t3code-server Feature. */
   t3CodeInstalled: boolean;
+  /** Whether the containers' labels name T3 Code's address. */
+  t3CodeAddress: boolean;
 }
 
 /** What the job scripts read and change. */

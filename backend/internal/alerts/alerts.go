@@ -267,6 +267,8 @@ func ConsoleURL(origin string, s jobs.Snapshot) string {
 		return origin + "/create" + job
 	case "upgrade":
 		return origin + "/workspaces/" + url.PathEscape(s.Workspace) + "/upgrade" + job
+	case "change-answers":
+		return origin + "/workspaces/" + url.PathEscape(s.Workspace) + "/answers" + job
 	default:
 		return origin + "/" + job
 	}
