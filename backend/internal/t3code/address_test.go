@@ -17,6 +17,19 @@ func TestAddressIsTheSiteThatRoutesToTheServersPort(t *testing.T) {
 		"a path of the site": {map[string]string{
 			"caddy": "example.test", "caddy.0_reverse_proxy": "/api* {{upstreams 3773}}", "caddy.1_reverse_proxy": "{{upstreams 8080}}",
 		}, ""},
+		"a competing path": {map[string]string{
+			"caddy": "example.test", "caddy.0_reverse_proxy": "/pair* {{upstreams 8080}}", "caddy.1_reverse_proxy": "{{upstreams 3773}}",
+		}, ""},
+		"a competing handler": {map[string]string{
+			"caddy": "example.test", "caddy.handle": "/pair*", "caddy.handle.reverse_proxy": "{{upstreams 8080}}", "caddy.reverse_proxy": "{{upstreams 3773}}",
+		}, ""},
+		"a redirect": {map[string]string{"caddy": "example.test", "caddy.redir": "/pair https://other.example.test", "caddy.reverse_proxy": "{{upstreams 3773}}"}, ""},
+		"a site for a path of the host": {map[string]string{
+			"caddy_0": "example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_1": "example.test/pair*", "caddy_1.reverse_proxy": "{{upstreams 8080}}",
+		}, ""},
+		"options and settings": {map[string]string{
+			"caddy": "t3.example.test", "caddy.import": "internal_tls", "caddy.tls": "internal", "caddy.encode": "zstd gzip", "caddy.reverse_proxy": "{{upstreams 3773}}", "caddy.reverse_proxy.flush_interval": "-1",
+		}, "https://t3.example.test"},
 		"a named matcher":       {map[string]string{"caddy": "example.test", "caddy.reverse_proxy": "@t3 {{upstreams 3773}}"}, ""},
 		"an unknown snippet":    {map[string]string{"caddy": "example.test", "caddy.import": "sample {{upstreams 3773}}"}, ""},
 		"http and a port":       {map[string]string{"caddy": "http://t3.example.test:8080", "caddy.reverse_proxy": "{{upstreams 3773}}"}, "http://t3.example.test:8080"},

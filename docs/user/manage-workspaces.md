@@ -61,7 +61,7 @@ On any running workspace whose devcontainer includes the [t3code-server Feature]
 
 ![A T3 Code pairing token on a workspace row with the token text hidden](assets/t3-code-token.png)
 
-Menagerie reads the workspace's T3 Code address from the labels that [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) routes by. A container needs a site label with a host name and, directly in that site, a `reverse_proxy` that sends every path to the port T3 Code listens on, for example `caddy=t3.example.com` and `caddy.reverse_proxy={{upstreams 3773}}`. A workspace without such labels shows the token alone.
+Menagerie reads the workspace's T3 Code address from the labels that [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) routes by. A container needs a site label with a host name and, directly in that site, a `reverse_proxy` that sends every path to the port T3 Code listens on, for example `caddy=t3.example.com` and `caddy.reverse_proxy={{upstreams 3773}}`. A workspace without such labels, or whose site also routes to another app, shows the token alone.
 
 ## Change a workspace's answers
 
