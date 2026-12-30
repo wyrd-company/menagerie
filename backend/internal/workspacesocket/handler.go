@@ -43,6 +43,7 @@ const (
 	KindInvalidMessage   = "invalid-message"
 	KindRateLimited      = "rate-limited"
 	KindWorkspaceBusy    = "workspace-busy"
+	KindWorkspaceMoving  = "workspace-moving"
 	KindWorkspaceMissing = "workspace-not-found"
 	KindNotFound         = "not-found"
 	KindMethodNotAllowed = "method-not-allowed"
@@ -137,6 +138,10 @@ func (s *Sockets) handler(name string) http.Handler {
 		case errors.Is(err, workspace.ErrNotFound), errors.Is(err, agentstore.ErrNotAssigned):
 			// A folder that is no workspace of this host has no backup to make.
 			refuse(w, http.StatusNotFound, Error{Kind: KindWorkspaceMissing})
+			return
+		case errors.Is(err, agentstore.ErrMoving):
+			// It has a new host, or its old one again, before long.
+			refuse(w, http.StatusConflict, Error{Kind: KindWorkspaceMoving})
 			return
 		case errors.Is(err, agentstore.ErrUndecided), errors.As(err, new(*workspace.Unusable)):
 			// It has a repository again once the controller has said which, or its folder

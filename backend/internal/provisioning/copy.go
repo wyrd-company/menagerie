@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
@@ -65,13 +66,21 @@ func (s *Steps) RemoveCopy(ctx context.Context, folder, is string, p devcontaine
 	if err != nil {
 		return fmt.Errorf("listing the volumes of the containers failed: %w; nothing was removed", err)
 	}
+	made, err := s.opts.Data.Copy(ctx, name)
+	if err != nil {
+		return err
+	}
 	if err := p.Here(); err != nil {
 		return err
 	}
 	if err := s.opts.Data.RemovesCopy(ctx, name, s.assignment.WorkspaceID, is); err != nil {
 		return fmt.Errorf("nothing was removed: %w", err)
 	}
-	fmt.Fprintf(p.Log(""), "removing the folder %s, whose name a workspace on another host has; it is not backed up\n", name)
+	if made != nil {
+		fmt.Fprintf(p.Log(""), "removing the copy of workspace %s that a move left; it is not backed up\n", name)
+	} else {
+		fmt.Fprintf(p.Log(""), "removing the folder %s, whose name a workspace on another host has; it is not backed up\n", name)
+	}
 	for _, bound := range held.Names {
 		if err := p.Here(); err != nil {
 			return err
@@ -86,6 +95,20 @@ func (s *Steps) RemoveCopy(ctx context.Context, folder, is string, p devcontaine
 	}
 	if err := p.Here(); err != nil {
 		return err
+	}
+	if made != nil {
+		for _, volume := range made.Volumes {
+			used, err := s.opts.Runtime.RemoveVolume(ctx, volume)
+			if err != nil {
+				return err
+			}
+			if used {
+				fmt.Fprintf(p.Log(""), "left the volume %s, which a container uses\n", volume)
+			} else {
+				fmt.Fprintf(p.Log(""), "removed the volume %s\n", volume)
+			}
+			volumes = slices.DeleteFunc(volumes, func(v string) bool { return v == volume })
+		}
 	}
 	if len(volumes) > 0 {
 		fmt.Fprintf(p.Log(""), "left the named volumes %s\n", strings.Join(volumes, ", "))

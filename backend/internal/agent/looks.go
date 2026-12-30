@@ -699,8 +699,14 @@ func (l *looks) atTheEnd(ctx context.Context) context.Context {
 func entry(workspace string, h agentstore.Holding, folder bool) agentprotocol.ReportedWorkspace {
 	out := agentprotocol.ReportedWorkspace{Workspace: workspace, State: agentprotocol.StateUnknown, Values: h.Named.Values,
 		AppliedRevision: h.AppliedRevision, FailedRevision: h.FailedRevision, Removing: h.Removing}
-	if h.Folder.ID != "" {
+	if h.Folder.ID != "" && h.Copy == nil {
 		out.WorkspaceID = &h.Folder.ID
+	}
+	if h.HeldFor != "" {
+		out.HeldFor = &h.HeldFor
+	}
+	if h.Copy != nil && folder {
+		out.Copy = &h.Copy.Copy
 	}
 	if h.Ended != "" {
 		out.EndedWorkspaceID = &h.Ended

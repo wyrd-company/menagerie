@@ -133,13 +133,24 @@ func (t *Tx) isCopy(name, id string) error {
 	if err != nil {
 		return err
 	}
+	c, err := t.Copy(name)
+	if err != nil {
+		return err
+	}
+	m, err := t.Move(name)
+	if err != nil {
+		return err
+	}
 	switch {
+	case m != nil:
+		return fmt.Errorf("%w: %s is being moved", ErrNoCopy, name)
 	case offer.Open():
 		return fmt.Errorf("%w: what this host registered is not taken over yet", ErrNoCopy)
 	case assigned != "":
 		return fmt.Errorf("%w: %s is a workspace of this host", ErrNoCopy, name)
 	case !folder.There:
 		return fmt.Errorf("%w: there is no folder %s", ErrNoCopy, name)
+	case c != nil:
 	case id == "" || folder.ID == id:
 		return fmt.Errorf("%w: the folder %s is the workspace that has the name", ErrNoCopy, name)
 	}

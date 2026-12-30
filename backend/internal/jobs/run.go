@@ -37,6 +37,9 @@ type Place interface {
 	Elsewhere() string
 	// Make makes the folder, for a create, and has it be the workspace with this ID.
 	Make(ctx context.Context, id string) error
+	// MakeCopy has the folder be an incomplete copy that a move is making, and makes it when it
+	// is not there.
+	MakeCopy(ctx context.Context, move string, bytes int64, volumes []string) error
 	Close() error
 }
 
@@ -163,6 +166,15 @@ func (r *Run) Make(ctx context.Context, id string) error {
 		return errors.New("the job has no place to make a folder in")
 	}
 	return failure(r.place.Make(context.WithoutCancel(ctx), id))
+}
+
+// MakeCopy has the folder be an incomplete copy of a move, and makes it when it is not there; see
+// Make.
+func (r *Run) MakeCopy(ctx context.Context, move string, bytes int64, volumes []string) error {
+	if r.place == nil {
+		return errors.New("the job has no place to make a folder in")
+	}
+	return failure(r.place.MakeCopy(context.WithoutCancel(ctx), move, bytes, volumes))
 }
 
 // named is a text for the job's console.

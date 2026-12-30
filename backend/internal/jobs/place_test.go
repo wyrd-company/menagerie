@@ -176,3 +176,5 @@ func TestAJobWorksInItsPlace(t *testing.T) {
 		t.Errorf("console %s", got)
 	}
 }
+
+func (p *samplePlace) MakeCopy(context.Context, string, int64, []string) error { return nil }

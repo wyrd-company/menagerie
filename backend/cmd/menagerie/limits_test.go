@@ -174,7 +174,7 @@ func TestTheConfigurationReachesTheRoles(t *testing.T) {
 	}
 	t.Cleanup(webhook.Close)
 	l := jobLimits(cfg)
-	if l.Default != 2*time.Hour || len(l.Operations) != 2 || l.Operations["rebuild"] != time.Hour || l.Operations["upgrade"] != 30*time.Minute ||
+	if l.Default != 2*time.Hour || len(l.Operations) != 3 || l.Operations["move-copy"] != 0 || l.Operations["rebuild"] != time.Hour || l.Operations["upgrade"] != 30*time.Minute ||
 		len(l.Phases) != 1 || l.Phases["build"] != 45*time.Minute {
 		t.Fatalf("limits %+v", l)
 	}

@@ -25,6 +25,8 @@ const (
 	KindWorkspaceBusy    = "workspace-busy"
 	KindJobNotFound      = "job-not-found"
 	KindJobNotWaiting    = "job-not-waiting"
+	// KindWorkspaceMoving refuses whatever is no step of the move that the workspace is in.
+	KindWorkspaceMoving = "workspace-moving"
 )
 
 // ErrNotWaiting refuses an answer to a job that waits for none.
@@ -83,6 +85,9 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 			if err := a.seen(ctx, workspace); err != nil {
 				return err
 			}
+		} else if agentprotocol.MoveStep(p.Operation) {
+			// What this host has of the move decides whether the step is made.
+			checkedCredentials = true
 		} else if err := a.current(ctx, p.Operation, p.Assignment); err != nil {
 			return err
 		}
@@ -110,6 +115,21 @@ func (a *Agent) start(ctx context.Context, p agentprotocol.StartJob) error {
 		return err
 	}
 }
+
+// planMove says what stops a move on this host's side.
+func (a *Agent) planMove(ctx context.Context, _ *agentsession.Session, p agentprotocol.PlanMove) (agentprotocol.PlanMoveResult, error) {
+	if a.opts.Moves == nil {
+		return agentprotocol.PlanMoveResult{}, errors.New("this host takes part in no move")
+	}
+	if err := a.usable(ctx); err != nil {
+		return agentprotocol.PlanMoveResult{}, err
+	}
+	return a.opts.Moves.Plan(ctx, p)
+}
+
+// stops are the steps of a move that a cancel-job ends as they run. What they did by then, the undo
+// of the move finds.
+var stops = map[string]bool{agentprotocol.OperationMoveBuild: true, agentprotocol.OperationMoveCopy: true, agentprotocol.OperationMoveStart: true}
 
 // seen has the data say what is at a folder's place now, and refuses a command while that cannot
 // be said.
@@ -182,6 +202,17 @@ func (a *Agent) cancelJob(ctx context.Context, _ *agentsession.Session, p agentp
 	job, err := a.job(p.JobID)
 	if err != nil {
 		return none, err
+	}
+	if snap := job.Snapshot(); stops[snap.Operation] {
+		if ended := a.opts.Jobs.Stop(snap.Workspace, snap.Operation, jobs.Error{Kind: "cancelled", Message: "the move was cancelled"}); ended == nil && !snap.State.Terminal() {
+			return none, ErrNotWaiting
+		}
+		select {
+		case <-job.Done():
+			return none, nil
+		case <-ctx.Done():
+			return none, ctx.Err()
+		}
 	}
 	a.mu.Lock()
 	if !a.cancelled[p.JobID] {

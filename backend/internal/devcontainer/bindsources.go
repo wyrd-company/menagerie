@@ -287,6 +287,8 @@ func runNetworks(dc *spec.DevContainer, sub substitute.Context) []string {
 type runArgs struct {
 	name     string
 	networks []string
+	// mounts and volumes are the values of --mount and of -v.
+	mounts, volumes []string
 }
 
 // runArgValues reads the container name and networks of runArgs as
@@ -332,6 +334,10 @@ func runArgValues(dc *spec.DevContainer, sub substitute.Context) runArgs {
 		switch flag {
 		case "--name":
 			out.name = value
+		case "--mount":
+			out.mounts = append(out.mounts, value)
+		case "--volume", "-v":
+			out.volumes = append(out.volumes, value)
 		case "--network", "--net":
 			var parsed dockeropts.NetworkOpt
 			if parsed.Set(value) != nil {

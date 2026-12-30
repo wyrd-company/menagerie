@@ -1395,3 +1395,7 @@ func TestProvisioningPassesStoredXolotlKeyToBringUp(t *testing.T) {
 		}
 	}
 }
+
+func (h *host) RemoveSocket(string) error { return nil }
+
+func (h *host) RemoveVolume(context.Context, string) (bool, error) { return false, nil }

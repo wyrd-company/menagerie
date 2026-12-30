@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 )
 
 // Name is a container name Menagerie bound for a workspace.
@@ -388,6 +390,10 @@ type Holding struct {
 	Named  Named
 	// Removing says that a delete began to remove the folder.
 	Removing bool
+	// HeldFor is the move for which this host, its source, holds the workspace, "" for none, and
+	// Copy the copy that the folder is, nil for none.
+	HeldFor string
+	Copy    *Copy
 	// AppliedRevision is the selection revision the binding has, nil for none known,
 	// and Failure is why FailedRevision could not be applied.
 	AppliedRevision *int64
@@ -420,6 +426,14 @@ func (s *Store) Holding(ctx context.Context, workspace string) (out Holding, err
 		}
 		if out.Named, err = t.Named(workspace); err != nil {
 			return err
+		}
+		if out.Copy, err = t.Copy(workspace); err != nil {
+			return err
+		}
+		if move, err := t.Move(workspace); err != nil {
+			return err
+		} else if move != nil && move.Side == agentprotocol.SideSource {
+			out.HeldFor = move.ID
 		}
 		var applied, failedAt sql.NullInt64
 		var failure, declared sql.NullString

@@ -216,6 +216,9 @@ func (t *Tx) gone(name string, folder Folder) error {
 	if _, err := t.exec(`DELETE FROM folders WHERE name = ?`, name); err != nil {
 		return err
 	}
+	if _, err := t.exec(`DELETE FROM copies WHERE workspace = ?`, name); err != nil {
+		return err
+	}
 	if _, err := t.exec(`UPDATE workspaces SET xolotl_key = NULL, policy_values = '{}', applied_revision = NULL, apply_failure = NULL, failed_revision = NULL,
 		declared = NULL, recording_job = NULL, recording_process = NULL WHERE name = ?`, name); err != nil {
 		return err

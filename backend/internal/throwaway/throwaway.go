@@ -63,6 +63,8 @@ const (
 	KindInitializeCommand = "initialize-command"
 	KindBindSourceCheck   = "bind-source-check"
 	KindFolderRemoval     = "folder-removal"
+	// KindMove is what a move measures or copies.
+	KindMove = "move"
 )
 
 // Command is one command to run in a throwaway container.
@@ -96,6 +98,10 @@ type Command struct {
 	// Copy, when set, is a folder copied into the container at its own
 	// path before the command starts.
 	Copy string
+	// Mounts, when set, are all that the container mounts, in place of Folder and Target. Such a
+	// container has no network, and can read and write the extended attributes that only the
+	// host's root can.
+	Mounts []mount.Mount
 	// Stdout and Stderr receive the command's output. Nil discards it.
 	Stdout, Stderr io.Writer
 	// Log receives Menagerie's own notes on the run, such as an image
@@ -274,7 +280,7 @@ func (d *Docker) Run(ctx context.Context, c Command) (code int, err error) {
 	if len(c.Argv) == 0 || c.Argv[0] == "" {
 		return -1, errors.New("the command is empty")
 	}
-	if (c.Folder == "") == (c.Target == "") {
+	if len(c.Mounts) == 0 && (c.Folder == "") == (c.Target == "") || len(c.Mounts) > 0 && (c.Folder != "" || c.Target != "") {
 		return -1, errors.New("the command needs exactly one of a mounted folder and a copied target")
 	}
 	stdout, stderr := orDiscard(c.Stdout), orDiscard(c.Stderr)
@@ -298,9 +304,12 @@ func (d *Docker) Run(ctx context.Context, c Command) (code int, err error) {
 	// would lose its id, so the creation runs to its reply, bounded by
 	// createTimeout, and a cancelled ctx removes the container after.
 	createCtx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
-	var mounts []mount.Mount
+	host := &container.HostConfig{Mounts: c.Mounts, SecurityOpt: []string{"no-new-privileges"}}
 	if c.Folder != "" {
-		mounts = []mount.Mount{{Type: mount.TypeBind, Source: c.Folder, Target: c.Folder}}
+		host.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: c.Folder, Target: c.Folder}}
+	}
+	if len(c.Mounts) > 0 {
+		host.NetworkMode, host.CapAdd = "none", []string{"SYS_ADMIN"}
 	}
 	user := c.User
 	if user == "" {
@@ -318,10 +327,7 @@ func (d *Docker) Run(ctx context.Context, c Command) (code int, err error) {
 		Labels:       labels,
 		AttachStdout: true,
 		AttachStderr: true,
-	}, &container.HostConfig{
-		Mounts:      mounts,
-		SecurityOpt: []string{"no-new-privileges"},
-	}, nil, nil, "")
+	}, host, nil, nil, "")
 	cancelCreate()
 	if err != nil {
 		// Without a reply the Engine may still have created it.

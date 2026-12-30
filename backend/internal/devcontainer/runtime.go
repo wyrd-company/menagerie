@@ -888,10 +888,8 @@ func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, e
 	if err := p.Phase("remove-folder"); err != nil {
 		return err
 	}
-	if r.opts.RemoveWorkspaceSocket != nil {
-		if err := r.opts.RemoveWorkspaceSocket(folder); err != nil {
-			return err
-		}
+	if err := r.RemoveSocket(folder); err != nil {
+		return err
 	}
 	if _, err := os.Lstat(folder); errors.Is(err, os.ErrNotExist) {
 		return emptied()
@@ -937,6 +935,14 @@ func (r *Runtime) RemoveFolder(ctx context.Context, folder string, p Progress, e
 		return err
 	}
 	return os.Remove(folder)
+}
+
+// RemoveSocket removes the workspace's socket and its folder. What is already gone is done.
+func (r *Runtime) RemoveSocket(folder string) error {
+	if r.opts.RemoveWorkspaceSocket == nil {
+		return nil
+	}
+	return r.opts.RemoveWorkspaceSocket(folder)
 }
 
 // anonymous is the credential source of operations that pull and build
@@ -1057,21 +1063,9 @@ var anonymousVolume = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // NamedVolumes returns the named volumes that the workspace's containers mount, for Compose
 // those of its whole project, in name order. RemoveContainers leaves them.
 func (r *Runtime) NamedVolumes(ctx context.Context, folder string, p Progress) ([]string, error) {
-	list, err := r.client.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", labelLocalFolder+"="+folder))})
+	ids, err := r.containerIDs(ctx, folder, p)
 	if err != nil {
 		return nil, err
-	}
-	var ids []string
-	for _, c := range list {
-		ids = append(ids, c.ID)
-	}
-	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
-	if err != nil && !errors.Is(err, dockercompose.ErrProjectNotFound) {
-		return nil, err
-	} else if err == nil {
-		for _, c := range project.Containers {
-			ids = append(ids, c.ID)
-		}
 	}
 	var names []string
 	for _, id := range ids {

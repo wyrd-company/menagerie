@@ -54,7 +54,7 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 	if _, _, _, ok := a.looks.folder(ctx, name); !ok {
 		return ctx.Err()
 	}
-	absent := false
+	absent, moving := false, false
 	var stored *agentprotocol.Assignment
 	var named agentstore.Named
 	var recording string
@@ -62,6 +62,9 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 	if err := retry.Until(ctx, a.logged("reading the assignment of workspace "+name), func(ctx context.Context) error {
 		return a.opts.Data.Update(ctx, func(tx *agentstore.Tx) (err error) {
 			stored, another, absent = nil, false, false
+			if moving, err = tx.Moving(name); err != nil || moving {
+				return err
+			}
 			if operation != agentprotocol.OperationCreate {
 				if another, err = isAnother(tx, given); err != nil || another {
 					absent = given.Role == agentprotocol.RoleCreating
@@ -83,6 +86,9 @@ func (a *Agent) current(ctx context.Context, operation string, given agentprotoc
 		})
 	}); err != nil {
 		return err
+	}
+	if moving {
+		return &agentprotocol.Error{Kind: KindWorkspaceMoving, Message: fmt.Sprintf("workspace %s is being moved to another host", name)}
 	}
 	if absent {
 		// Its create has not made it, and a folder of its name is someone else's.
