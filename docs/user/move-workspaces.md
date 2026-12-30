@@ -20,7 +20,11 @@ Move a workspace with everything in its folder: cloned repositories, ignored fil
 3. Choose which volumes to copy. All are chosen when both hosts have the same architecture. None are when they differ, because a volume can hold images or programs of the old one.
 4. Choose **Move workspace**.
 
+![The plan of a move with the size, the number of files and both architectures](assets/move-plan.png)
+
 The workspace's row shows each step:
+
+![A move that builds the image on the new host, with the button that cancels it](assets/move-running.png)
 
 | Step | What happens | The workspace |
 | --- | --- | --- |
@@ -43,7 +47,7 @@ A stopped workspace moves in the same way: Menagerie starts it once on the new h
 
 ## Remove the old copy
 
-The old host keeps the folder and the copied volumes as an **Old copy**, so you can check the workspace before you delete anything. Find it on the workspace's row or on **Hosts**, choose **Remove copy**, and type the workspace's name. Menagerie deletes it without a backup. The workspace itself, its backups and its Xolotl key stay.
+The old host keeps the folder and the copied volumes as an **Old copy**, so you can check the workspace before you delete anything. Find it on the workspace's row or on **Hosts**, choose **Remove copy**, and type the workspace's name. Menagerie deletes it without a backup, together with the volumes that are listed with it. These include the ones you chose not to copy, so save anything you still need from them first. The workspace itself, its backups and its Xolotl key stay.
 
 Moving the workspace back to that host uses the old copy, so only what changed is sent. Every file is still read on both hosts.
 

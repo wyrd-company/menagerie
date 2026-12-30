@@ -2148,11 +2148,19 @@
         "bytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "usedBy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The running containers, none of the workspace's, that mount it. A plan that copies the volume is refused while there is one."
         }
       },
       "required": [
         "bytes",
-        "name"
+        "name",
+        "usedBy"
       ]
     },
     "needs": {
@@ -3491,7 +3499,8 @@
           "volumes": [
             {
               "name": "sample-data",
-              "bytes": 4096
+              "bytes": 4096,
+              "usedBy": []
             }
           ],
           "externalVolumes": [
@@ -4259,7 +4268,8 @@
           "volumes": [
             {
               "name": "sample-data",
-              "bytes": 4096
+              "bytes": 4096,
+              "usedBy": []
             }
           ],
           "externalVolumes": [

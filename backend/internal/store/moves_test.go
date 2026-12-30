@@ -104,10 +104,10 @@ func TestMovesAreKept(t *testing.T) {
 	}
 	on("site-a", "one", "two")
 	on("site-b", "one")
-	// One that has ended is the destination's while that owes something.
+	// One that has ended keeps both hosts while the destination owes something: it would go with either.
 	first.EndedAt, first.OwesUndo = &at, true
 	update(func(tx *Tx) error { return tx.SetMove(first) })
-	on("site-a", "two")
+	on("site-a", "one", "two")
 	on("site-b", "one")
 	update(func(tx *Tx) error {
 		if _, moving, err := tx.UnfinishedMove("alpha"); err != nil || moving {

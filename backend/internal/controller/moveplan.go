@@ -49,6 +49,7 @@ const (
 	kindNoBackups         = "no-backup-repository"
 	kindUnknownVolume     = "unknown-volume"
 	kindHostUnavailable   = "host-unavailable"
+	kindWorkspaceInUse    = "workspace-in-use"
 )
 
 // refusal is all the plan's refusals in one text.
@@ -188,6 +189,11 @@ func (c *Controller) planMove(ctx context.Context, id, name, host string, volume
 	case plan.SourceArchitecture == plan.Architecture:
 		for _, v := range plan.Needs.Volumes {
 			plan.Volumes = append(plan.Volumes, v.Name)
+		}
+	}
+	for _, v := range plan.Needs.Volumes {
+		if slices.Contains(plan.Volumes, v.Name) && len(v.UsedBy) > 0 {
+			refuses(kindWorkspaceInUse, "volume %s is to be copied, and could be written to meanwhile, because it is mounted by the running containers %s; stop them first", v.Name, strings.Join(v.UsedBy, ", "))
 		}
 	}
 	if to == nil {

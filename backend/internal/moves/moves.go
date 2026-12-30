@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -211,6 +212,15 @@ func (m *Moves) backUp(ctx context.Context, j *job) error {
 	if err := j.Phase("commit"); err != nil {
 		return err
 	}
+	// A push replaces the branch, so only the host whose workspace it is makes one.
+	if err := errors.Join(m.opts.Data.MoveEnded(ctx, j.move), m.opts.Data.Moving(ctx, j.name)); err != nil {
+		return err
+	}
+	if is, err := m.assigned(ctx, j.name); err != nil {
+		return err
+	} else if !is {
+		return fails(agent.KindWorkspaceMoving, "the workspace %s is not this host's", j.name)
+	}
 	if j.assignment.BackupRepository == nil {
 		return fails(KindBackupFailed, "the workspace has no backup repository")
 	}
@@ -242,6 +252,9 @@ func (m *Moves) backUp(ctx context.Context, j *job) error {
 // what Docker cached of it.
 func (m *Moves) build(ctx context.Context, j *job) error {
 	if err := j.Phase("fetch"); err != nil {
+		return err
+	}
+	if err := m.opts.Data.MoveEnded(ctx, j.move); err != nil {
 		return err
 	}
 	if j.assignment.BackupRepository == nil {
@@ -421,7 +434,7 @@ func (m *Moves) settle(ctx context.Context, j *job) error {
 	if move, err := m.opts.Data.Move(ctx, j.name); err != nil {
 		return err
 	} else if move == nil {
-		return nil // It is done.
+		return m.ended(ctx, j, agentstore.MoveSettled)
 	}
 	containers, err := m.holds(ctx, j, agentprotocol.SideDestination)
 	if err != nil {
@@ -445,7 +458,20 @@ func (m *Moves) settle(ctx context.Context, j *job) error {
 			return err
 		}
 	}
-	return m.opts.Data.Release(ctx, j.name, j.move)
+	return m.opts.Data.Release(ctx, j.name, j.move, agentstore.MoveSettled)
+}
+
+// ended is nil for a move that has ended here in this way, so that the step that is sent again is
+// done, and an error for any other of which this host has nothing.
+func (m *Moves) ended(ctx context.Context, j *job, how string) error {
+	is, err := m.opts.Data.HowMoveEnded(ctx, j.move)
+	if err != nil {
+		return err
+	}
+	if is != how {
+		return fails(agent.KindWorkspaceMoving, "this host has no part of this move of workspace %s that this step could end", j.name)
+	}
+	return nil
 }
 
 // assigned says that the controller has given this host the workspace.
@@ -463,11 +489,7 @@ func (m *Moves) leave(ctx context.Context, j *job) error {
 	if move, err := m.opts.Data.Move(ctx, j.name); err != nil {
 		return err
 	} else if move == nil {
-		if err := m.opts.Data.MoveEnded(ctx, j.move); errors.Is(err, agentstore.ErrMoveEnded) {
-			return nil // It is done, whatever became of the folder since.
-		} else if err != nil {
-			return err
-		}
+		return m.ended(ctx, j, agentstore.MoveLeft)
 	}
 	if _, err := m.holds(ctx, j, agentprotocol.SideSource); err != nil {
 		return err
@@ -477,11 +499,20 @@ func (m *Moves) leave(ctx context.Context, j *job) error {
 	} else if is {
 		return fails(agent.KindWorkspaceMoving, "the workspace is still assigned to this host")
 	}
+	// Those that were not copied stay too, and a containers' own are known only as long as it is there.
+	volumes := slices.Clone(j.with.Volumes)
+	if _, own, _, err := m.volumes(ctx, j.folder, j); err != nil {
+		j.log("which volumes the workspace has beside those that were copied cannot be read: %s", err)
+	} else {
+		for _, v := range own {
+			volumes = append(volumes, v.Name)
+		}
+	}
 	if err := m.opts.Steps(j.assignment).LetGo(ctx, j.folder, j); err != nil {
 		return err
 	}
 	made := map[string]string{}
-	for _, name := range j.with.Volumes {
+	for _, name := range volumes {
 		if volume, err := m.opts.Runtime.Volume(ctx, name); err != nil {
 			return err
 		} else if volume != nil {
@@ -492,8 +523,8 @@ func (m *Moves) leave(ctx context.Context, j *job) error {
 		return err
 	}
 	left := "the folder"
-	if len(j.with.Volumes) > 0 {
-		left += " and the volumes " + strings.Join(j.with.Volumes, ", ")
+	if len(made) > 0 {
+		left += " and the volumes " + strings.Join(slices.Sorted(maps.Keys(made)), ", ")
 	}
 	j.log("left %s here as an old copy", left)
 	return nil
@@ -513,7 +544,7 @@ func (m *Moves) remove(ctx context.Context, j *job) error {
 		return err
 	} else if move == nil {
 		// Nothing was started, or it is done. No step of this move is to start anything from now on.
-		return m.opts.Data.Abandon(ctx, j.name, j.move)
+		return errors.Join(m.opts.Data.Abandon(ctx, j.name, j.move), m.ended(ctx, j, agentstore.MoveUndone))
 	}
 	if _, err := m.holds(ctx, j, agentprotocol.SideDestination); err != nil {
 		return err
@@ -537,7 +568,7 @@ func (m *Moves) resume(ctx context.Context, j *job) error {
 		return err
 	} else if move == nil {
 		// It was not stopped, or it is done. No step of this move is to stop it from now on.
-		return m.opts.Data.Release(ctx, j.name, j.move)
+		return errors.Join(m.opts.Data.Release(ctx, j.name, j.move, agentstore.MoveUndone), m.ended(ctx, j, agentstore.MoveUndone))
 	}
 	containers, err := m.holds(ctx, j, agentprotocol.SideSource)
 	if err != nil {
@@ -561,7 +592,7 @@ func (m *Moves) resume(ctx context.Context, j *job) error {
 			return err
 		}
 	}
-	if err := m.opts.Data.Release(ctx, j.name, j.move); err != nil {
+	if err := m.opts.Data.Release(ctx, j.name, j.move, agentstore.MoveUndone); err != nil {
 		return err
 	}
 	j.log("the workspace is on this host as before")

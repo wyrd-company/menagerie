@@ -729,18 +729,18 @@ paths:
     delete:
       operationId: removeHost
       summary: >-
-        Remove a host that has no workspace, no copy of one and no part in an
-        unfinished move, connected or not. Its key is unknown then, as before
-        its approval.
+        Remove a host that has no workspace and no part in an unfinished move,
+        connected or not. Its key is unknown then, as before its approval.
+        Copies that moves left there stay on it, and are listed no more.
       responses:
         "204":
           description: Removed, or no host has the name.
         "409":
           description: >-
             `host-in-use`: the host has a workspace, one that is being created
-            included, a copy that a move left, or a part in a move that is
-            unfinished or still to be undone there, or it is that of the agent
-            in the controller's process.
+            included, or a part in a move that is unfinished or that its
+            destination has still to undo, or it is that of the agent in the
+            controller's process.
           content:
             application/json:
               schema:

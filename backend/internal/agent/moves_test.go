@@ -115,7 +115,11 @@ func TestACancelEndsAStepThatRuns(t *testing.T) {
 					t.Fatal(err)
 				}
 				_, err := ask(r, r.session(), agentprotocol.CancelJob{JobID: jobA})
-				if job, _ := r.jobs.Get(jobA); (err == nil) != ends || job.Snapshot().State.Terminal() != ends {
+				want := jobs.Running
+				if ends {
+					want = jobs.Ended
+				}
+				if job, _ := r.jobs.Get(jobA); (err == nil) != ends || job.Snapshot().State != want {
 					t.Errorf("the cancel answered %v, and the job is %s", err, job.Snapshot().State)
 				}
 				// Another step takes the place of one that can be ended.
@@ -127,8 +131,15 @@ func TestACancelEndsAStepThatRuns(t *testing.T) {
 					if _, second := ask(r, r.session(), again); err != nil || second != nil {
 						t.Errorf("the steps were answered %v and %v", err, second)
 					}
-					if job, _ := r.jobs.Get(step.JobID); !job.Snapshot().State.Terminal() {
-						t.Error("the step before still runs")
+					if job, _ := r.jobs.Get(step.JobID); job.Snapshot().State != jobs.Ended {
+						t.Errorf("the step before is %s", job.Snapshot().State)
+					}
+					// A cancel of the first comes late, and is of that one alone.
+					if _, err := ask(r, r.session(), agentprotocol.CancelJob{JobID: step.JobID}); err != nil {
+						t.Error(err)
+					}
+					if job, _ := r.jobs.Get(again.JobID); job.Snapshot().State != jobs.Running {
+						t.Errorf("the step that took its place is %s", job.Snapshot().State)
 					}
 				}
 				close(r.release)

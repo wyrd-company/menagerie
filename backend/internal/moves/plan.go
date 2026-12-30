@@ -83,7 +83,7 @@ func (m *Moves) planSource(ctx context.Context, p agentprotocol.PlanMove, name, 
 		return out, err
 	}
 	out.Refusals = append(out.Refusals, used...)
-	needs, err := m.opts.Runtime.Needs(ctx, folder, quiet{})
+	needs, own, external, err := m.volumes(ctx, folder, quiet{})
 	if err != nil {
 		refuse(KindUnreadable, "the workspace's definition cannot be read: %s", err)
 		return out, nil
@@ -95,37 +95,16 @@ func (m *Moves) planSource(ctx context.Context, p agentprotocol.PlanMove, name, 
 	if err != nil {
 		return out, err
 	}
-	n := agentprotocol.Needs{ExternalVolumes: needs.ExternalVolumes, BindSources: needs.BindSources, Networks: needs.Networks}
+	n := agentprotocol.Needs{ExternalVolumes: external, BindSources: needs.BindSources, Networks: needs.Networks}
 	for _, c := range containers {
 		n.ContainerNames = append(n.ContainerNames, c.Name)
 		n.Running = n.Running || c.Running
 	}
-	var own []string
-	for _, volume := range needs.Volumes {
-		is, err := m.opts.Runtime.Volume(ctx, volume)
-		if err != nil {
-			return out, err
-		}
-		if is == nil {
-			continue // The definition names it, and nothing made it yet.
-		}
-		users, err := m.opts.Runtime.VolumeUsers(ctx, folder, volume, quiet{})
-		if err != nil {
-			return out, err
-		}
-		if slices.ContainsFunc(users, func(o devcontainer.Other) bool { return o.Folder != "" }) {
-			n.ExternalVolumes = append(n.ExternalVolumes, volume)
-			continue
-		}
-		own = append(own, volume)
-		volume := volume
-		used, err := m.inUse(ctx, folder, &volume, quiet{})
-		if err != nil {
-			return out, err
-		}
-		out.Refusals = append(out.Refusals, used...)
+	var names []string
+	for _, v := range own {
+		names = append(names, v.Name)
 	}
-	sizes, err := m.measure(ctx, p.MoveID, folder, own)
+	sizes, err := m.measure(ctx, p.MoveID, folder, names)
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}
@@ -134,11 +113,45 @@ func (m *Moves) planSource(ctx context.Context, p agentprotocol.PlanMove, name, 
 		return out, nil
 	}
 	n.Bytes, n.Files = sizes[0].Bytes, sizes[0].Files
-	for i, volume := range own {
-		n.Volumes = append(n.Volumes, agentprotocol.Volume{Name: volume, Bytes: sizes[i+1].Bytes})
+	for i, v := range own {
+		v.Bytes = sizes[i+1].Bytes
+		n.Volumes = append(n.Volumes, v)
 	}
 	out.Needs = &n
 	return out, nil
+}
+
+// volumes are the volumes of a workspace that are there: its own, without their sizes, and those that
+// are not, because its definition says so or another workspace has them too. An error says that the
+// definition cannot be read.
+func (m *Moves) volumes(ctx context.Context, folder string, p devcontainer.Progress) (needs devcontainer.Needs, own []agentprotocol.Volume, external []string, err error) {
+	if needs, err = m.opts.Runtime.Needs(ctx, folder, p); err != nil {
+		return needs, nil, nil, err
+	}
+	external = needs.ExternalVolumes
+	for _, name := range needs.Volumes {
+		if is, err := m.opts.Runtime.Volume(ctx, name); err != nil {
+			return needs, nil, nil, err
+		} else if is == nil {
+			continue // The definition names it, and nothing made it yet.
+		}
+		users, err := m.opts.Runtime.VolumeUsers(ctx, folder, name, p)
+		if err != nil {
+			return needs, nil, nil, err
+		}
+		if slices.ContainsFunc(users, func(o devcontainer.Other) bool { return o.Folder != "" }) {
+			external = append(external, name)
+			continue
+		}
+		v := agentprotocol.Volume{Name: name}
+		for _, o := range users {
+			if o.Running {
+				v.UsedBy = append(v.UsedBy, o.Name)
+			}
+		}
+		own = append(own, v)
+	}
+	return needs, own, external, nil
 }
 
 // inUse refuses while a container that is none of the workspace runs with its folder, or with the

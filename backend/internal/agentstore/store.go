@@ -149,7 +149,8 @@ var migrations = []string{
 		made_at INTEGER NOT NULL
 	);
 	CREATE TABLE ended_moves (
-		id TEXT PRIMARY KEY CHECK (id != '')
+		id TEXT PRIMARY KEY CHECK (id != ''),
+		how TEXT NOT NULL CHECK (how IN ('settled', 'left', 'undone'))
 	);`,
 }
 

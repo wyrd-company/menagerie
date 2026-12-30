@@ -146,9 +146,10 @@ func (t *Tx) UnfinishedMove(workspace string) (Move, bool, error) {
 	return moves[0], true, nil
 }
 
-// MovesOn are the moves that a host still has a part in, and those that it owes an undo.
+// MovesOn are the moves that a host still has a part in, and those of which a destination still owes
+// an undo, whichever side the host was: the move, and what is owed with it, goes with either host.
 func (t *Tx) MovesOn(host string) ([]Move, error) {
-	return t.moves(`(source = ?1 OR destination = ?1) AND ended_at IS NULL OR destination = ?1 AND owes_undo = 1`, host)
+	return t.moves(`(source = ?1 OR destination = ?1) AND (ended_at IS NULL OR owes_undo = 1)`, host)
 }
 
 // SwitchMove gives a workspace to the destination of its move, with a new ID: what the source

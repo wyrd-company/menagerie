@@ -8,6 +8,7 @@
 package devcontainer_test
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -172,7 +173,7 @@ func TestTheProjectOfAnotherWorkspaceIsLeftAlone(t *testing.T) {
 	if own, err := h.rt.Containers(h.ctx, moved, p); err != nil || len(own) != 0 {
 		t.Errorf("the containers of another workspace are taken for its own: %+v, %v", own, err)
 	}
-	if err := h.rt.RemoveContainers(h.ctx, moved, p); err != nil {
+	if err := errors.Join(h.rt.Stop(h.ctx, moved, p), h.rt.RemoveContainers(h.ctx, moved, p)); err != nil {
 		t.Fatal(err)
 	}
 	if own, err := h.rt.Containers(h.ctx, runs, p); err != nil || len(own) != 2 || !own[0].Running || !own[1].Running {

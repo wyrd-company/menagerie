@@ -61,7 +61,7 @@ Responses:
 
 ### `DELETE /api/hosts/{name}`
 
-**Remove a host that has no workspace, no copy of one and no part in an unfinished move, connected or not. Its key is unknown then, as before its approval.**
+**Remove a host that has no workspace and no part in an unfinished move, connected or not. Its key is unknown then, as before its approval. Copies that moves left there stay on it, and are listed no more.**
 
 Operation ID: `removeHost`. Authentication: [`session`](#session).
 
@@ -76,7 +76,7 @@ Responses:
 | Status | Description | Content type | Schema |
 | --- | --- | --- | --- |
 | `204` | Removed, or no host has the name. |  |  |
-| `409` | `host-in-use`: the host has a workspace, one that is being created included, a copy that a move left, or a part in a move that is unfinished or still to be undone there, or it is that of the agent in the controller's process. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `409` | `host-in-use`: the host has a workspace, one that is being created included, or a part in a move that is unfinished or that its destination has still to undo, or it is that of the agent in the controller's process. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
 ### `POST /api/hosts/{name}/approvals`

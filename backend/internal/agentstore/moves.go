@@ -111,18 +111,39 @@ func (t *Tx) Moving(name string) (bool, error) {
 // nothing.
 var ErrMoveEnded = errors.New("the move has ended on this host")
 
-func (t *Tx) moveEnded(id string) error {
-	if ended, err := t.row(`SELECT 1 FROM ended_moves WHERE id = ?`, []any{id}, new(int)); err != nil {
-		return err
-	} else if ended {
-		return ErrMoveEnded
-	}
-	return nil
+// How this host's part in a move ended.
+const (
+	// MoveSettled is of the destination, whose the workspace is.
+	MoveSettled = "settled"
+	// MoveLeft is of the source, which has let go of it.
+	MoveLeft = "left"
+	// MoveUndone is of a host on which nothing of the move is left but a copy.
+	MoveUndone = "undone"
+)
+
+// howEnded is how a move ended here, "" for one that has not.
+func (t *Tx) howEnded(id string) (how string, err error) {
+	_, err = t.row(`SELECT how FROM ended_moves WHERE id = ?`, []any{id}, &how)
+	return how, err
 }
 
-// endMove ends this host's part in a move for good.
-func (t *Tx) endMove(name, id string) error {
-	if _, err := t.exec(`INSERT INTO ended_moves (id) VALUES (?) ON CONFLICT DO NOTHING`, id); err != nil {
+func (t *Tx) moveEnded(id string) error {
+	how, err := t.howEnded(id)
+	if err == nil && how != "" {
+		err = ErrMoveEnded
+	}
+	return err
+}
+
+// HowMoveEnded is how a move ended here, "" for one that has not.
+func (s *Store) HowMoveEnded(ctx context.Context, id string) (how string, err error) {
+	err = s.Update(ctx, func(t *Tx) error { how, err = t.howEnded(id); return err })
+	return how, err
+}
+
+// endMove ends this host's part in a move for good. How it ended first stays.
+func (t *Tx) endMove(name, id, how string) error {
+	if _, err := t.exec(`INSERT INTO ended_moves (id, how) VALUES (?, ?) ON CONFLICT DO NOTHING`, id, how); err != nil {
 		return err
 	}
 	_, err := t.exec(`DELETE FROM moves WHERE workspace = ? AND move_id = ?`, name, id)
@@ -161,16 +182,16 @@ func (s *Store) Containers(ctx context.Context, name, move string, containers js
 	})
 }
 
-// Release ends this host's part in a move.
-func (s *Store) Release(ctx context.Context, name, move string) error {
-	return s.Update(ctx, func(t *Tx) error { return t.endMove(name, move) })
+// Release ends this host's part in a move, which leaves it the workspace.
+func (s *Store) Release(ctx context.Context, name, move, how string) error {
+	return s.Update(ctx, func(t *Tx) error { return t.endMove(name, move, how) })
 }
 
 // Leave ends the source's part in a move that has gone to another host, in one step with having the
 // folder be an old copy. It refuses while the host holds a container name or a key of it.
 func (s *Store) Leave(ctx context.Context, name string, c Copy) error {
 	return s.Update(ctx, func(t *Tx) error {
-		if err := t.endMove(name, c.MoveID); err != nil {
+		if err := t.endMove(name, c.MoveID, MoveLeft); err != nil {
 			return err
 		}
 		if _, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name); err != nil {
@@ -319,7 +340,7 @@ func (t *Tx) IsAssigned(name string) (bool, error) {
 // workspace. The copy stays. It refuses while the host holds a container name or a key of it.
 func (s *Store) Abandon(ctx context.Context, name, move string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		if err := t.endMove(name, move); err != nil {
+		if err := t.endMove(name, move, MoveUndone); err != nil {
 			return err
 		}
 		_, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name)

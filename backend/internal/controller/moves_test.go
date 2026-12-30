@@ -879,6 +879,21 @@ func TestThePlanNamesEveryReasonAtOnce(t *testing.T) {
 				}
 			}
 		}, nil, []string{"one-site-a", "two-site-a", "one-site-b", "two-site-b"}, true},
+		"a volume that is copied is in use": {func(w *world) {
+			plans := w.hosts[siteA].plans
+			w.hosts[siteA].plan = func(p agentprotocol.PlanMove) (agentprotocol.PlanMoveResult, error) {
+				w.mu.Lock()
+				plan := w.hosts[siteA].plan
+				w.hosts[siteA].plan = nil
+				w.mu.Unlock()
+				out, err := plans(p)
+				w.mu.Lock()
+				w.hosts[siteA].plan = plan
+				w.mu.Unlock()
+				out.Needs.Volumes[1].UsedBy = []string{"writer"}
+				return out, err
+			}
+		}, nil, []string{"workspace-in-use"}, true},
 		"the source cannot tell": {func(w *world) {
 			w.hosts[siteA].plan = func(agentprotocol.PlanMove) (agentprotocol.PlanMoveResult, error) {
 				return agentprotocol.PlanMoveResult{Refusals: []agentprotocol.Error{refusal("docker-unavailable")}}, nil
@@ -927,7 +942,7 @@ func TestThePlanNamesEveryReasonAtOnce(t *testing.T) {
 				if c.needs && (!slices.Equal(plan.Volumes, []string{"cache", "data"}) || plan.SourceArchitecture != "arm64") {
 					t.Errorf("it copies %q from %s", plan.Volumes, plan.SourceArchitecture)
 				}
-				_, err = w.rig.hosts.Move(w.Context(), subject, siteB, nil)
+				_, err = w.rig.hosts.Move(w.Context(), subject, siteB, plan.Volumes)
 				if len(c.kinds) > 0 && kindOf(err) != controller.KindMoveRefused || len(c.kinds) == 0 && err != nil {
 					t.Errorf("it moves: %v", err)
 				}

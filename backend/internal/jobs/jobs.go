@@ -309,6 +309,22 @@ func (m *Manager) Stop(workspace, operation string, why Error) (ended <-chan str
 	return job.done
 }
 
+// Cancel cancels the job with this ID, and no other of its workspace, and gives what is closed once it
+// has ended and given back the slot. It ends as Ended, unless it succeeds nevertheless because it had
+// done its work by then, or had passed a time limit before. One that has ended stays as it is, and
+// nil is for a job that is not there.
+func (m *Manager) Cancel(id, why string) (ended <-chan struct{}) {
+	job, ok := m.Get(id)
+	if !ok {
+		return nil
+	}
+	job.mu.Lock()
+	job.cancelled = true
+	job.mu.Unlock()
+	job.cancel(errors.New(why))
+	return job.done
+}
+
 // All returns every job of this process, in the order they started.
 func (m *Manager) All() []*Job {
 	m.mu.Lock()
@@ -356,6 +372,8 @@ type Job struct {
 	timedOut *Error
 	// stopped is why someone stopped it (Manager.Stop), nil while nobody has.
 	stopped *Error
+	// cancelled says that someone cancelled it (Manager.Cancel).
+	cancelled bool
 	// final says that the runner's final step has begun (Run.Final), or the runner has
 	// returned: no time limit counts from then on, so the outcome is the step's.
 	final bool

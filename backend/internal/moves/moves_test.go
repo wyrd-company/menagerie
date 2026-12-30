@@ -22,11 +22,13 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	git "github.com/go-git/go-git/v5"
 
 	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/agentsession"
 	"github.com/wyrd-company/menagerie/backend/internal/agentstore"
+	"github.com/wyrd-company/menagerie/backend/internal/backup"
 	"github.com/wyrd-company/menagerie/backend/internal/devcontainer"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
@@ -70,6 +72,8 @@ type two struct {
 	// move is the one whose steps begin sends, and chosen are its volumes.
 	move   string
 	chosen []string
+	// repository is that of the workspace's backups, nil for none.
+	repository *agentprotocol.BackupRepository
 
 	mu      sync.Mutex
 	waiting map[string]agentsession.Stream
@@ -418,7 +422,7 @@ func (t *two) host(name string) *host {
 	h.Moves = New(Options{
 		Root: root, Data: data, Runtime: h.engine, Steps: func(agentprotocol.Assignment) Steps { return h.engine },
 		Containers: h.engine, Image: func(context.Context) (string, error) { return "menagerie", nil },
-		OpenCopy: t.join,
+		OpenCopy: t.join, Remotes: t,
 	})
 	ctx, stop := context.WithCancel(context.Background())
 	h.stops = stop
@@ -453,6 +457,11 @@ type stuck struct {
 func (s stuck) Read([]byte) (int, error)    { <-s.closed; return 0, io.EOF }
 func (s stuck) Write(p []byte) (int, error) { <-s.closed; return 0, io.ErrClosedPipe }
 func (s stuck) Close() error                { s.once.Do(func() { close(s.closed) }); return s.Stream.Close() }
+
+// Remote is the backup repository, in a folder.
+func (t *two) Remote(repo agentprotocol.BackupRepository) *backup.Remote {
+	return &backup.Remote{URL: repo.URL}
+}
 
 // join stands for the controller.
 func (t *two) join(ctx context.Context, id string) (agentsession.Stream, error) {
@@ -531,8 +540,10 @@ func (h *host) see() {
 // begin starts a step, which end ends.
 func (h *host) begin(operation string, with agentprotocol.Parameters) *jobs.Job {
 	h.t.Helper()
+	of := assignment(oldID)
+	of.BackupRepository = h.t.repository
 	runner, err := h.Operations()[operation](context.Background(), agentprotocol.StartJob{
-		JobID: agentprotocol.NewID(), MoveID: h.t.move, Operation: operation, Assignment: assignment(oldID), Parameters: with})
+		JobID: agentprotocol.NewID(), MoveID: h.t.move, Operation: operation, Assignment: of, Parameters: with})
 	if err != nil {
 		h.t.Fatalf("%s: %v", operation, err)
 	}
@@ -545,7 +556,9 @@ func (h *host) begin(operation string, with agentprotocol.Parameters) *jobs.Job 
 
 func end(job *jobs.Job) error {
 	<-job.Done()
-	if snap := job.Snapshot(); snap.Error != nil {
+	if snap := job.Snapshot(); snap.State == jobs.Ended {
+		return errors.New("ended: it was cancelled")
+	} else if snap.Error != nil {
 		return fmt.Errorf("%s: %s", snap.Error.Kind, snap.Error.Message)
 	}
 	return nil
@@ -574,12 +587,12 @@ func (t *two) copy(volume *string, checksum bool) (sent, received error) {
 	for {
 		select {
 		case <-a.Done():
-			if a.Snapshot().Error != nil {
+			if a.Snapshot().State != jobs.Succeeded {
 				t.destination.jobs.Stop(sample, agentprotocol.OperationMoveCopy, jobs.Error{Kind: "other-side", Message: "the other side failed"})
 			}
 			return end(a), end(b)
 		case <-b.Done():
-			if b.Snapshot().Error != nil {
+			if b.Snapshot().State != jobs.Succeeded {
 				t.source.jobs.Stop(sample, agentprotocol.OperationMoveCopy, jobs.Error{Kind: "other-side", Message: "the other side failed"})
 			}
 			return end(a), end(b)
@@ -931,6 +944,14 @@ func TestAMoveThatEndedStartsNothing(t *testing.T) {
 		if m.source.moving() {
 			t.Error("the source holds the workspace again")
 		}
+		for _, h := range []*host{m.source, m.destination} {
+			if err := h.does(agentprotocol.OperationMoveRelease); err == nil {
+				t.Errorf("the %s says that it was released from a move that was undone", h.name)
+			}
+			if err := h.does(agentprotocol.OperationMoveBuild); err == nil {
+				t.Errorf("the %s builds for a move that was undone", h.name)
+			}
+		}
 	})
 	t.Run("gone to the other host", func(t *testing.T) {
 		m := newTwo(t)
@@ -946,10 +967,100 @@ func TestAMoveThatEndedStartsNothing(t *testing.T) {
 		m.source.must(agentprotocol.OperationMoveRelease)
 		late(m, m.source, agentprotocol.OperationMoveStop, agentprotocol.OperationMoveUndo)
 		late(m, m.destination, agentprotocol.OperationMoveStart, agentprotocol.OperationMoveUndo)
+		for _, h := range []*host{m.source, m.destination} {
+			if err := h.does(agentprotocol.OperationMoveUndo); err == nil {
+				t.Errorf("the %s says that it undid a move that has gone through", h.name)
+			}
+		}
 		if !m.destination.engine.runs() || m.source.copyState() != "old" {
 			t.Error("a late step changed what the move came to")
 		}
 	})
+}
+
+// TestOnlyTheHostOfAWorkspaceBacksItUp is of a push that would replace what the new host has backed
+// up since.
+func TestOnlyTheHostOfAWorkspaceBacksItUp(t *testing.T) {
+	m := newTwo(t)
+	repository := filepath.Join(t.TempDir(), "backups.git")
+	if _, err := git.PlainInit(repository, true); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(m.source.root.Path(), sample)
+	if err := errors.Join(os.RemoveAll(filepath.Join(folder, ".git")), os.RemoveAll(filepath.Join(folder, "ignored"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(folder, folder+"-files"); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Mkdir(folder, 0o755), backup.Init(folder, sample), os.Rename(folder+"-files/tracked", filepath.Join(folder, "tracked")), os.RemoveAll(folder+"-files"),
+		os.WriteFile(filepath.Join(folder, backup.RecordName), []byte("{}\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	m.source.see()
+	if _, err := backup.CommitRoot(folder, sample, backup.Output{Reported: []string{"tracked"}, Record: backup.RecordName}, "Create", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	m.repository = &agentprotocol.BackupRepository{ID: "sample", Name: "Sample", URL: repository}
+	is := func() string {
+		t.Helper()
+		repo, err := git.PlainOpen(repository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := repo.Reference("refs/heads/"+sample, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ref.Hash().String()
+	}
+	m.source.must(agentprotocol.OperationMoveBuild)
+	first := is()
+	m.destination.must(agentprotocol.OperationMoveBuild)
+	if !slices.Contains(m.destination.engine.did, "build") {
+		t.Error("the destination built nothing")
+	}
+	m.source.must(agentprotocol.OperationMoveStop)
+	if err := m.source.does(agentprotocol.OperationMoveBuild); err == nil {
+		t.Error("a workspace that is held was backed up")
+	}
+	m.copied(nil, false)
+	m.destination.must(agentprotocol.OperationMoveStart)
+	m.destination.assign(2, newID)
+	m.source.assign(2, "")
+	m.destination.must(agentprotocol.OperationMoveRelease)
+	m.source.must(agentprotocol.OperationMoveRelease)
+	// The old copy gets a change, which the branch must never have.
+	if err := os.WriteFile(filepath.Join(folder, "tracked"), []byte("of the old copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.source.does(agentprotocol.OperationMoveBuild); err == nil || is() != first {
+		t.Errorf("the old copy was backed up over the workspace: %v", err)
+	}
+}
+
+// TestAnOldCopyHasEveryVolume is of one that was not copied: a move back uses it, and it goes with
+// the copy.
+func TestAnOldCopyHasEveryVolume(t *testing.T) {
+	m := newTwo(t)
+	for _, v := range []string{"cache", "shared"} {
+		m.source.engine.volumes[v], m.source.engine.folders[v] = "", t.TempDir()
+	}
+	m.source.engine.needs = devcontainer.Needs{Volumes: []string{"cache", "shared"}}
+	m.source.engine.volumeUser["shared"] = []devcontainer.Other{{Name: "of another", Folder: "/root/another"}}
+	m.source.must(agentprotocol.OperationMoveStop)
+	m.copied(nil, false)
+	m.destination.must(agentprotocol.OperationMoveStart)
+	m.destination.assign(2, newID)
+	m.source.assign(2, "")
+	m.source.must(agentprotocol.OperationMoveRelease)
+	c, err := m.source.data.Copy(t.Context(), sample)
+	if err != nil || c == nil || !slices.Equal(c.Volumes, []string{"cache"}) {
+		t.Fatalf("the old copy is %+v, %v", c, err)
+	}
+	if r, err := m.source.volumeTaken(t.Context(), sample, "", "cache", quiet{}); err != nil || r != nil {
+		t.Errorf("a move back does not get the volume: %+v, %v", r, err)
+	}
 }
 
 // TestAnotherVolumeOfTheNameStays is of a volume that somebody made after an old copy's was removed.
@@ -1038,8 +1149,9 @@ func TestWhyACopyEnded(t *testing.T) {
 		"its process stops":  {func(m *two) { m.destination.stops() }, agentprotocol.KindAgentRestarted},
 		"the stream is lost": {func(m *two) { go m.cuts() }, agentprotocol.KindCopyEnded},
 		"it is cancelled": {func(m *two) {
-			go m.destination.jobs.Stop(sample, agentprotocol.OperationMoveCopy, jobs.Error{Kind: "cancelled", Message: "sample"})
-		}, "cancelled"},
+			job, _ := m.destination.jobs.Active(sample)
+			go m.destination.jobs.Cancel(job.ID(), "sample")
+		}, "ended"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newTwo(t)
@@ -1070,12 +1182,13 @@ func TestAPlanNamesEveryReason(t *testing.T) {
 		m.source.engine.volumes[v], m.source.engine.folders[v] = "", m.TempDir()
 	}
 	m.source.engine.volumeUser["shared"] = []devcontainer.Other{{Name: "of another", Folder: "/root/another"}}
+	m.source.engine.volumeUser["data"] = []devcontainer.Other{{Name: "stopped"}, {Name: "writer", Running: true}}
 	source, err := m.source.Plan(t.Context(), agentprotocol.PlanMove{MoveID: moveID, Side: "source", Assignment: assignment(oldID)})
 	if err != nil || source.Needs == nil {
 		t.Fatalf("%+v, %v", source, err)
 	}
 	n := source.Needs
-	if !n.Running || n.Files < 8 || n.Bytes == 0 || len(n.Volumes) != 1 || n.Volumes[0].Name != "data" || !slices.Equal(n.ExternalVolumes, []string{"external", "shared"}) {
+	if !n.Running || n.Files < 8 || n.Bytes == 0 || len(n.Volumes) != 1 || n.Volumes[0].Name != "data" || !slices.Equal(n.Volumes[0].UsedBy, []string{"writer"}) || len(source.Refusals) > 0 || !slices.Equal(n.ExternalVolumes, []string{"external", "shared"}) {
 		t.Errorf("the workspace needs %+v", n)
 	}
 	n.ContainerNames, n.Bytes = []string{"taken"}, 1<<60

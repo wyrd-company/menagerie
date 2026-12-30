@@ -128,12 +128,8 @@ func (a *Agent) replaces(ctx context.Context, name string) error {
 	if !ok || !stops[running.Snapshot().Operation] {
 		return nil
 	}
-	ended := a.opts.Jobs.Stop(name, running.Snapshot().Operation, jobs.Error{Kind: "cancelled", Message: "another step of the move was sent"})
-	if ended == nil {
-		return nil
-	}
 	select {
-	case <-ended:
+	case <-a.opts.Jobs.Cancel(running.ID(), "another step of the move was sent"):
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -228,11 +224,9 @@ func (a *Agent) cancelJob(ctx context.Context, _ *agentsession.Session, p agentp
 		return none, err
 	}
 	if snap := job.Snapshot(); stops[snap.Operation] {
-		if ended := a.opts.Jobs.Stop(snap.Workspace, snap.Operation, jobs.Error{Kind: "cancelled", Message: "the move was cancelled"}); ended == nil && !snap.State.Terminal() {
-			return none, ErrNotWaiting
-		}
+		// This job and no other: one that has taken its place is another step.
 		select {
-		case <-job.Done():
+		case <-a.opts.Jobs.Cancel(p.JobID, "the step was cancelled"):
 			return none, nil
 		case <-ctx.Done():
 			return none, ctx.Err()

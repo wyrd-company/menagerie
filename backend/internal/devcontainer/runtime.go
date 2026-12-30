@@ -789,6 +789,13 @@ func (r *Runtime) stop(ctx context.Context, folder string, p Progress) error {
 	if errors.Is(err, hostdocker.ErrContainerNotFound) {
 		// A Compose project keeps its other services running without its
 		// primary; its project label still finds them.
+		if project, err := r.projectContainers(ctx, folder, p); err != nil {
+			return err
+		} else if len(project) == 0 {
+			// There is none, or it is another workspace's.
+			fmt.Fprintln(p.Log(""), "workspace has no container")
+			return nil
+		}
 		err := r.composeHost(p, anonymous).Stop(ctx, folder)
 		if errors.Is(err, dockercompose.ErrProjectNotFound) {
 			fmt.Fprintln(p.Log(""), "workspace has no container")

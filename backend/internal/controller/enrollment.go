@@ -252,8 +252,7 @@ func (c *Controller) Reject(ctx context.Context, name, fingerprint string) error
 }
 
 // RemoveHost removes a host, connected or not. Its session ends, and its key is unknown from
-// then on. A host with a workspace, one that is being created included, with a copy or with a part
-// in a move, and that of the agent in the controller's process are a *HostInUseError. It does nothing when there is no such host.
+// then on. A host with a workspace, one that is being created included, or with a part in a move, and that of the agent in the controller's process are a *HostInUseError. It does nothing when there is no such host.
 func (c *Controller) RemoveHost(ctx context.Context, name string) error {
 	_, err := c.enroll(ctx, isRemoved, PendingKey{Name: name})
 	return err
