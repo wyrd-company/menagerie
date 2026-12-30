@@ -463,8 +463,10 @@ func (m *Moves) leave(ctx context.Context, j *job) error {
 	if move, err := m.opts.Data.Move(ctx, j.name); err != nil {
 		return err
 	} else if move == nil {
-		if c, err := m.opts.Data.Copy(ctx, j.name); err != nil || c != nil && c.MoveID == j.move {
-			return err // It is done.
+		if err := m.opts.Data.MoveEnded(ctx, j.move); errors.Is(err, agentstore.ErrMoveEnded) {
+			return nil // It is done, whatever became of the folder since.
+		} else if err != nil {
+			return err
 		}
 	}
 	if _, err := m.holds(ctx, j, agentprotocol.SideSource); err != nil {

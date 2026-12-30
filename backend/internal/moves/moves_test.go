@@ -503,6 +503,16 @@ func assignment(id string) agentprotocol.Assignment {
 	return agentprotocol.Assignment{Workspace: sample, WorkspaceID: id, Role: agentprotocol.RoleActive}
 }
 
+// sees is the identity of the root.
+func (h *host) sees() string {
+	h.t.Helper()
+	seen, err := h.data.See(context.Background(), h.root)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return seen.Identity
+}
+
 // see has the data know what is in the root.
 func (h *host) see() {
 	h.t.Helper()
@@ -660,6 +670,16 @@ func TestAWorkspaceMoves(t *testing.T) {
 	if !m.destination.engine.runs() {
 		t.Error("the workspace does not start with its new host")
 	}
+	defer func() {
+		// Somebody removes the old copy by hand, and the controller had not heard of the release.
+		if err := os.RemoveAll(filepath.Join(m.source.root.Path(), sample)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.source.data.Gone(t.Context(), sample, agentstore.Folder{There: true, ID: oldID}, m.source.sees()); err != nil {
+			t.Fatal(err)
+		}
+		m.source.must(agentprotocol.OperationMoveRelease)
+	}()
 	if len(m.source.engine.containers) > 0 || m.source.copyState() != "old" || m.source.read("tracked") != "one" {
 		t.Error("the source has more or less than an old copy")
 	}
