@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1164,6 +1165,69 @@ func TestWhyACopyEnded(t *testing.T) {
 			m.destination.engine.during = func() { c.during(m) }
 			if _, received := m.copy(nil, false); received == nil || !strings.HasPrefix(received.Error(), c.want+":") {
 				t.Errorf("the copy ended with %v, not %s", received, c.want)
+			}
+		})
+	}
+}
+
+// TestWhichSideOfACopyEndedFirst ends one while both send all they can, and while neither does.
+func TestWhichSideOfACopyEndedFirst(t *testing.T) {
+	for name, c := range map[string]struct{ streamEnds, busy bool }{
+		"the container, while bytes flow": {false, true}, "the stream, while bytes flow": {true, true},
+		"the container, in silence": {false, false}, "the stream, in silence": {true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for range 50 {
+				m := &two{waiting: map[string]agentsession.Stream{}}
+				folder := t.TempDir()
+				socket, err := listen(folder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				short, err := os.MkdirTemp("/tmp", "mc-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(folder, filepath.Join(short, "f")); err != nil {
+					t.Fatal(err)
+				}
+				peer, _ := m.join(t.Context(), "copy")
+				cut := make(chan bool, 1)
+				go func() {
+					is, _ := (&Moves{opts: Options{OpenCopy: m.join}}).join(t.Context(), socket, "copy")
+					cut <- is
+				}()
+				container, err := net.Dial("unix", filepath.Join(short, "f/s"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Each has heard the other, so both ends are joined.
+				go func() { _, _ = container.Write([]byte{1}) }()
+				if _, err := io.ReadFull(peer, make([]byte, 1)); err != nil {
+					t.Fatal(err)
+				}
+				// The program ends when it hears no more, as rsync does.
+				go func() { _, _ = io.Copy(io.Discard, container); _ = container.Close() }()
+				if c.busy {
+					for _, end := range []io.ReadWriter{peer, container} {
+						go func() {
+							for {
+								if _, err := end.Write(make([]byte, 64<<10)); err != nil {
+									return
+								}
+							}
+						}()
+					}
+				}
+				if c.streamEnds {
+					_ = peer.Close()
+				} else {
+					_ = container.Close()
+				}
+				if is := <-cut; is != c.streamEnds {
+					t.Fatalf("the stream ended first: %t", is)
+				}
+				_, _, _ = container.Close(), peer.Close(), os.RemoveAll(short)
 			}
 		})
 	}

@@ -185,7 +185,17 @@ func (m *Moves) carry(ctx context.Context, j *job, side string, with agentprotoc
 	if cause != nil || err != nil {
 		stop(err)
 	}
-	<-joined
+	drained := time.NewTimer(drainLimit)
+	defer drained.Stop()
+	select {
+	case <-joined:
+	case <-drained.C:
+		stop(errNotHeard)
+		<-joined
+		if cause == nil && err == nil && code == 0 {
+			cause = &jobs.Failure{Kind: agentprotocol.KindCopyEnded, Err: errNotHeard}
+		}
+	}
 	switch {
 	case cause != nil:
 		err = fails(kindOf(cause), "the copy was interrupted: %w", cause)
@@ -222,6 +232,12 @@ func listen(folder string) (net.Listener, error) {
 	return socket, nil
 }
 
+// drainLimit is how long the last bytes of a container that has ended may take to the controller. They
+// are few: what it and the streams have in their buffers.
+const drainLimit = time.Minute
+
+var errNotHeard = errors.New("the other side did not take the last of the copy")
+
 // kindOf is the kind that why a copy was stopped has.
 func kindOf(cause error) string {
 	var failure *jobs.Failure
@@ -246,40 +262,57 @@ func (m *Moves) join(ctx context.Context, socket net.Listener, id string) (cut b
 	}
 	defer stream.Close()
 	defer context.AfterFunc(ctx, func() { _, _ = inside.Close(), stream.Close() })()
+	var first firstEnd
+	container, other := first.of(inside, containerEnded), first.of(stream, streamEnded)
 	var wg sync.WaitGroup
-	said := &ending{Reader: inside}
 	wg.Go(func() {
 		// When the other host says no more, the container has to hear it.
-		_, _ = io.CopyBuffer(struct{ io.Writer }{inside}, struct{ io.Reader }{stream}, make([]byte, 256<<10))
-		if !said.over.Load() {
-			said.cut.Store(true)
+		if _, err := io.CopyBuffer(container, other, make([]byte, 256<<10)); err != nil && first.is.Load() == containerEnded {
+			// It is gone, so what it said last helps nobody, and the other host may not listen.
+			_ = stream.Close()
 		}
 		_ = inside.(*net.UnixConn).CloseWrite()
 	})
-	_, _ = io.CopyBuffer(struct{ io.Writer }{stream}, struct{ io.Reader }{said}, make([]byte, 256<<10))
-	if !said.over.Load() {
-		// It was the stream that took no more.
-		said.cut.Store(true)
-	}
-	// The container has said all, and it does not listen any more.
+	_, _ = io.CopyBuffer(other, container, make([]byte, 256<<10))
+	// The container has said all, or nobody hears it any more.
 	_ = stream.CloseWrite()
 	_ = stream.Close()
 	wg.Wait()
-	return said.cut.Load(), nil
+	return first.is.Load() == streamEnded, nil
 }
 
-// ending notes that the container's side of a copy has ended, and that the stream did before it.
-type ending struct {
-	io.Reader
-	over, cut atomic.Bool
+// firstEnd notes which end of a copy ended first: the first of which a read or a write fails.
+type firstEnd struct{ is atomic.Int32 }
+
+const (
+	containerEnded int32 = iota + 1
+	streamEnded
+)
+
+func (f *firstEnd) of(end io.ReadWriter, who int32) io.ReadWriter { return &noting{end, f, who} }
+
+type noting struct {
+	end   io.ReadWriter
+	first *firstEnd
+	who   int32
 }
 
-func (e *ending) Read(p []byte) (int, error) {
-	n, err := e.Reader.Read(p)
+func (n *noting) note(err error) {
 	if err != nil {
-		e.over.Store(true)
+		n.first.is.CompareAndSwap(0, n.who)
 	}
-	return n, err
+}
+
+func (n *noting) Read(p []byte) (int, error) {
+	read, err := n.end.Read(p)
+	n.note(err)
+	return read, err
+}
+
+func (n *noting) Write(p []byte) (int, error) {
+	written, err := n.end.Write(p)
+	n.note(err)
+	return written, err
 }
 
 // tail passes on what a program says of its errors, and keeps the last of it.
