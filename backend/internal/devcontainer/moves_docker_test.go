@@ -133,14 +133,11 @@ func TestWhatAWorkspaceNeedsOfAHost(t *testing.T) {
 	if users, err := h.rt.VolumeUsers(h.ctx, folder, volume, p); err != nil || len(users) != 1 || users[0].Running {
 		t.Errorf("the volume is used by %+v, %v", users, err)
 	}
-	if users, err := h.rt.FolderUsers(h.ctx, folder, p); err != nil || len(users) != 0 {
-		t.Errorf("a stopped container uses the folder: %+v, %v", users, err)
-	}
 	if err := h.client.ContainerStart(h.ctx, created.ID, container.StartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if users, err := h.rt.FolderUsers(h.ctx, folder, p); err != nil || len(users) != 1 || !users[0].Running {
-		t.Errorf("the folder is used by %+v, %v", users, err)
+	if users, err := h.rt.VolumeUsers(h.ctx, folder, volume, p); err != nil || len(users) != 1 || !users[0].Running {
+		t.Errorf("the volume is used by %+v, %v", users, err)
 	}
 	if again, err := h.rt.Volume(h.ctx, volume); err != nil || again.Made != is.Made {
 		t.Errorf("a volume in use is another one: %+v, not %+v, %v", again, is, err)

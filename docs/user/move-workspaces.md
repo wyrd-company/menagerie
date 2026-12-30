@@ -10,7 +10,7 @@ Move a workspace with everything in its folder: cloned repositories, ignored fil
 
 - Both hosts are connected and use the same path for their workspace root.
 - The workspace has a backup repository, and both hosts can reach it.
-- Nothing but the workspace writes to its folder during the move. Stop scheduled jobs and other containers that use it. Menagerie refuses the move while another running container mounts the folder, but it can't see a script on the host.
+- Nothing but the workspace writes to its folder during the move. Stop scheduled jobs and containers that write to it or to a volume you copy, because Menagerie doesn't check for them. A container that only reads, such as a log collector, can keep running.
 - You can do without the workspace for a while. It is stopped for the whole copy: seconds for a small workspace, an hour or more for one with over 100 GB.
 
 ## Move it
@@ -64,7 +64,6 @@ The plan lists every reason at once. Fix them and choose **Check again**.
 | The workspace has no backup repository | Choose **Move backups** and give it one. |
 | Not enough space | Free space on the new host, or remove copies there. |
 | A folder of that name exists | Rename or remove it on the new host. Menagerie replaces only its own copies. |
-| A container mounts the folder or a volume | Stop the container that the message names. |
 | A bind source or network is missing | Create it on the new host, or change the definition and rebuild. |
 | A policy or credential is missing | Widen the new host's [Wyrwood grant](install.md#write-the-wyrwood-policy) or configure the credential there. |
 | A mount can't be made before a start | Remove the SELinux option `z` or `Z`, or `bind-create-src`, from the definition. |

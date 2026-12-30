@@ -879,7 +879,7 @@ func TestThePlanNamesEveryReasonAtOnce(t *testing.T) {
 				}
 			}
 		}, nil, []string{"one-site-a", "two-site-a", "one-site-b", "two-site-b"}, true},
-		"a volume that is copied is in use": {func(w *world) {
+		"another container mounts a volume that is copied": {func(w *world) {
 			plans := w.hosts[siteA].plans
 			w.hosts[siteA].plan = func(p agentprotocol.PlanMove) (agentprotocol.PlanMoveResult, error) {
 				w.mu.Lock()
@@ -893,7 +893,7 @@ func TestThePlanNamesEveryReasonAtOnce(t *testing.T) {
 				out.Needs.Volumes[1].UsedBy = []string{"writer"}
 				return out, err
 			}
-		}, nil, []string{"workspace-in-use"}, true},
+		}, nil, nil, true},
 		"the source cannot tell": {func(w *world) {
 			w.hosts[siteA].plan = func(agentprotocol.PlanMove) (agentprotocol.PlanMoveResult, error) {
 				return agentprotocol.PlanMoveResult{Refusals: []agentprotocol.Error{refusal("docker-unavailable")}}, nil

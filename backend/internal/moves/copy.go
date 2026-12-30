@@ -58,8 +58,8 @@ func (m *Moves) copies(_ context.Context, command agentprotocol.StartJob) (jobs.
 	}, nil
 }
 
-// send copies the folder or a volume of a workspace that this host holds, and fails when anything
-// else could have written to it.
+// send copies the folder or a volume of a workspace that this host holds, and fails when a
+// container of the workspace runs.
 func (m *Moves) send(ctx context.Context, j *job, with agentprotocol.MoveCopyParameters) error {
 	if err := j.Phase("copy"); err != nil {
 		return err
@@ -67,23 +67,13 @@ func (m *Moves) send(ctx context.Context, j *job, with agentprotocol.MoveCopyPar
 	if _, err := m.holds(ctx, j, agentprotocol.SideSource); err != nil {
 		return err
 	}
-	unused := func() error {
-		if err := m.stopped(ctx, j); err != nil {
-			return err
-		}
-		refusals, err := m.inUse(ctx, j.folder, with.Volume, j)
-		if err == nil && len(refusals) > 0 {
-			err = fails(refusals[0].Kind, "%s", refusals[0].Message)
-		}
-		return err
-	}
-	if err := unused(); err != nil {
+	if err := m.stopped(ctx, j); err != nil {
 		return err
 	}
 	if err := m.carry(ctx, j, "send", with); err != nil {
 		return err
 	}
-	return unused()
+	return m.stopped(ctx, j)
 }
 
 // receive makes this host's copy of the folder or of a volume equal to the source's.

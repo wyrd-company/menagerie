@@ -334,15 +334,6 @@ func (r *Runtime) others(ctx context.Context, folder string, args filters.Args, 
 	return out, nil
 }
 
-// FolderUsers are the running containers that are none of the workspace and mount its folder, a
-// part of it or a folder above it. Menagerie's own is none.
-func (r *Runtime) FolderUsers(ctx context.Context, folder string, p Progress) ([]Other, error) {
-	all, err := r.others(ctx, folder, filters.NewArgs(), p, func(m container.MountPoint) bool {
-		return m.Type == mount.TypeBind && (within(m.Source, folder) || within(folder, m.Source))
-	})
-	return slices.DeleteFunc(all, func(o Other) bool { return !o.Running }), err
-}
-
 // VolumeUsers are the containers that are none of the workspace and mount a volume.
 func (r *Runtime) VolumeUsers(ctx context.Context, folder, name string, p Progress) ([]Other, error) {
 	return r.others(ctx, folder, filters.NewArgs(filters.Arg("volume", name)), p, func(m container.MountPoint) bool {
