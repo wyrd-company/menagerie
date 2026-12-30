@@ -30,6 +30,9 @@ var (
 // the site, as for TLS.
 var routeless = []string{"encode", "header", "import", "log", "tls"}
 
+// proxying are the options of the proxy that leave its upstream and the path alone.
+var proxying = []string{"flush_interval", "header_down", "header_up", "transport"}
+
 // address is where a browser reaches the port of a container, from the labels that
 // caddy-docker-proxy routes by: the first site that has no route but one, of every path to
 // the port. It is nil when no label says so, as with another proxy. The address carries a
@@ -60,8 +63,12 @@ func routes(labels map[string]string, site, port string) bool {
 			continue
 		}
 		name, option, _ := strings.Cut(name, ".")
+		option, _, _ = strings.Cut(option, ".")
 		switch name = order.ReplaceAllString(name, ""); {
 		case name == "reverse_proxy" && option != "":
+			if !slices.Contains(proxying, order.ReplaceAllString(option, "")) {
+				return false
+			}
 		case name == "reverse_proxy":
 			if match := upstream.FindStringSubmatch(value); match == nil || match[1] != port {
 				return false
