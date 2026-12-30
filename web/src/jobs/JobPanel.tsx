@@ -1,27 +1,38 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, answerJob, cancelCreate } from "../api/client.ts";
-import type { EndedDocument, Submission } from "../api/types.ts";
+import { ApiError, answerJob, cancelJob } from "../api/client.ts";
+import type { EndedDocument, Host, Submission } from "../api/types.ts";
 import { InterviewForm } from "../interview/InterviewForm.tsx";
 import { Messages } from "../interview/Messages.tsx";
 import { JobConsole } from "./JobConsole.tsx";
 import { isTerminal } from "./jobView.ts";
+import { MoveStatus } from "./MoveStatus.tsx";
 import { useJob } from "./useJob.ts";
+import { useJobSummary, useRestartOnNewHistory } from "./useJobSummary.ts";
 
 interface Props {
   jobId: string;
   heading?: string;
   onFinished?: () => void;
+  /** The approved hosts, which say why a move waits. */
+  hosts?: Host[];
 }
 
 /** One job: its interview while it asks questions, then its live console. */
-export function JobPanel({ jobId, heading, onFinished }: Props) {
-  const { view: liveView, applyReply, reconnect } = useJob(jobId);
+export function JobPanel({ jobId, heading, onFinished, hosts }: Props) {
+  const { view: liveView, applyReply, reconnect, restart } = useJob(jobId);
   const [pending, setPending] = useState<"answer" | "cancel" | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Set before the request starts, so a second keypress in the same frame cannot send again.
   const inFlight = useRef(false);
-  const view = cancelled ? { ...liveView, state: "ended", deadline: null, limit: null } : liveView;
+  const answered = cancelled
+    ? { ...liveView, state: "ended", deadline: null, limit: null }
+    : liveView;
+  const moving = answered.job?.operation === "move" && !isTerminal(answered);
+  // A move's hosts and what it waits for change while it runs.
+  const summary = useJobSummary(jobId, moving);
+  useRestartOnNewHistory(summary, restart);
+  const view = summary ? { ...answered, job: summary } : answered;
   const terminal = isTerminal(view);
 
   useEffect(() => {
@@ -60,7 +71,7 @@ export function JobPanel({ jobId, heading, onFinished }: Props) {
     setPending("cancel");
     setSubmitError(null);
     try {
-      await cancelCreate(jobId);
+      await cancelJob(jobId);
       setCancelled(true);
     } catch (e) {
       setSubmitError(e instanceof ApiError ? e.message : "Could not cancel the create. Try again.");
@@ -95,7 +106,11 @@ export function JobPanel({ jobId, heading, onFinished }: Props) {
           messages={reply.warnings.map((w) => (w.startsWith("warning: ") ? w : `warning: ${w}`))}
         />
       ) : null}
-      <JobConsole view={view} onReconnect={reconnect} heading={heading} />
+      <JobConsole view={view} onReconnect={reconnect} heading={heading}>
+        {view.job?.move && !terminal ? (
+          <MoveStatus job={view.job} phase={view.phase} progress={view.progress} hosts={hosts} />
+        ) : null}
+      </JobConsole>
     </div>
   );
 }

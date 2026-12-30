@@ -304,6 +304,7 @@ export function createFixture(options: { distDir: string }) {
             credentials: null,
             workspaces: world.workspaces.map((workspace) => workspace.name),
             nameTaken: [],
+            copies: [],
             takeover: null,
           },
         ],
@@ -331,6 +332,7 @@ export function createFixture(options: { distDir: string }) {
               : null,
             appliedVersion: w.applied,
             appliedCommit: w.appliedCommit ?? null,
+            copies: [],
             needsUpgrade:
               template !== undefined &&
               w.applied !== null &&

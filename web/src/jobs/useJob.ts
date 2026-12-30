@@ -3,7 +3,7 @@ import { ApiError, getJob } from "../api/client.ts";
 import type { InterviewReply } from "../api/types.ts";
 import { decodeEvent, initialJobView, isTerminal, jobReducer, type JobView } from "./jobView.ts";
 
-const eventTypes = ["state", "log", "interview", "result"] as const;
+const eventTypes = ["state", "log", "interview", "progress", "result"] as const;
 
 export interface JobHandle {
   view: JobView;
@@ -11,6 +11,8 @@ export interface JobHandle {
   applyReply: (reply: InterviewReply) => void;
   /** Opens the stream again after it was lost, replaying after the last event seen. */
   reconnect: () => void;
+  /** Forgets what the stream delivered and reads the job's history from its start. */
+  restart: () => void;
 }
 
 /**
@@ -94,8 +96,12 @@ export function useJob(jobId: string | null): JobHandle {
     [],
   );
   const reconnect = useCallback(() => setAttempt((n) => n + 1), []);
+  const restart = useCallback(() => {
+    dispatch({ type: "restart" });
+    setAttempt((n) => n + 1);
+  }, []);
 
-  return { view, applyReply, reconnect };
+  return { view, applyReply, reconnect, restart };
 }
 
 export { isTerminal };

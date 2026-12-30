@@ -95,8 +95,9 @@ function StartChange({ workspace }: { workspace: string }) {
       {active ? (
         <div className="notice notice-warn" role="status">
           <p>
-            This workspace already has a {active.operation} job ({active.state}). One job runs per
-            workspace.
+            {active.operation === "move"
+              ? hostErrorMessage("workspace-moving")
+              : `This workspace already has a ${active.operation} job (${active.state}). One job runs per workspace.`}
           </p>
           <Link href={paths.list(active.jobId)}>Show the running job</Link>
         </div>

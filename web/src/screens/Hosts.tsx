@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { ApiError, approveHost, listJobs, rejectHost, removeHost } from "../api/client.ts";
 import type { Host, Hosts, Job, PendingHost } from "../api/types.ts";
 import { paths } from "../router.ts";
+import { Copy } from "../ui/Copies.tsx";
 import { Link } from "../ui/Link.tsx";
 import {
   HostStatus,
@@ -456,6 +457,8 @@ function HostEntry({
   const [removing, setRemoving] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const own = host.connected && host.fingerprint === null;
+  // A host with a workspace or a copy on it cannot be removed.
+  const holds = host.workspaces.length > 0 || host.copies.length > 0;
   const removingId = `remove:${host.name}`;
 
   async function remove(trigger: HTMLButtonElement) {
@@ -553,6 +556,26 @@ function HostEntry({
         {host.takeover?.state === "done" ? (
           <TakeoverReport key={`report:${host.takeover.offerId}`} takeover={host.takeover} />
         ) : null}
+        {host.copies.length ? (
+          <div className="host-copies">
+            <h4 className="copies-title">Copies left by moves</h4>
+            <ul className="copies" aria-label={`Copies on ${host.name}`}>
+              {host.copies.map((copy) => (
+                <Copy
+                  key={copy.workspace}
+                  workspace={copy.workspace}
+                  host={{ name: host.name, host }}
+                  copy={copy}
+                  where="workspace"
+                  holder={
+                    hosts.find((candidate) => candidate.workspaces.includes(copy.workspace))
+                      ?.name ?? null
+                  }
+                />
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {removing ? (
           <div className="notice notice-warn" role="group" aria-label={`Remove ${host.name}`}>
             {host.takeover?.state === "waiting" ? (
@@ -594,9 +617,13 @@ function HostEntry({
             </div>
           </div>
         ) : null}
-        {!own && host.workspaces.length > 0 ? (
+        {!own && holds ? (
           <p id={`remove-${host.name}-help`}>
-            Delete this host’s workspaces before removing the host.
+            {!host.copies.length
+              ? "Delete this host’s workspaces before removing the host."
+              : host.workspaces.length
+                ? "Delete this host’s workspaces and remove its copies before removing the host."
+                : "Remove this host’s copies before removing the host."}
           </p>
         ) : null}
       </div>
@@ -609,8 +636,8 @@ function HostEntry({
         {!own && !removing ? (
           <button
             type="button"
-            disabled={host.workspaces.length > 0 || working !== null}
-            aria-describedby={host.workspaces.length ? `remove-${host.name}-help` : undefined}
+            disabled={holds || working !== null}
+            aria-describedby={holds ? `remove-${host.name}-help` : undefined}
             onClick={() => setRemoving(true)}
           >
             Remove host

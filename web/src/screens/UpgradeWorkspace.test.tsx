@@ -20,6 +20,7 @@ const job = {
   error: null,
   deadline: null,
   limit: null,
+  move: null,
 };
 
 /** Stubs the API and returns the bodies posted to /api/jobs. */
@@ -54,6 +55,7 @@ function stubApi(
               selectionImported: true,
               xolotlKey: null,
               template,
+              copies: [],
               ...applied,
             },
           ] satisfies Workspace[],

@@ -337,6 +337,7 @@ it("asks for a backup repository on create when several are registered", async (
               credentials: null,
               workspaces: [],
               nameTaken: [],
+              copies: [],
               takeover: null,
             },
           ],

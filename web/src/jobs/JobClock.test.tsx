@@ -17,6 +17,7 @@ const job: Job = {
   error: null,
   deadline: null,
   limit: null,
+  move: null,
 };
 
 const clock = () =>

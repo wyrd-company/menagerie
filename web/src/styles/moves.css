@@ -1,0 +1,187 @@
+/* ---- Moves and the copies they leave ---- */
+.move-hosts .template-card.is-unavailable {
+  cursor: not-allowed;
+}
+
+.move-hosts .template-card.is-unavailable:hover {
+  border-color: var(--border-strong);
+}
+
+.host-why {
+  flex-basis: 100%;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.move-hosts legend,
+.move-plan legend {
+  margin-block-end: 0.45rem;
+}
+
+.move-plan {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.move-plan h2 {
+  font-size: 1.1rem;
+}
+
+.move-plan h3 {
+  font-size: 0.95rem;
+  margin-block-end: 0.4rem;
+}
+
+.move-plan ul,
+.move-refusals ul {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.move-plan ul.move-volumes {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.move-volumes label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  min-height: 2rem;
+}
+
+.move-refusals li {
+  white-space: pre-line;
+}
+
+.move-refusals {
+  overflow-wrap: anywhere;
+}
+
+/* A running move, in a row and in the console. */
+/* Placed in the first free row below the entry's columns, so that an entry
+   without them keeps its rows. */
+.entry-running-move {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-block-start: 0.4rem;
+}
+
+.move-status {
+  display: grid;
+  gap: 0.45rem;
+  justify-items: start;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.move-phase {
+  font-weight: 600;
+}
+
+.move-progress {
+  display: grid;
+  gap: 0.25rem;
+  inline-size: min(100%, 28rem);
+}
+
+.move-progress progress {
+  inline-size: 100%;
+  block-size: 0.6rem;
+  accent-color: var(--accent);
+}
+
+.move-status .notice {
+  justify-self: stretch;
+}
+
+.move-confirm {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.move-cancel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+}
+
+.move-cancel button[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+/* Copies, in a workspace's row and on a host. */
+.entry-copies {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-block-start: 0.4rem;
+}
+
+.copies-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-block-end: 0.3rem;
+}
+
+.copies {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.copy {
+  display: grid;
+  gap: 0.35rem;
+  justify-items: start;
+}
+
+.copy + .copy {
+  padding-block-start: 0.6rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.copy-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+}
+
+.copy-line p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  min-width: 0;
+}
+
+.copy-title {
+  font-weight: 600;
+}
+
+.copy-remove {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+  justify-self: stretch;
+}
+
+.copy-remove input {
+  width: min(100%, 18rem);
+}
+
+.host-copies .copy-line button {
+  font-size: 0.8rem;
+}
