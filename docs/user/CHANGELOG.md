@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.19
+
+### Fixes
+
+- Say which containers can keep running while a workspace moves.
+
 ## 0.2.18
 
 ### Fixes
