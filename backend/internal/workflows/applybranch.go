@@ -183,9 +183,7 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 	if err := run.Phase("apply"); err != nil {
 		return fmt.Errorf("%w; nothing was applied", err)
 	}
-	if failure := a.unmounted(ctx, run); failure != nil {
-		return a.resume(ctx, run, failure)
-	}
+	a.warnOfWriters(ctx, run)
 	if err := run.Here(); err != nil {
 		return fmt.Errorf("%w; nothing was applied", err)
 	}
@@ -226,26 +224,17 @@ func (a *applying) run(ctx context.Context, run *jobs.Run) error {
 // leaves the devcontainer stopped.
 const StoppedNotice = "the devcontainer is stopped; start or rebuild it"
 
-// MountedReason refuses an apply while another container can write to
-// the workspace folder.
-const MountedReason = "a running container mounts the workspace folder"
-
-// unmounted refuses the apply while a running container other than
-// Menagerie's own has a bind mount of the workspace folder, of a path
-// inside it, or of a folder that contains it. The console names each by
-// its short id.
-func (a *applying) unmounted(ctx context.Context, run *jobs.Run) error {
+// warnOfWriters names on the console each running container other than Menagerie's own that can
+// write to the workspace folder. They stop nothing: the manager decides whether they matter, and a
+// file that changes meanwhile is found as the change is written.
+func (a *applying) warnOfWriters(ctx context.Context, run *jobs.Run) {
 	ids, err := a.runtime.Mounting(ctx, a.folder)
 	if err != nil {
-		return &jobs.Failure{Kind: KindApplyFailed, Err: fmt.Errorf("listing the running containers failed: %w; nothing was applied", err)}
-	}
-	if len(ids) == 0 {
-		return nil
+		fmt.Fprintf(run.Log(""), "warning: could not list the containers that can write to the workspace folder: %v\n", err)
 	}
 	for _, id := range ids {
-		fmt.Fprintf(run.Log(""), "running container %s mounts the workspace folder\n", id)
+		fmt.Fprintf(run.Log(""), "warning: running container %s mounts the workspace folder and can write to it during the apply\n", id)
 	}
-	return &jobs.Failure{Kind: KindNotApplicable, Err: fmt.Errorf("branch %s cannot be applied: %s; nothing was applied", a.branch, MountedReason)}
 }
 
 // backUp commits every local change and, unless the branch to apply is

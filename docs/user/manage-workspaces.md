@@ -97,6 +97,8 @@ Bring changes reviewed on a pull request into a running workspace without losing
 
 Menagerie runs `fetch`, `backup-local-changes`, `backup`, `plan`, `stop`, `apply`, `backup`, and rebuilds the devcontainer. Once the final backup pushes, the forge marks the pull request merged. If `plan` refuses a conflict, missing history, an invalid `.toha.json` downgrade, or an overlapping file, nothing is applied and the devcontainer stays in its previous state.
 
+Other containers don't stop an apply. The console warns of each running one that can write to the workspace's folder.
+
 ## Delete a workspace
 
 Deleting a workspace backs up tracked and new files (ignored files such as cloned repositories are lost), unbinds Wyrwood bindings, removes containers, revokes Xolotl keys, and deletes the workspace folder. Its backup branch remains in the backup repository.
