@@ -1,6 +1,9 @@
 package t3code
 
-import "testing"
+import (
+	"net/url"
+	"testing"
+)
 
 func TestAddressIsTheSiteThatRoutesToTheServersPort(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -29,6 +32,16 @@ func TestAddressIsTheSiteThatRoutesToTheServersPort(t *testing.T) {
 		"a site for a path of the host": {map[string]string{
 			"caddy_0": "example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_1": "example.test/pair*", "caddy_1.reverse_proxy": "{{upstreams 8080}}",
 		}, ""},
+		"a site for a path of the host in capitals": {map[string]string{
+			"caddy_0": "example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_1": "EXAMPLE.test/pair*", "caddy_1.reverse_proxy": "{{upstreams 8080}}",
+		}, ""},
+		"a site whose host is a variable": {map[string]string{
+			"caddy_0": "example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_1": "{$APP_HOST}/pair*", "caddy_1.reverse_proxy": "{{upstreams 8080}}",
+		}, ""},
+		"a template":                  {map[string]string{"caddy": "{{ if true }}example.test{{ end }}", "caddy.reverse_proxy": "{{upstreams 3773}}"}, ""},
+		"a snippet":                   {map[string]string{"caddy": "(t3-proxy)", "caddy.reverse_proxy": "{{upstreams 3773}}"}, ""},
+		"beside a wildcard":           {map[string]string{"caddy_0": "t3.example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_2": "*.example.test", "caddy_2.reverse_proxy": "{{upstreams 80}}", "caddy_2.tls.on_demand": ""}, "https://t3.example.test"},
+		"beside a path of a wildcard": {map[string]string{"caddy_0": "t3.example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_1": "*.example.test/pair*", "caddy_1.reverse_proxy": "{{upstreams 80}}"}, ""},
 		"options and settings": {map[string]string{
 			"caddy": "t3.example.test", "caddy.import": "internal_tls", "caddy.tls": "internal", "caddy.encode": "zstd gzip", "caddy.reverse_proxy": "{{upstreams 3773}}", "caddy.reverse_proxy.flush_interval": "-1", "caddy.reverse_proxy.transport.read_buffer": "8k",
 		}, "https://t3.example.test"},
@@ -59,7 +72,7 @@ func TestAddressIsTheSiteThatRoutesToTheServersPort(t *testing.T) {
 }
 
 func TestPairingURLIsT3CodesPairingLink(t *testing.T) {
-	if got := pairingURL(*siteURL("t3.example.test"), "SAMPLE+TOKEN"); got != "https://t3.example.test/pair#token=SAMPLE%2BTOKEN" {
+	if got := pairingURL(url.URL{Scheme: "https", Host: "t3.example.test"}, "SAMPLE+TOKEN"); got != "https://t3.example.test/pair#token=SAMPLE%2BTOKEN" {
 		t.Errorf("pairing URL %q", got)
 	}
 }

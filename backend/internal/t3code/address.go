@@ -18,6 +18,9 @@ var (
 	// site is a caddy-docker-proxy label that names a site: "caddy", or "caddy_0" when a
 	// container has several.
 	site = regexp.MustCompile(`^caddy(_[0-9]+)?$`)
+	// literal is a site address that says by itself which host it is for, a wildcard included.
+	// A template, a variable, a snippet's name or a port alone does not.
+	literal = regexp.MustCompile(`^(?:(https?)://)?((?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*)(:[0-9]+)?(/\S*)?$`)
 	// order is what numbers a directive's name, to order several or tell them apart.
 	order = regexp.MustCompile(`^[0-9]+_|_[0-9]+$`)
 	// upstream is a reverse proxy of every path to a port of its own container. A matcher
@@ -36,19 +39,50 @@ var proxying = []string{"flush_interval", "header_down", "header_up", "transport
 // address is where a browser reaches the port of a container, from the labels that
 // caddy-docker-proxy routes by: the first site that has no route but one, of every path to
 // the port. It is nil when no label says so, as with another proxy. The address carries a
-// token, so a site that could send a path to another app has none.
+// token, so there is none when a request for it could reach another app of the container: when
+// the site has another route, when another site has its host, and when any site's address
+// does not say which host it is for.
 func address(labels map[string]string, port string) *url.URL {
 	if port == "" {
 		return nil
 	}
+	sites := map[string]int{}
+	var found []*url.URL
 	for _, label := range slices.Sorted(maps.Keys(labels)) {
-		if !site.MatchString(label) || !routes(labels, label, port) {
+		if !site.MatchString(label) {
 			continue
 		}
-		for _, name := range names(labels[label]) {
-			if u := siteURL(name); u != nil && !shared(labels, label, u.Hostname()) {
-				return u
+		own := map[string]bool{}
+		for _, name := range strings.FieldsFunc(strings.ToLower(labels[label]), func(r rune) bool { return r == ',' || r == ' ' }) {
+			parts := literal.FindStringSubmatch(name)
+			if parts == nil {
+				return nil
 			}
+			scheme, host, at, path := parts[1], parts[2], parts[3], strings.Trim(parts[4], "/")
+			wildcard := strings.HasPrefix(host, "*")
+			if wildcard && path != "" {
+				return nil
+			}
+			own[host] = true
+			if wildcard || path != "" || !routes(labels, label, port) {
+				continue
+			}
+			// As in Caddy, an address without a scheme is https unless its port is 80.
+			if scheme == "" {
+				scheme = "https"
+				if at == ":80" {
+					scheme = "http"
+				}
+			}
+			found = append(found, &url.URL{Scheme: scheme, Host: host + at})
+		}
+		for host := range own {
+			sites[host]++
+		}
+	}
+	for _, u := range found {
+		if sites[u.Hostname()] == 1 {
+			return u
 		}
 	}
 	return nil
@@ -79,38 +113,6 @@ func routes(labels map[string]string, site, port string) bool {
 		}
 	}
 	return proxied == 1
-}
-
-// shared reports whether another site of the container has the host too, as one for a path.
-func shared(labels map[string]string, own, host string) bool {
-	for label, value := range labels {
-		if label != own && site.MatchString(label) && strings.Contains(value, host) {
-			return true
-		}
-	}
-	return false
-}
-
-// names are the addresses that a site's label lists.
-func names(label string) []string {
-	return strings.FieldsFunc(label, func(r rune) bool { return r == ',' || r == ' ' })
-}
-
-// siteURL is a Caddy site address as a URL, or nil for one that names no single host. As in
-// Caddy, an address without a scheme is https unless its port is 80.
-func siteURL(name string) *url.URL {
-	if !strings.Contains(name, "://") {
-		if strings.HasSuffix(name, ":80") {
-			name = "http://" + name
-		} else {
-			name = "https://" + name
-		}
-	}
-	u, err := url.Parse(name)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || strings.ContainsAny(u.Host, "*{}") || strings.Trim(u.Path, "/") != "" {
-		return nil
-	}
-	return &url.URL{Scheme: u.Scheme, Host: u.Host}
 }
 
 // pairingURL is the address with T3 Code's pairing page and the token, as the t3 command
