@@ -42,6 +42,7 @@ func TestAddressIsTheSiteThatRoutesToTheServersPort(t *testing.T) {
 		"a snippet":                   {map[string]string{"caddy": "(t3-proxy)", "caddy.reverse_proxy": "{{upstreams 3773}}"}, ""},
 		"beside a wildcard":           {map[string]string{"caddy_0": "t3.example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_2": "*.example.test", "caddy_2.reverse_proxy": "{{upstreams 80}}", "caddy_2.tls.on_demand": ""}, "https://t3.example.test"},
 		"beside a path of a wildcard": {map[string]string{"caddy_0": "t3.example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_1": "*.example.test/pair*", "caddy_1.reverse_proxy": "{{upstreams 80}}"}, ""},
+		"the root path alone":         {map[string]string{"caddy_0": "t3.example.test/", "caddy_0.reverse_proxy": "{{upstreams 3773}}", "caddy_1": "*.example.test", "caddy_1.reverse_proxy": "{{upstreams 80}}"}, ""},
 		"options and settings": {map[string]string{
 			"caddy": "t3.example.test", "caddy.import": "internal_tls", "caddy.tls": "internal", "caddy.encode": "zstd gzip", "caddy.reverse_proxy": "{{upstreams 3773}}", "caddy.reverse_proxy.flush_interval": "-1", "caddy.reverse_proxy.transport.read_buffer": "8k",
 		}, "https://t3.example.test"},

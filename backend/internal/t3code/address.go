@@ -58,7 +58,7 @@ func address(labels map[string]string, port string) *url.URL {
 			if parts == nil {
 				return nil
 			}
-			scheme, host, at, path := parts[1], parts[2], parts[3], strings.Trim(parts[4], "/")
+			scheme, host, at, path := parts[1], parts[2], parts[3], parts[4]
 			wildcard := strings.HasPrefix(host, "*")
 			if wildcard && path != "" {
 				return nil
