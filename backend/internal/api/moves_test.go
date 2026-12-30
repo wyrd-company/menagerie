@@ -28,8 +28,10 @@ import (
 // the workspace alpha.
 type movingHosts struct {
 	*fixture
-	mu       sync.Mutex
-	gates    map[string]chan struct{}
+	mu    sync.Mutex
+	gates map[string]chan struct{}
+	// reached are the operations that a gate holds now.
+	reached  map[string]bool
 	refusals []agentprotocol.Error
 	leaves   map[string]func()
 }
@@ -43,7 +45,7 @@ func newMovingHosts(t *testing.T) *movingHosts {
 	f.server.opts.Data = f.data
 	f.http = httptest.NewServer(f.server)
 	t.Cleanup(f.http.Close)
-	h := &movingHosts{fixture: f, gates: map[string]chan struct{}{}, leaves: map[string]func(){}}
+	h := &movingHosts{fixture: f, gates: map[string]chan struct{}{}, reached: map[string]bool{}, leaves: map[string]func(){}}
 	if err := errors.Join(f.data.AddHost(t.Context(), "site-a"), f.data.AddHost(t.Context(), "site-b"), f.data.Update(t.Context(), func(tx *store.Tx) error {
 		repository, err := tx.RegisterBackupRepository(store.BackupRepository{Name: "Backups", URL: "https://github.com/example-org/backups.git"})
 		return errors.Join(err, tx.AddWorkspace("alpha", "site-a"), tx.SetWorkspaceBackupRepository("alpha", repository.ID))
@@ -113,11 +115,13 @@ func (h *movingHosts) does(ctx context.Context, s *agentsession.Session, p agent
 	says(2, agentprotocol.EventProgress, agentprotocol.Progress{Bytes: 5, Percent: 50})
 	h.mu.Lock()
 	gate := h.gates[p.Operation]
+	h.reached[p.Operation] = gate != nil
 	h.mu.Unlock()
 	if gate != nil {
 		select {
 		case <-gate:
 		case <-ctx.Done():
+			return
 		}
 	}
 	says(3, jobs.EventResult, jobs.ResultData{State: jobs.Succeeded})
@@ -257,7 +261,10 @@ func TestAMoveIsCancelledThroughTheAPI(t *testing.T) {
 	h.holds("move-start")
 	_, body := h.do(t, http.MethodPost, "/api/jobs", `{"operation":"move","workspace":"alpha","host":"site-b","volumes":[]}`)
 	id := decode[jobs.Snapshot](t, body).JobID
-	h.is(t, id, func(s jobs.Snapshot) bool { return s.Phase == "start" })
+	// Until the command has arrived the undo has nothing to wait for.
+	if !await(func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.reached["move-start"] }) {
+		t.Fatal("the destination is not asked to start")
+	}
 	h.leaves["site-b"]()
 	h.is(t, id, func(s jobs.Snapshot) bool { return s.Move.WaitingFor != nil && *s.Move.WaitingFor == "destination" })
 	for range 2 {
