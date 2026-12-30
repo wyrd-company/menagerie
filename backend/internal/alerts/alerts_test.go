@@ -100,6 +100,30 @@ func TestJobLongRunningCarriesANullError(t *testing.T) {
 	}
 }
 
+func TestWorkspaceMovedNamesBothHosts(t *testing.T) {
+	bodies := make(chan []byte, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies <- body
+	}))
+	defer srv.Close()
+	w := newWebhook(t, srv.URL, &logLines{}, 0)
+	snap := jobs.Snapshot{JobID: "j3", Workspace: "beta", Operation: "move", Phase: "release", State: jobs.Running, Move: &jobs.Move{From: "site-a", To: "site-b"}}
+	w.WorkspaceMoved("site-b", snap, untold)
+	snap.State = jobs.Failed
+	w.JobFailed("site-a", snap, untold)
+	w.Close()
+	const common = `"jobId":"j3","workspace":"beta","host":"%s","operation":"move","phase":"release","state":"%s","error":null,"console":"https://menagerie.example.test/?job=j3"%s}`
+	for _, want := range []string{
+		`{"event":"workspace-moved",` + fmt.Sprintf(common, "site-b", "running", `,"from":"site-a","to":"site-b"`),
+		`{"event":"job-failed",` + fmt.Sprintf(common, "site-a", "failed", ""),
+	} {
+		if got := string(<-bodies); got != want {
+			t.Errorf("%s\nnot\n%s", got, want)
+		}
+	}
+}
+
 // TestDeliveryFailuresAreLoggedWithoutTheURL covers every way a delivery
 // fails: an error answer, a redirect (never followed), a redirect whose
 // malformed Location carries the URL, an unreachable host and a webhook
