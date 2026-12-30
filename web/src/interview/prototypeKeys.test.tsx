@@ -101,6 +101,7 @@ describe.each(names)("a workspace or state named %s", (name) => {
                     host: { name: "local", connected: true, reportedAt: null },
                     appliedCommit: null,
                     needsUpgrade: false,
+                    copies: [],
                   },
                 ] satisfies Workspace[],
               },
@@ -136,6 +137,7 @@ describe.each(names)("a workspace or state named %s", (name) => {
       error: null,
       deadline: null,
       limit: null,
+      move: null,
     };
     render(<JobConsole view={{ ...initialJobView, job }} onReconnect={() => {}} />);
     expect(

@@ -10,6 +10,7 @@ import "./styles/forms.css";
 import "./styles/policies.css";
 import "./styles/templates.css";
 import "./styles/hosts.css";
+import "./styles/moves.css";
 import { App } from "./App.tsx";
 
 const root = document.getElementById("root");

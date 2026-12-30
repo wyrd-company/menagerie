@@ -55,6 +55,7 @@ export const summary = (job: FixtureJob) => ({
   error: job.error,
   deadline: null,
   limit: null,
+  move: null,
 });
 
 export function send(res: ServerResponse, event: StoredEvent) {

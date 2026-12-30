@@ -31,6 +31,8 @@ import { navigate, paths } from "../router.ts";
 import { Link } from "../ui/Link.tsx";
 import { StatusBadge } from "../ui/StatusBadge.tsx";
 import { MoveBackup } from "../ui/MoveBackup.tsx";
+import { Copy } from "../ui/Copies.tsx";
+import { RowMove } from "../jobs/MoveStatus.tsx";
 
 interface RowError {
   message: string;
@@ -49,6 +51,7 @@ const operationLabel: Record<string, string> = {
   delete: "deleting",
   "apply-policies": "applying policies",
   "move-backup": "moving backups",
+  move: "move",
 };
 
 function useFleet() {
@@ -287,6 +290,7 @@ export function WorkspaceList({
     const host = approved.find((host) => host.name === ws.host.name);
     const away = !ws.host.connected || host?.connected === false;
     const busy = active !== null || own(pending, ws.name) !== undefined;
+    const isMoving = active?.operation === "move";
     const unavailable = away || host?.takeover?.state === "waiting";
     const blocked = unavailable || busy;
     const Heading = grouped ? "h3" : "h2";
@@ -362,7 +366,7 @@ export function WorkspaceList({
         <div className="entry-actions" role="group" aria-label={`Actions for ${ws.name}`}>
           <button
             type="button"
-            disabled={unavailable || gone}
+            disabled={unavailable || gone || isMoving}
             aria-expanded={policyWorkspace === ws.name}
             onClick={() => setPolicyWorkspace((current) => (current === ws.name ? null : ws.name))}
           >
@@ -463,11 +467,22 @@ export function WorkspaceList({
           )}
           <button
             type="button"
-            disabled={unavailable || isMinting || ws.state !== "running"}
+            disabled={unavailable || isMoving || isMinting || ws.state !== "running"}
             onClick={() => void mint(ws.name)}
           >
             {isMinting ? "Minting…" : "T3 Code token"}
           </button>
+          {approved.length > 1 ? (
+            blocked || gone ? (
+              <span className="button disabled" aria-disabled="true">
+                Move to another host
+              </span>
+            ) : (
+              <Link className="button" href={paths.move(ws.name)}>
+                Move to another host
+              </Link>
+            )
+          ) : null}
           <button
             type="button"
             disabled={blocked || gone || moving === ws.name}
@@ -536,7 +551,37 @@ export function WorkspaceList({
             </span>
           </form>
         ) : null}
-        {!unavailable && policyWorkspace === ws.name ? (
+        {active && isMoving ? (
+          <RowMove
+            key={active.jobId}
+            jobId={active.jobId}
+            hostName={ws.host.name}
+            hosts={hosts.data?.hosts}
+            onChanged={() => void refresh()}
+          />
+        ) : null}
+        {ws.copies.length ? (
+          <div className="entry-copies">
+            <p className="copies-title">Copies left by moves</p>
+            <ul className="copies" aria-label={`Copies of ${ws.name}`}>
+              {ws.copies.map((copy) => {
+                const where = approved.find((h) => h.name === copy.host);
+                return (
+                  <Copy
+                    key={copy.host}
+                    workspace={ws.name}
+                    host={{ name: copy.host, host: where }}
+                    copy={copy}
+                    where="host"
+                    holder={ws.host.name}
+                    moving={isMoving}
+                  />
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+        {!unavailable && !isMoving && policyWorkspace === ws.name ? (
           <WorkspacePolicies workspace={ws} onSaved={refresh} />
         ) : null}
         {ws.applyFailure && policyWorkspace !== ws.name ? (
@@ -715,7 +760,12 @@ export function WorkspaceList({
               Close
             </Link>
           </div>
-          <JobPanel key={jobId} jobId={jobId} onFinished={() => void refresh()} />
+          <JobPanel
+            key={jobId}
+            jobId={jobId}
+            hosts={hosts.data?.hosts}
+            onFinished={() => void refresh()}
+          />
         </aside>
       ) : null}
     </div>

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-// The page routes: the workspace list, create, a workspace's upgrade and answers, the
+// The page routes: the workspace list, create, a workspace's upgrade, answers and move, the
 // registered templates and backup repositories, and the policy settings.
 export type Route =
   | { screen: "list"; jobId: string | null; host: string | null }
@@ -9,7 +9,7 @@ export type Route =
   | { screen: "templates" }
   | { screen: "backups" }
   | { screen: "create"; jobId: string | null; host: string | null }
-  | { screen: "upgrade" | "answers"; workspace: string; jobId: string | null }
+  | { screen: "upgrade" | "answers" | "move"; workspace: string; jobId: string | null }
   | { screen: "missing"; path: string };
 
 export function parseRoute(pathname: string, search: string): Route {
@@ -22,9 +22,9 @@ export function parseRoute(pathname: string, search: string): Route {
   const host = query.get("host");
   if (pathname === "/" || pathname === "") return { screen: "list", jobId, host };
   if (pathname === "/create") return { screen: "create", jobId, host };
-  const own = /^\/workspaces\/([^/]+)\/(upgrade|answers)\/?$/.exec(pathname);
+  const own = /^\/workspaces\/([^/]+)\/(upgrade|answers|move)\/?$/.exec(pathname);
   if (own?.[1]) {
-    const screen = own[2] === "answers" ? "answers" : "upgrade";
+    const screen = own[2] as "upgrade" | "answers" | "move";
     try {
       return { screen, workspace: decodeURIComponent(own[1]), jobId };
     } catch {
@@ -52,6 +52,8 @@ export const paths = {
     `/workspaces/${encodeURIComponent(workspace)}/upgrade${jobId ? `?job=${encodeURIComponent(jobId)}` : ""}`,
   answers: (workspace: string, jobId?: string) =>
     jobAndHost(`/workspaces/${encodeURIComponent(workspace)}/answers`, jobId),
+  move: (workspace: string, jobId?: string) =>
+    jobAndHost(`/workspaces/${encodeURIComponent(workspace)}/move`, jobId),
 };
 
 const listeners = new Set<() => void>();

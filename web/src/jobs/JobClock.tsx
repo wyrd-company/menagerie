@@ -30,7 +30,7 @@ export function JobClock({ view }: { view: JobView }) {
 }
 
 /** The current time, refreshed every second while active. */
-function useNow(active: boolean): number {
+export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;

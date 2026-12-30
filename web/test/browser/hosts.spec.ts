@@ -26,6 +26,7 @@ const office: Host = {
   },
   workspaces: ["sample-alpha", "sample-gone", "sample-slow"],
   nameTaken: [],
+  copies: [],
   takeover: null,
 };
 const build: Host = {
@@ -591,6 +592,7 @@ test("the register reports a failed host read, retries, and keeps the filter whe
             error: null,
             deadline: null,
             limit: null,
+            move: null,
           } satisfies Job,
         ],
       },

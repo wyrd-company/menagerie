@@ -539,7 +539,7 @@ export function RemoveCopy({
   );
 }
 
-function useHostJob() {
+export function useHostJob() {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const inFlight = useRef(false);
@@ -564,7 +564,7 @@ function useHostJob() {
   return { working, error, run };
 }
 
-function JobError({ error }: { error: ApiError | null }) {
+export function JobError({ error }: { error: ApiError | null }) {
   return error ? (
     <p className="form-error" role="alert">
       {hostErrorMessage(error.kind) ?? error.message}

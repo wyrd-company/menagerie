@@ -6,6 +6,12 @@ export function hostErrorMessage(kind: string): string | undefined {
       return "More names are taken. Read the updated list before confirming.";
     case "unknown-offer":
       return "This host's takeover changed. Read the updated details before confirming.";
+    case "workspace-moving":
+      return "A move of this workspace has not finished. Try again when it has ended.";
+    case "move-switched":
+      return "The workspace has already switched hosts, so the move can no longer be cancelled.";
+    case "host-unchanged":
+      return "The workspace is already on that host.";
     case "unknown-copy":
       return "This folder is no longer listed as a copy. Check the Hosts page for the current list.";
     case "name-taken":

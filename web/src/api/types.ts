@@ -33,7 +33,28 @@ export interface Host {
   } | null;
   workspaces: string[];
   nameTaken: string[];
+  /** The copies of workspaces that moves left on the host, or are making. */
+  copies: HostCopy[];
   takeover: Takeover | null;
+}
+
+/** What a host last reported of a folder that is a copy, old or incomplete. */
+export interface CopyFacts {
+  state: "old" | "incomplete" | (string & {});
+  bytes: number;
+  /** The volumes that belong to the copy. */
+  volumes: string[];
+  at: string;
+}
+
+/** A host's copy, which a workspace of its name need not exist for. */
+export interface HostCopy extends CopyFacts {
+  workspace: string;
+}
+
+/** A workspace's copy on one host. */
+export interface WorkspaceCopy extends CopyFacts {
+  host: string;
 }
 
 export interface TakeoverContents {
@@ -106,6 +127,7 @@ export interface Workspace {
   appliedCommit: string | null;
   /** The template's current version is newer than appliedVersion. */
   needsUpgrade: boolean;
+  copies: WorkspaceCopy[];
 }
 
 export interface TemplateRef {
@@ -224,6 +246,7 @@ export type Operation =
   | "delete"
   | "apply-policies"
   | "move-backup"
+  | "move"
   | "remove-copy";
 
 export interface ErrorBody {
@@ -251,6 +274,37 @@ export interface Job {
   /** When `limit` passes; null without a limit, while waiting for answers and once ended. */
   deadline: string | null;
   limit: JobLimit | null;
+  /** The hosts of a move, or null for any other job. */
+  move: JobMove | null;
+}
+
+export interface JobMove {
+  from: string;
+  to: string;
+  /** Which side the move waits for: a host that is away, or one that another move uses. */
+  waitingFor: "source" | "destination" | null;
+}
+
+/** What a move would carry to a host, or every reason why it cannot go there. */
+export interface MovePlan {
+  refusals: { kind: string; message: string }[];
+  /** Null, with the lists empty, when a refusal says why the source could not tell. */
+  bytes: number | null;
+  files: number | null;
+  /** The destination has some of it from an earlier move. */
+  hasCopy: boolean;
+  sourceArchitecture: string | null;
+  architecture: string | null;
+  /** Folders outside the workspace's own that its definition mounts. They are not copied. */
+  bindSources: string[];
+  volumes: { name: string; bytes: number; selected: boolean }[];
+  externalVolumes: string[];
+}
+
+/** How far the copy of one folder or volume is. */
+export interface CopyProgress {
+  bytes: number;
+  percent: number;
 }
 
 /** The time limit that ends first; limits count running time only. */
@@ -356,6 +410,7 @@ export type JobEvent =
     }
   | { id: number; type: "log"; data: { text: string } }
   | { id: number; type: "interview"; data: InterviewReply }
+  | { id: number; type: "progress"; data: CopyProgress }
   | { id: number; type: "result"; data: JobResult }
   | { id: number; type: "unknown"; event: string; data: unknown };
 

@@ -5,7 +5,12 @@ import { initialJobView, type JobView } from "./jobView.ts";
 
 const view: { current: JobView } = { current: initialJobView };
 vi.mock("./useJob.ts", () => ({
-  useJob: () => ({ view: view.current, applyReply: () => {}, reconnect: () => {} }),
+  useJob: () => ({
+    view: view.current,
+    applyReply: () => {},
+    reconnect: () => {},
+    restart: () => {},
+  }),
 }));
 const { JobPanel } = await import("./JobPanel.tsx");
 

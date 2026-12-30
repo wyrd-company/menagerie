@@ -18,6 +18,7 @@ const job = {
   error: null,
   deadline: null,
   limit: null,
+  move: null,
 };
 
 afterEach(() => vi.unstubAllGlobals());
@@ -70,6 +71,7 @@ describe("a commit job", () => {
                     host: { name: "local", connected: true, reportedAt: null },
                     appliedCommit: null,
                     needsUpgrade: false,
+                    copies: [],
                     name: "sample",
                     state: "running",
                     containerId: "c1",
