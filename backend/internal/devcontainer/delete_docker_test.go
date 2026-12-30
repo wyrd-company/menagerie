@@ -171,8 +171,12 @@ func TestDeleteWithAnExternalBindMount(t *testing.T) {
 			})
 			h.mustRun(h.rt.Start, other)
 			id := h.status(other).ContainerID
-			if got, err := h.rt.Mounting(h.ctx, folder); err != nil || !slices.Equal(got, []string{id[:12]}) {
-				t.Fatalf("mounting %v, want %s: %v", got, id[:12], err)
+			var writers []string
+			if name == "writable-subfolder" {
+				writers = []string{id[:12]}
+			}
+			if got, err := h.rt.Mounting(h.ctx, folder); err != nil || !slices.Equal(got, writers) {
+				t.Fatalf("mounting %v, want %v: %v", got, writers, err)
 			}
 
 			steps := provisioning.New(provisioning.Options{Runtime: provisioning.Adapt(h.rt), Data: controllertest.AgentData(t)}).For(assigned(filepath.Base(folder)))

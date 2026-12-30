@@ -37,7 +37,7 @@ A failed job displays its stable error `kind` and descriptive message at the end
 | `runner-image-unavailable` | No throwaway container image could be inspected or pulled. Configure the template's runner image or top-level `runner-image` in `config.yml`. |
 | `branch-not-found` | **Apply branch** could not find the named branch in the backup repository. Nothing changed. |
 | `fetch-failed` | **Apply branch** could not reach the backup repository. Check [Backup repository credentials](#backup-repository-credentials). |
-| `not-applicable` | **Apply branch** refused a non-clean merge, missing history, overlapping untracked/ignored files, another container mounting the workspace, or an invalid `.toha.json` downgrade. Check `not applicable:` console lines, rebase the branch, and retry. |
+| `not-applicable` | **Apply branch** refused a non-clean merge, missing history, overlapping untracked/ignored files, or an invalid `.toha.json` downgrade. Check `not applicable:` console lines, rebase the branch, and retry. |
 | `apply-failed` | Writing files during **Apply branch** failed partway. The devcontainer remains stopped; recover from the commit and `.menagerie-apply-…` paths named in the console. |
 | `commit-failed` | Staging or committing workspace files failed. Inspect the console message for filesystem or Git errors. |
 | `delete-unfinished` | A previous delete already removed the workspace folder; choose **Delete** again to finish cleanup. |

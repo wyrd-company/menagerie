@@ -776,13 +776,13 @@ func TestStopReachesTheComposeProjectWithoutItsPrimary(t *testing.T) {
 	}
 }
 
-func TestMountingListsTheRunningContainersThatMountTheFolder(t *testing.T) {
+func TestMountingListsTheRunningContainersThatCanWriteToTheFolder(t *testing.T) {
 	h := newHarness(t)
 	folder := h.workspace("mounted", map[string]string{"file.txt": "x\n"})
-	run := func(source string) string {
+	run := func(source string, readOnly bool) string {
 		created, err := h.client.ContainerCreate(h.ctx,
 			&container.Config{Image: baseImage, Cmd: []string{"sleep", "infinity"}, Labels: map[string]string{"menagerie.test.run": h.runID}},
-			&container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeBind, Source: source, Target: "/mnt"}}}, nil, nil, "")
+			&container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeBind, Source: source, Target: "/mnt", ReadOnly: readOnly}}}, nil, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -791,9 +791,10 @@ func TestMountingListsTheRunningContainersThatMountTheFolder(t *testing.T) {
 		}
 		return created.ID[:12]
 	}
-	inside, around := run(folder), run(h.root)
-	run(t.TempDir())
-	stopped := run(folder)
+	inside, around := run(folder, false), run(h.root, false)
+	run(t.TempDir(), false)
+	run(h.root, true)
+	stopped := run(folder, false)
 	if err := h.client.ContainerStop(h.ctx, stopped, container.StopOptions{}); err != nil {
 		t.Fatal(err)
 	}

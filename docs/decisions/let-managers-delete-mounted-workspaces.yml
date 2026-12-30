@@ -15,7 +15,7 @@ considered-options:
 decision-outcome:
   chosen-option: 1
   justification: >-
-    A host service such as the OpenTelemetry collector can see every workspace through a root bind mount. The workspace manager decides whether to remove the files even when another container depends on them.
+    A host service such as the OpenTelemetry collector can see every workspace through a root bind mount. The workspace manager decides whether to remove the files even when another container depends on them. The same holds for a move and for applying a branch, which another container that writes could disturb: Menagerie warns, and refuses neither.
 expected-outcomes:
   positive:
     - A workspace manager can delete a workspace while the collector and other containers keep running.

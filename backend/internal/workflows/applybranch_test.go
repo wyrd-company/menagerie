@@ -633,27 +633,40 @@ func (w *world) startApply(t *testing.T, name, branch string) *controller.Job {
 	return job
 }
 
-func TestARunningContainerThatMountsTheWorkspaceRefusesTheApply(t *testing.T) {
-	w := newWorld(t)
-	w.createWorkspace(t, "alpha")
-	w.contribute(t, "alpha", "review/one", map[string]string{"x.txt": "x\n"})
-	w.rt.mounting = []string{"0123456789ab"}
-	job, snap := w.applyBranch(t, "alpha", "review/one")
-	if snap.State != jobs.Failed || snap.Error.Kind != KindNotApplicable || !strings.Contains(snap.Error.Message, MountedReason) {
-		t.Fatalf("%+v %+v", snap, snap.Error)
+func TestAContainerThatCanWriteToTheWorkspaceIsNamedAndStopsNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		list error
+		want string
+	}{
+		"it is listed":            {nil, "warning: running container 0123456789ab mounts the workspace folder"},
+		"the list cannot be read": {errors.New("no list"), "warning: could not list the containers that can write to the workspace folder: no list"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.createWorkspace(t, "alpha")
+			w.contribute(t, "alpha", "review/one", map[string]string{"x.txt": "x\n"})
+			if w.rt.mounting = []string{"0123456789ab"}; c.list != nil {
+				w.rt.mounting, w.rt.failOn = nil, map[string]error{"mounting": c.list}
+			}
+			job, snap := w.applyBranch(t, "alpha", "review/one")
+			if snap.State != jobs.Succeeded || !strings.Contains(logText(job), c.want) {
+				t.Fatalf("%+v %+v\n%s", snap, snap.Error, logText(job))
+			}
+			if got, err := os.ReadFile(filepath.Join(w.root, "alpha", "x.txt")); err != nil || string(got) != "x\n" {
+				t.Fatalf("the branch was not applied: %q, %v", got, err)
+			}
+		})
 	}
-	if !strings.Contains(logText(job), "running container 0123456789ab mounts the workspace folder") {
-		t.Fatalf("log:\n%s", logText(job))
-	}
-	if _, err := os.Stat(filepath.Join(w.root, "alpha", "x.txt")); err == nil {
-		t.Fatal("the apply wrote while a container mounted the folder")
-	}
-	// The devcontainer ran before the apply, so it runs again.
-	if got := w.rt.seen(); !reflect.DeepEqual(got, []string{"up alpha", "stop alpha", "up alpha"}) {
-		t.Fatalf("runtime %v", got)
-	}
-	if strings.Contains(logText(job), StoppedNotice) {
-		t.Fatal("the devcontainer runs again, but the console says it is stopped")
+}
+
+// refusesAfterTheStop has the devcontainer write, as it stops, what the branch to apply has too.
+func (w *world) refusesAfterTheStop(t *testing.T, also func()) {
+	t.Helper()
+	w.rt.onStop = func() {
+		if err := os.WriteFile(filepath.Join(w.root, "alpha", "x.txt"), []byte("another\n"), 0o644); err != nil {
+			t.Error(err)
+		}
+		also()
 	}
 }
 
@@ -662,7 +675,7 @@ func TestARefusalLeavesAStoppedDevcontainerStopped(t *testing.T) {
 	w.createWorkspace(t, "alpha")
 	w.contribute(t, "alpha", "review/one", map[string]string{"x.txt": "x\n"})
 	w.rt.state = devcontainer.StateStopped
-	w.rt.mounting = []string{"0123456789ab"}
+	w.refusesAfterTheStop(t, func() {})
 	job, _ := w.applyBranch(t, "alpha", "review/one")
 	if got := w.rt.seen(); !reflect.DeepEqual(got, []string{"up alpha", "stop alpha"}) {
 		t.Fatalf("runtime %v", got)
@@ -676,11 +689,10 @@ func TestTheStartAfterARefusalOutlivesACancelledJob(t *testing.T) {
 	w := newWorld(t)
 	w.createWorkspace(t, "alpha")
 	w.contribute(t, "alpha", "review/one", map[string]string{"x.txt": "x\n"})
-	w.rt.mounting = []string{"0123456789ab"}
 	// Menagerie shuts down while the devcontainer stops.
-	w.rt.onStop = w.cancel
+	w.refusesAfterTheStop(t, w.cancel)
 	snap := endsWithin(t, w.startApply(t, "alpha", "review/one"), 10*time.Second)
-	if snap.Error == nil || snap.Error.Kind != KindNotApplicable {
+	if snap.Error == nil || snap.Error.Kind != KindBackupFailed {
 		t.Fatalf("%+v %+v", snap, snap.Error)
 	}
 	if got := w.rt.seen(); !reflect.DeepEqual(got, []string{"up alpha", "stop alpha", "up alpha"}) {
@@ -692,7 +704,7 @@ func TestTheStartAfterARefusalHasItsOwnBound(t *testing.T) {
 	w := newWorld(t)
 	w.createWorkspace(t, "alpha")
 	w.contribute(t, "alpha", "review/one", map[string]string{"x.txt": "x\n"})
-	w.rt.mounting = []string{"0123456789ab"}
+	w.refusesAfterTheStop(t, func() {})
 	w.rt.startWaits = true
 	w.flows.opts.RestartLimit = 50 * time.Millisecond
 	job := w.startApply(t, "alpha", "review/one")
@@ -700,7 +712,7 @@ func TestTheStartAfterARefusalHasItsOwnBound(t *testing.T) {
 	if snap.Error == nil || snap.Error.Kind != "operation-failed" || !strings.Contains(logText(job), "starting the devcontainer again failed") {
 		t.Fatalf("%+v %+v\n%s", snap, snap.Error, logText(job))
 	}
-	if !strings.Contains(logText(job), StoppedNotice) || !strings.Contains(logText(job), MountedReason) {
+	if !strings.Contains(logText(job), StoppedNotice) || !strings.Contains(logText(job), "cannot be applied") {
 		t.Fatalf("log:\n%s", logText(job))
 	}
 }
@@ -739,20 +751,16 @@ func TestEveryExitThatLeavesTheDevcontainerStoppedSaysSo(t *testing.T) {
 	})
 }
 
-func TestAnUnreadableStateOrMountListAppliesNothing(t *testing.T) {
-	for op, kind := range map[string]string{"status": "operation-failed", "mounting": KindApplyFailed} {
-		t.Run(op, func(t *testing.T) {
-			w := newWorld(t)
-			w.createWorkspace(t, "alpha")
-			w.contribute(t, "alpha", "review/one", map[string]string{"x.txt": "x\n"})
-			w.rt.failOn = map[string]error{op: errors.New("the engine did not answer")}
-			job, snap := w.applyBranch(t, "alpha", "review/one")
-			if snap.Error == nil || snap.Error.Kind != kind || !strings.Contains(snap.Error.Message, "nothing was applied") {
-				t.Fatalf("%+v %+v\n%s", snap, snap.Error, logText(job))
-			}
-			if _, err := os.Stat(filepath.Join(w.root, "alpha", "x.txt")); err == nil {
-				t.Fatal("the apply wrote")
-			}
-		})
+func TestAnUnreadableStateAppliesNothing(t *testing.T) {
+	w := newWorld(t)
+	w.createWorkspace(t, "alpha")
+	w.contribute(t, "alpha", "review/one", map[string]string{"x.txt": "x\n"})
+	w.rt.failOn = map[string]error{"status": errors.New("the engine did not answer")}
+	job, snap := w.applyBranch(t, "alpha", "review/one")
+	if snap.Error == nil || snap.Error.Kind != "operation-failed" || !strings.Contains(snap.Error.Message, "nothing was applied") {
+		t.Fatalf("%+v %+v\n%s", snap, snap.Error, logText(job))
+	}
+	if _, err := os.Stat(filepath.Join(w.root, "alpha", "x.txt")); err == nil {
+		t.Fatal("the apply wrote")
 	}
 }
