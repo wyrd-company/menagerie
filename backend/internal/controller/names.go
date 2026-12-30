@@ -47,7 +47,8 @@ const (
 	// another is the folder of another workspace: the host has found the folder of the one
 	// that has the name gone, and then this one.
 	another presenceOf = "another"
-	// unsaid is a folder whose container Docker Engine says nothing of.
+	// unsaid is a folder whose container Docker Engine says nothing of, or a copy that a move
+	// left or is making.
 	unsaid presenceOf = "a folder, Docker away"
 )
 
@@ -57,6 +58,10 @@ func has(r store.Report, found bool, id string) presenceOf {
 	switch {
 	case !found:
 		return nothing
+	case r.Copy != nil:
+		// It is no workspace. The host that a move has given the workspace to says that of its
+		// folder until it has the assignment.
+		return unsaid
 	case id != "" && r.WorkspaceID == id:
 		return itself
 	case r.Silent:
@@ -151,7 +156,16 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 			return out, err
 		}
 		there := has(report, found, id)
-		switch to := from.after(x.of(on, create), there); {
+		to := from.after(x.of(on, create), there)
+		if to == free {
+			// What becomes of the name while the workspace is moved, the move decides.
+			if _, moving, err := tx.UnfinishedMove(name); err != nil {
+				return out, err
+			} else if moving {
+				to = from
+			}
+		}
+		switch {
 		case to == free:
 			if from == held && there == another {
 				had, _, err := tx.WorkspaceBackupRepository(name)
@@ -171,7 +185,7 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 		}
 		// What a report says of a folder that is not the workspace, as while its create has
 		// made none, is nothing of the workspace.
-		if (from == held || from == creating && has(report, found, id) == itself) && x.host == on && found {
+		if (from == held || from == creating && has(report, found, id) == itself) && x.host == on && found && report.Copy == nil {
 			out.taken, err = take(tx, name, report)
 			return out, err
 		}
@@ -185,7 +199,8 @@ func settle(tx *store.Tx, name string, x nameEvent) (out settled, err error) {
 	if err != nil {
 		return out, err
 	}
-	i := slices.IndexFunc(reports, func(r store.HostReport) bool { return has(r.Report, true, "") == something })
+	// What the source of a move holds is the workspace that has gone elsewhere.
+	i := slices.IndexFunc(reports, func(r store.HostReport) bool { return has(r.Report, true, "") == something && r.HeldFor == "" })
 	if i < 0 {
 		return out, nil
 	}
@@ -246,6 +261,9 @@ func reported(r agentprotocol.ReportedWorkspace, before store.Report) store.Repo
 	}
 	if r.ApplyFailure != nil {
 		out.Failure = &store.ApplyFailure{Kind: r.ApplyFailure.Kind, Message: r.ApplyFailure.Message}
+	}
+	if r.Copy != nil {
+		out.Copy = &store.Copy{State: r.Copy.State, Bytes: r.Copy.Bytes, Volumes: append([]string{}, r.Copy.Volumes...), At: r.Copy.At}
 	}
 	if r.Binding != nil {
 		out.Binding = &store.Binding{Policies: r.Binding.Policies, Values: r.Binding.Values}

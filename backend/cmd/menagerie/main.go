@@ -752,6 +752,10 @@ func jobLimits(cfg *config.Config) jobs.Limits {
 			limits.Operations[name] = d.Value()
 		}
 	}
+	// The controller limits a move as a whole. Its steps have the limits of their phases.
+	for _, step := range agentprotocol.MoveSteps {
+		limits.Operations[step] = 0
+	}
 	for name, d := range l.Phases {
 		limits.Phases[name] = d.Value()
 	}

@@ -108,6 +108,10 @@ func (c *Controller) ask(ctx context.Context, command Command) *Job {
 		c.happen(job, happened{h: cannotBeSent, refusal: err})
 		return job
 	}
+	if refusal := c.moves.refuses(command, host); refusal != nil {
+		c.happen(job, happened{h: cannotBeSent, refusal: refusal})
+		return job
+	}
 	s, open := c.sessions.Session(host)
 	if !open {
 		c.happen(job, happened{h: cannotBeSent, refusal: ErrOffline})
@@ -160,7 +164,10 @@ func (c *Controller) sendStart(job *Job, s *agentsession.Session) {
 	send := func(on *agentsession.Session) (none agentprotocol.StartJobResult, err error) {
 		s = on
 		start := agentprotocol.StartJob{JobID: job.id, Operation: job.operation, Parameters: job.parameters}
-		if job.operation == agentprotocol.OperationRemoveCopy {
+		if job.step != nil {
+			start.MoveID = job.step.move
+			start.Assignment, err = c.ofMove(job.workspace, job.step)
+		} else if job.operation == agentprotocol.OperationRemoveCopy {
 			start.Assignment, err = c.copyOn(job.host, job.workspace)
 		} else {
 			start.Assignment, err = c.present(job.workspace)
@@ -226,14 +233,14 @@ func (c *Controller) present(name string) (out agentprotocol.Assignment, err err
 }
 
 // copyOn is what the command to remove a folder of a host carries: whose the name of the folder
-// is. That is a workspace of another host, now as when a manager asked for it, or there is no such
-// copy; see Copy.
+// is. That is a workspace of another host, or nobody for what a move left, now as when a manager
+// asked for it, or there is no such copy; see Copy.
 func (c *Controller) copyOn(host, name string) (out agentprotocol.Assignment, err error) {
 	var none error
 	if err := retry.Until(c.ctx, c.logged("reading whose the name "+name+" is"), func(ctx context.Context) error {
 		return c.opts.Data.Update(ctx, func(tx *store.Tx) (err error) {
 			var holder string
-			if holder, err = Copy(tx, host, name); isUnknownCopy(err) {
+			if holder, _, err = Copy(tx, host, name); isNoCopy(err) {
 				none, err = err, nil
 			}
 			out = agentprotocol.Assignment{Workspace: name, WorkspaceID: holder, Role: agentprotocol.RoleOldCopy, SelectionImported: true}
@@ -249,7 +256,7 @@ func (c *Controller) copyOn(host, name string) (out agentprotocol.Assignment, er
 // without the name of one that never can.
 func (c *Controller) openable(ctx context.Context, job *Job, refusal error) error {
 	var busy *agentprotocol.Error
-	if !errors.As(refusal, &busy) || busy.ActiveJobID == "" {
+	if !errors.As(refusal, &busy) || busy.ActiveJobID == "" || c.moves.of(busy.ActiveJobID) != nil {
 		return refusal
 	}
 	if holder := c.tell(c.ctx, job.host, job.process, busy.ActiveJobID, job.workspace, happened{h: isNamed}); holder != nil {
@@ -362,6 +369,9 @@ func (c *Controller) manage(ctx context.Context, id string, h happening) (*Job, 
 
 // Get returns the job with id, once it is shown.
 func (c *Controller) Get(id string) (*Job, bool) {
+	if v := c.moves.of(id); v != nil {
+		return v.job, true
+	}
 	job, ok := c.job(id)
 	if !ok {
 		return nil, false
@@ -378,6 +388,9 @@ func (c *Controller) List() []jobs.Snapshot {
 			out = append(out, snap)
 		}
 	}
+	for _, v := range c.moves.list() {
+		out = append(out, v.job.Snapshot())
+	}
 	slices.SortFunc(out, order)
 	return out
 }
@@ -385,8 +398,12 @@ func (c *Controller) List() []jobs.Snapshot {
 // Active returns the unfinished job of a host's workspace, the newest when the end of the
 // one before it has not come yet. It looks at no job of another workspace: the
 // workspace list asks for each of its rows. What another host does with a folder that only has
-// the name of the workspace is none of its jobs.
+// the name of the workspace is none of its jobs. While the workspace is being moved, that is its
+// job, whatever its host commits meanwhile.
 func (c *Controller) Active(host, workspace string) (active jobs.Snapshot, ok bool) {
+	if v := c.moves.unfinished(workspace); v != nil && v.now().Has(host) {
+		return v.job.Snapshot(), true
+	}
 	for _, job := range c.those(func(job *Job) bool { return job.host == host && job.workspace == workspace }) {
 		if snap, known := job.look(); known && !snap.State.Terminal() && (!ok || order(snap, active) < 0) {
 			active, ok = snap, true

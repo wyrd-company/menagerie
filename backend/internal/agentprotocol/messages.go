@@ -11,6 +11,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -373,14 +374,11 @@ const (
 	OperationMoveUndo = "move-undo"
 )
 
+// MoveSteps are these operations.
+var MoveSteps = []string{OperationMoveBuild, OperationMoveStop, OperationMoveCopy, OperationMoveStart, OperationMoveRelease, OperationMoveUndo}
+
 // MoveStep says that an operation is a step of a move.
-func MoveStep(operation string) bool {
-	switch operation {
-	case OperationMoveBuild, OperationMoveStop, OperationMoveCopy, OperationMoveStart, OperationMoveRelease, OperationMoveUndo:
-		return true
-	}
-	return false
-}
+func MoveStep(operation string) bool { return slices.Contains(MoveSteps, operation) }
 
 // The sides of a move.
 const (
@@ -489,6 +487,11 @@ type MoveCopyParameters struct {
 	// file is compared.
 	Checksum bool `json:"checksum"`
 }
+
+// KindCopyEnded is what a move-copy fails with whose stream ended before it was done. The other
+// side, or the connection, has the reason, so the controller shows it only when nothing else says
+// one.
+const KindCopyEnded = "copy-ended"
 
 // EventProgress is the type of the events with which the destination's move-copy says how far it
 // is. Their data is a Progress.

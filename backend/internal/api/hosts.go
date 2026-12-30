@@ -47,6 +47,7 @@ type hostRow struct {
 	Credentials      *agentprotocol.CredentialsResult `json:"credentials"`
 	Workspaces       []string                         `json:"workspaces"`
 	NameTaken        []string                         `json:"nameTaken"`
+	Copies           []hostCopy                       `json:"copies"`
 	// Takeover is what became of what the host had registered as a Menagerie of its own, null for
 	// one that was none.
 	Takeover any `json:"takeover"`
@@ -129,7 +130,7 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 	out := hostList{ControllerHostKey: s.opts.Hosts.HostKey(), Hosts: []hostRow{}, Pending: []pendingRow{}}
 	for _, h := range hosts {
 		row := hostRow{Name: h.Name, Fingerprint: optional(h.Key), Connected: h.Connected, UpdateNeeded: h.UpdateNeeded, Credentials: h.Credentials,
-			Workspaces: append([]string{}, h.Workspaces...), NameTaken: append([]string{}, h.NamesTaken...), Takeover: takeoverOf(h.Takeover)}
+			Workspaces: append([]string{}, h.Workspaces...), NameTaken: append([]string{}, h.NamesTaken...), Copies: copiesOn(h.Copies), Takeover: takeoverOf(h.Takeover)}
 		if !h.ReportedAt.IsZero() {
 			row.ReportedAt = &h.ReportedAt
 		}

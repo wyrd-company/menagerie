@@ -225,6 +225,7 @@ func TestAnOutdatedReplyComesAsTheSessionEnds(t *testing.T) {
 type overdue struct{ n int }
 
 func (*overdue) JobFailed(string, jobs.Snapshot, func(context.Context))        {}
+func (*overdue) WorkspaceMoved(string, jobs.Snapshot, func(context.Context))   {}
 func (o *overdue) JobLongRunning(string, jobs.Snapshot, func(context.Context)) { o.n++ }
 
 // TestATimerThatComesAsTheHostGoesDecidesNothing has the time of a job pass as its

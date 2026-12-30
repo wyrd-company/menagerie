@@ -74,7 +74,7 @@ func TestOpenAPIEnumsAgreeWithCode(t *testing.T) {
 	doc := loadOpenAPI(t)
 	schemas := doc.Components.Schemas
 	// The agent's packages serve the operations, and their own tests check it.
-	ops := slices.Collect(maps.Keys(operations))
+	ops := append(slices.Collect(maps.Keys(operations)), controller.OperationMove)
 	if a, b := joinSorted(schemas["JobRequest"].Properties["operation"].Enum), joinSorted(ops); a != b {
 		t.Errorf("operations documented %q served %q", a, b)
 	}

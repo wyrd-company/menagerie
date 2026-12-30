@@ -35,6 +35,9 @@ func controllerOptions(cfg *config.Config, data *store.Store, webhook *alerts.We
 	if webhook != nil {
 		opts.Alerts, opts.LongRunning = webhook, cfg.Alerts.LongRunning.Value()
 	}
+	if cfg.JobLimits != nil {
+		opts.MoveLimit = cfg.JobLimits.Operations.Move.Value()
+	}
 	return opts
 }
 

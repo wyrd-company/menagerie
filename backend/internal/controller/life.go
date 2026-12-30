@@ -180,11 +180,11 @@ func (s state) releases(h happening) bool {
 }
 
 // stays says that the policies that the job was to apply stay queued, because no
-// agent decided it. Nobody can apply those of a workspace that no host has.
+// agent decided it. Those of a workspace that is being moved are tried when the move has ended. Nobody can apply those of a workspace that no host has.
 func (x happened) stays(from state) bool {
 	var refused *agentprotocol.Error
 	return x.h == cannotBeSent && !errors.Is(x.refusal, workspace.ErrNotFound) || from.unsent(x.h) ||
-		errors.As(x.refusal, &refused) && refused.Kind == kindWorkspaceBusy || lacksRoot(x.refusal)
+		errors.As(x.refusal, &refused) && (refused.Kind == kindWorkspaceBusy || refused.Kind == KindWorkspaceMoving) || lacksRoot(x.refusal)
 }
 
 // lacksRoot says that the agent refused a command because its workspace root was away.
@@ -266,6 +266,10 @@ func (c *Controller) take(job *Job, x happened) bool {
 	if job.operation == "" {
 		job.operation = x.operation
 	}
+	if job.isStep() {
+		// Its move warns of a long time.
+		job.limit = 0
+	}
 	if err := from.refuses(x.h, c.at(job) == nil); err != nil {
 		x.asker <- err
 		return true
@@ -307,7 +311,9 @@ func (c *Controller) take(job *Job, x happened) bool {
 		raised = job.warn(job.ran + time.Since(job.open))
 	}
 	for _, a := range raised {
-		c.alert(job.host, job.process, a)
+		if !job.isStep() {
+			c.alert(job.host, job.process, a)
+		}
 	}
 
 	// Who waits.
@@ -376,7 +382,9 @@ func (c *Controller) take(job *Job, x happened) bool {
 	}
 	c.watch(job)
 	if to.over() && !from.over() || from == toldEnded && to == gone {
-		c.policies.try(job.workspace)
+		if !job.isStep() {
+			c.policies.try(job.workspace)
+		}
 		if job.operation == agentprotocol.OperationApplyPolicies && x.lostRoot() {
 			// The agent refuses them while the root is away, and says when it is back. When it
 			// is already, nobody else tries them.

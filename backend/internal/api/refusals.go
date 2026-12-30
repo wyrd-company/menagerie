@@ -45,6 +45,9 @@ var statusOf = map[string]int{
 	"job-not-waiting":                    http.StatusConflict,
 	controller.KindTakeoverWaiting:       http.StatusConflict,
 	controller.KindUnknownCopy:           http.StatusNotFound,
+	controller.KindWorkspaceMoving:       http.StatusConflict,
+	controller.KindMoveRefused:           http.StatusConflict,
+	controller.KindHostUnchanged:         http.StatusConflict,
 
 	"template-service-unavailable": http.StatusServiceUnavailable,
 
@@ -147,6 +150,8 @@ func writeHostError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, apiError{Kind: KindHostOffline, Message: err.Error()})
 	case errors.Is(err, workspace.ErrNotFound):
 		writeError(w, http.StatusNotFound, apiError{Kind: KindWorkspaceNotFound, Message: err.Error()})
+	case errors.Is(err, controller.ErrUnknownHost):
+		writeError(w, http.StatusNotFound, apiError{Kind: KindUnknownHost, Message: err.Error()})
 	case errors.Is(err, controller.ErrNoJob):
 		writeError(w, http.StatusNotFound, apiError{Kind: "job-not-found", Message: err.Error()})
 	case errors.Is(err, controller.ErrNotWaiting):

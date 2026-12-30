@@ -39,6 +39,8 @@ type Alerts interface {
 	// JobLongRunning is called for a job whose running time passed
 	// Options.LongRunning.
 	JobLongRunning(host string, snap jobs.Snapshot, attempted func(context.Context))
+	// WorkspaceMoved is called for a move that has given its workspace to another host.
+	WorkspaceMoved(host string, snap jobs.Snapshot, attempted func(context.Context))
 }
 
 // Options compose a Controller.
@@ -57,6 +59,8 @@ type Options struct {
 	// time passed LongRunning when that is positive. It outlives the Controller.
 	Alerts      Alerts
 	LongRunning time.Duration
+	// MoveLimit is how long a move can take from its turn until it switches, 0 for ever.
+	MoveLimit time.Duration
 	// Logf, when not nil, gets one line for each session that starts or ends,
 	// and for each failure no request is told of.
 	Logf func(format string, args ...any)
@@ -76,6 +80,7 @@ type Controller struct {
 	requests agentsession.Requests
 	policies *policies
 	reports  *reports
+	moves    *moves
 	// inherited are the creates that an earlier controller began and whose jobs had not
 	// ended when it stopped.
 	inherited []store.Create
@@ -141,6 +146,9 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 	}
 	c.policies = &policies{c: c, queued: map[string]*queued{}}
 	c.reports = newReports(c)
+	if c.moves, err = newMoves(ctx, c); err != nil {
+		return nil, err
+	}
 	opts.Data.Watch(c.changed)
 	// Each kind of request gets its function here.
 	agentsession.Answers(c.requests, c.recordBackupRepository)
@@ -156,6 +164,7 @@ func New(ctx context.Context, opts Options) (*Controller, error) {
 		},
 		Logf: opts.Logf,
 	})
+	c.moves.goOn()
 	return c, nil
 }
 
@@ -290,7 +299,7 @@ func (c *Controller) starting(s *agentsession.Session) {
 	}
 	p := &presence{process: hello.ProcessID, said: hello.At, heard: time.Now(), named: map[string]int64{}, assigner: newAssigner(), assigned: make(chan struct{}), joined: make(chan struct{}), stirred: make(chan struct{}, 1), offered: hello.Takeover != nil}
 	p.isAssigned = sync.OnceFunc(func() { close(p.assigned) })
-	p.joins = sync.OnceFunc(func() { close(p.joined) })
+	p.joins = sync.OnceFunc(func() { close(p.joined); c.moves.stir() })
 	if hello.Takeover == nil {
 		p.joins()
 	}
@@ -338,6 +347,8 @@ func (c *Controller) started(ctx context.Context, s *agentsession.Session) {
 	c.arrived = make(chan struct{})
 	p := c.hosts[s.Host()]
 	c.mu.Unlock()
+	c.moves.stir()
+	c.cancelLeft(ctx, s)
 	assign := func() {
 		// When this fails, keepAssigned tries it again, and says why.
 		_ = c.assign(ctx, s)
@@ -413,6 +424,7 @@ func (c *Controller) ended(s *agentsession.Session, _ error) {
 	for _, job := range c.those(func(job *Job) bool { return job.host == s.Host() }) {
 		c.happen(job, happened{h: isCut})
 	}
+	c.moves.stir()
 }
 
 // tell has something happen to the job that an agent speaks of, and returns the
@@ -423,7 +435,8 @@ func (c *Controller) ended(s *agentsession.Session, _ error) {
 //
 // Two jobs are on what a host has under the name of another's workspace: the removal of a copy,
 // and the commit of a host that hands over what it had as an install of its own. Such a job is
-// its host's, and none of that workspace.
+// its host's, and none of that workspace. The steps of a move are jobs of both its hosts, and only
+// those that the move waits for are taken.
 func (c *Controller) tell(ctx context.Context, host, process, id, workspace string, x happened) *Job {
 	for {
 		job := c.find(ctx, host, process, id, workspace, x.operation)
@@ -438,7 +451,11 @@ func (c *Controller) tell(ctx context.Context, host, process, id, workspace stri
 func (c *Controller) find(ctx context.Context, host, process, id, workspace, operation string) *Job {
 	job, listed := c.job(id)
 	p := c.on(host)
-	if !listed && (operation == agentprotocol.OperationRemoveCopy || agentprotocol.HostBegins(operation) && p != nil && p.offered || c.holds(ctx, host, workspace)) {
+	if agentprotocol.MoveStep(operation) {
+		if !listed && c.moves.expects(host, id) {
+			job = c.enter(host, process, id, workspace)
+		}
+	} else if !listed && (operation == agentprotocol.OperationRemoveCopy || agentprotocol.HostBegins(operation) && p != nil && p.offered || c.holds(ctx, host, workspace)) {
 		job = c.enter(host, process, id, workspace)
 	}
 	if job == nil || job.host != host || job.process != process {

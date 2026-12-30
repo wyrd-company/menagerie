@@ -29,8 +29,12 @@ type JobRequest struct {
 	Workspace  string   `json:"workspace"`
 	TemplateID string   `json:"templateId,omitempty"`
 	// Host names the approved host on which a create makes the workspace, for which it can be
-	// left out while there is one, and the one whose folder a remove-copy removes.
+	// left out while there is one, the one that a move moves it to, and the one whose folder a
+	// remove-copy removes.
 	Host string `json:"host,omitempty"`
+	// Volumes are the workspace's own volumes that a move copies, which names none by an empty
+	// list.
+	Volumes *[]string `json:"volumes,omitempty"`
 	// BackupRepositoryID names the registered backup repository a create
 	// backs the workspace up to, or a move-backup moves its backups to.
 	BackupRepositoryID string `json:"backupRepositoryId,omitempty"`
@@ -118,6 +122,8 @@ func checkRequest(req JobRequest) error {
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "branch is required")
 	case req.Operation == agentprotocol.OperationRemoveCopy && req.Host == "":
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "host is required: name the host that has the folder")
+	case req.Operation == controller.OperationMove && (req.Host == "" || req.Volumes == nil):
+		return refuse(http.StatusBadRequest, KindInvalidRequest, "host and volumes are required: name the host to move the workspace to, and the workspace's own volumes to copy, or none in an empty list")
 	case req.Operation == agentprotocol.OperationMoveBackup && req.BackupRepositoryID == "":
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "backupRepositoryId is required: name the registered backup repository to move the workspace's backups to")
 	}
@@ -184,8 +190,8 @@ func deletion(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 
 // removeCopy removes a folder of a host whose name the workspace of another host has.
 func removeCopy(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
-	_, err := controller.Copy(tx, req.asked.Host, req.Workspace)
-	return agentprotocol.RemoveCopyParameters{Volumes: []string{}}, err
+	_, volumes, err := controller.Copy(tx, req.asked.Host, req.Workspace)
+	return agentprotocol.RemoveCopyParameters{Volumes: volumes}, err
 }
 
 // create names a registered template, whose current version its job pins, and
@@ -214,6 +220,8 @@ func create(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 	switch {
 	case err != nil:
 		return nil, err
+	case there && report.Copy != nil && on == "":
+		return nil, refuse(http.StatusConflict, KindWorkspaceExists, "host %s has a copy of a workspace %s, which a move left; remove the copy first", req.asked.Host, req.Workspace)
 	case there && report.HasFolder() && (on == "" || on == req.asked.Host):
 		return nil, refuse(http.StatusConflict, KindWorkspaceExists, "workspace %s already exists", req.Workspace)
 	case on == req.asked.Host:

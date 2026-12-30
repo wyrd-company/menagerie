@@ -272,7 +272,7 @@ func TestAFolderOfATakenNameIsRemovedThroughTheAPI(t *testing.T) {
 		resp, got := f.do(t, http.MethodPost, "/api/jobs", body)
 		assertRefusal(t, resp.StatusCode, got, status, kind, "", message)
 	}
-	const none = "host local has no folder alpha whose name a workspace on another host has"
+	const none = "host local has no folder alpha that a move left, or whose name a workspace on another host has"
 	refused(`{"operation":"remove-copy","workspace":"alpha"}`, 400, "invalid-request", "host is required: name the host that has the folder")
 	refused(`{"operation":"remove-copy","workspace":"alpha","host":"nobody"}`, 404, "unknown-host", `no approved host is called "nobody"`)
 	refused(`{"operation":"remove-copy","workspace":"alpha","host":"local"}`, 404, "unknown-copy", none)
