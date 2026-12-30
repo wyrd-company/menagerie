@@ -5,7 +5,7 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "test/hosts",
   workers: 1,
-  timeout: 240_000,
+  timeout: 480_000,
   reporter: [["list"]],
   use: {
     ...devices["Desktop Chrome"],

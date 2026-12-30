@@ -27,7 +27,7 @@ async function finished(page: Page, heading: RegExp) {
   });
 }
 
-test("approves the fingerprint, takes over, creates on that host and removes its copy", async ({
+test("approves the fingerprint, takes over, creates on that host, removes its copy and moves a workspace", async ({
   page,
   browser,
 }) => {
@@ -39,6 +39,9 @@ test("approves the fingerprint, takes over, creates on that host and removes its
   } finally {
     await docs?.close();
   }
+  // The animation has ended. The images of a move are taken here.
+  await page.goto("/hosts");
+  await exerciseMove(page, docs);
 });
 
 async function exerciseHostFlow(page: Page, docs: Awaited<ReturnType<typeof recordHostDocs>>) {
@@ -173,6 +176,38 @@ async function exerciseHostFlow(page: Page, docs: Awaited<ReturnType<typeof reco
       }),
     ]),
   );
+}
+
+/** Moves the workspace to the other host and removes the copy that stays. */
+async function exerciseMove(page: Page, docs: Awaited<ReturnType<typeof recordHostDocs>>) {
+  const name = "browser-workspace";
+  await page.getByRole("navigation").getByRole("link", { name: "Workspaces" }).click();
+  const actions = page.getByRole("group", { name: `Actions for ${name}`, exact: true });
+  await actions.getByRole("link", { name: "Move to another host" }).click();
+  await page.getByRole("radio", { name: new RegExp(info.keeping) }).check();
+  const move = page.getByRole("button", { name: "Move workspace" });
+  await expect(move).toBeEnabled({ timeout: 60_000 });
+  await docs?.shot("move-plan", page.getByRole("region", { name: `Move ${name} to another host` }));
+  await move.click();
+  await expect(page.getByRole("button", { name: "Cancel move" })).toBeVisible();
+  await docs?.shot("move-running", page.getByRole("group", { name: `Move of ${name}` }).first());
+  await expect(page.locator(".outcome")).toContainText("Completed.", { timeout: 240_000 });
+
+  await hostsLink(page).click();
+  const left = hostRow(page, info.joining).getByRole("listitem", {
+    name: `Old copy of ${name} on ${info.joining}`,
+  });
+  await left.getByRole("button", { name: "Remove copy" }).click();
+  await left.getByRole("textbox", { name: "Type the workspace's name" }).fill(name);
+  await left.getByRole("button", { name: "Delete this copy" }).click();
+  await finished(page, new RegExp(`Remove copy.*${name}`));
+  await expect
+    .poll(async () => {
+      const { hosts } = (await (await page.request.get("/api/hosts")).json()) as Hosts;
+      const on = hosts.find((host) => host.workspaces.includes(name))?.name;
+      return { on, copies: hosts.flatMap((host) => host.copies) };
+    })
+    .toEqual({ on: info.keeping, copies: [] });
 }
 
 test("checks the review rig through its browser-facing sign-in link", async ({ page }) => {
