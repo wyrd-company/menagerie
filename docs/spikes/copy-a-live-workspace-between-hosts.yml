@@ -61,7 +61,17 @@ findings:
       unix-socket: 662 MB/s
     notes: >-
       Three hundred megabytes were sent from a container to the host each way. Docker's own stream would limit a copy to less than a 1 Gbit/s network carries.
+  between-two-machines:
+    rating: GREEN
+    measurements:
+      workspace: 154514 files and 158609 folders, 1.05 GB of data
+      full-pass: 1.08 GB in 41 s
+      repeated-pass: 20 files in 24 s
+      receiver-memory: 98 MB at most
+      ssh-stream-alone: 57 MB/s
+    notes: >-
+      A running workspace was copied from an `amd64` to an `arm64` machine through a third one over SSH, with the options above, by `rsync` itself and not by the relay. No pass had an error. A pass that carried almost nothing took more than half as long as the full one, with both disks nearly idle, so it is the number of files that decides what a repeated pass costs. The design stops the workspace and copies once.
 conclusion: >-
-  `rsync` through a relay does what a move needs. The stream leaves the throwaway container through a Unix socket in a mounted folder, and the bridge is a program that handles non-blocking pipes. Two hosts, an `arm64` end, an SSH connection between them and a folder of more than a million files were not tried.
+  `rsync` through a relay does what a move needs. The stream leaves the throwaway container through a Unix socket in a mounted folder, and the bridge is a program that handles non-blocking pipes. The relay between two hosts and a folder of more than a million files on them were not tried.
 next-steps:
-  - Measure a move of a large workspace between an `amd64` and an `arm64` host over the network.
+  - Measure a move of a workspace with more than a million files between two hosts, through the relay.
