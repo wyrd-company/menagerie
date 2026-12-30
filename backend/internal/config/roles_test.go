@@ -148,7 +148,7 @@ func TestEachKeyHasOneRole(t *testing.T) {
 			fields = append(fields, f.Tag.Get("yaml"))
 		}
 	}
-	all := slices.Concat(controllerKeys, agentKeys)
+	all := slices.Concat(controllerKeys, agentKeys, sharedKeys)
 	if a, b := slices.Sorted(slices.Values(all)), slices.Sorted(slices.Values(fields)); !slices.Equal(a, b) {
 		t.Errorf("the roles have the keys %v, and the document %v", a, b)
 	}
@@ -179,11 +179,11 @@ func TestEachKeyHasOneRole(t *testing.T) {
 				needing = append(needing, key)
 			}
 		}
-		want := slices.Sorted(slices.Values(role.keys))
+		want := slices.Sorted(slices.Values(slices.Concat(role.keys, sharedKeys)))
 		if got := slices.Sorted(slices.Values(designed)); !slices.Equal(got, want) {
 			t.Errorf("%s has the keys %v in the design, and %v here", role.name, got, want)
 		}
-		if got := slices.Sorted(slices.Values(append(needing, role.by))); !slices.Equal(got, want) {
+		if got := slices.Sorted(slices.Values(slices.Concat(needing, sharedKeys, []string{role.by}))); !slices.Equal(got, want) {
 			t.Errorf("%s has the keys %v in the schema, and %v here", role.name, got, want)
 		}
 	}
@@ -261,7 +261,7 @@ func TestTheSchemaDecidesTheRolesAlike(t *testing.T) {
 		"controller": "{address: ssh://menagerie.example.test, host-key: '" + sampleHostKey + "'}"}
 	documents := []string{valid, controllerAlone, agentAlone, "listen: :8080\n", valid + "controller: " + examples["controller"] + "\n", strings.Split(agentAlone, "controller:")[0],
 		controllerAlone + "workspace-root: /srv/workspaces\n"}
-	for _, key := range slices.Concat(controllerKeys, agentKeys) {
+	for _, key := range slices.Concat(controllerKeys, agentKeys, sharedKeys) {
 		if key == controllerRole || key == agentRole {
 			continue
 		}
@@ -289,8 +289,8 @@ func TestTheSchemaDecidesTheRolesAlike(t *testing.T) {
 			accepted++
 		}
 	}
-	// The three first, and each document whose last key is of a role that it has.
-	if want := 3 + len(controllerKeys) - 1 + len(agentKeys) - 3; accepted != want {
+	// The three first, and each document whose last key is of a role that it has, or of both.
+	if want := 3 + len(controllerKeys) - 1 + len(agentKeys) - 3 + 2*len(sharedKeys); accepted != want {
 		t.Errorf("%d documents are accepted, not %d", accepted, want)
 	}
 }

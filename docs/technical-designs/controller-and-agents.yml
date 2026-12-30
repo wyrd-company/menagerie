@@ -45,7 +45,7 @@ proposed-design:
 
     | Role | Keys |
     | --- | --- |
-    | Controller | `oidc`, `listen`, `agents`, `template-versions`, `alerts` |
+    | Controller | `oidc`, `listen`, `agents`, `template-versions`, `alerts`, `job-limits` |
     | Agent | `controller`, `workspace-root`, `wyrwood-directory`, `template-service`, `runner-image`, `registry-credentials`, `local-env`, `job-limits`, `workspace-socket`, `auto-commit`, `github-apps`, `github-app`, `provisioning`, `workspace-repository` |
 
     `agents.listen` is the address of the SSH listener for agents, and without it a controller serves only the agent in its own process. `controller` has `address`, an `ssh://` URL, `host-key`, the SHA-256 fingerprint of the controller's host key, and optional `name`, the agent's name, which is otherwise the name Docker Engine gives its host. `controller` is required in an agent without `oidc` and refused beside it. A host whose name changes is another host to the controller, so the configuration of an agent alone should give a fixed `name`.
