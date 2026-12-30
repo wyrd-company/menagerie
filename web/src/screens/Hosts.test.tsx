@@ -77,6 +77,7 @@ const old = {
   freeBytes: 1024,
   credentials: null,
   nameTaken: [],
+  copies: [],
   workspaces: [],
   takeover: null,
 } satisfies Hosts["hosts"][number];

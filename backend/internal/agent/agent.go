@@ -24,6 +24,7 @@
 //     controller sends the command again with the present one.
 //     A job that still holds the slot while its backup move is being recorded refuses a command as workspace-busy with its job ID.
 //   - After accepting the assignment and finding the slot free, the agent checks the credentials the operation needs. A credential the host is known to lack refuses the command as host-lacks-credential. An unreadable SSH key list leaves that credential to be tried by the job.
+//   - The steps of a move are taken by the move's ID and what the host's data say of that move, not by an assignment. While the source holds the workspace, and while the destination has a copy that no assignment names, every other command is refused as workspace-moving.
 //   - An answer-job is taken once for each answer ID, and a repetition gets the
 //     first one's reply, also when the interview has gone on since.
 //   - A cancel-job that ended its job is answered so again. One that was refused
@@ -154,6 +155,10 @@ type Options struct {
 	// Operations are what a start-job can name.
 	Operations Operations
 	Interviews Interviews
+	// Moves says what stops a move on this host's side. Nil takes part in none.
+	Moves interface {
+		Plan(ctx context.Context, p agentprotocol.PlanMove) (agentprotocol.PlanMoveResult, error)
+	}
 	// HandOver is what this install had registered and its controller has not settled yet, nil
 	// for none.
 	HandOver *HandOver
@@ -208,6 +213,7 @@ func New(ctx context.Context, opts Options) *Agent {
 	agentsession.Answers(a.requests, a.answerJob)
 	agentsession.Answers(a.requests, a.cancelJob)
 	agentsession.Answers(a.requests, a.assign)
+	agentsession.Answers(a.requests, a.planMove)
 	a.looks = newLooks(a)
 	if opts.Records != nil {
 		opts.Records.of(a)

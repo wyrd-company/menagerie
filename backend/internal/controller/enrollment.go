@@ -187,6 +187,9 @@ func (c *Controller) enroll(ctx context.Context, h enrolling, key PendingKey) (k
 			}
 			return tx.SetKey(key.Name, key.Fingerprint)
 		case h == isRemoved && found:
+			if err := hasNoMove(tx, key.Name); err != nil {
+				return err
+			}
 			// In this transaction, so that no other host gets a workspace of such a name
 			// meanwhile.
 			return errors.Join(tx.RemoveHost(key.Name), c.policies.forgetGone(tx))
@@ -249,8 +252,7 @@ func (c *Controller) Reject(ctx context.Context, name, fingerprint string) error
 }
 
 // RemoveHost removes a host, connected or not. Its session ends, and its key is unknown from
-// then on. A host with a workspace, one that is being created included, and that of the agent in
-// the controller's process are a *HostInUseError. It does nothing when there is no such host.
+// then on. A host with a workspace, one that is being created included, or with a part in a move, and that of the agent in the controller's process are a *HostInUseError. It does nothing when there is no such host.
 func (c *Controller) RemoveHost(ctx context.Context, name string) error {
 	_, err := c.enroll(ctx, isRemoved, PendingKey{Name: name})
 	return err
@@ -291,6 +293,8 @@ type EnrolledHost struct {
 	// NamesTaken the folders there whose name a workspace of another host has. Each is in
 	// name order.
 	Workspaces, NamesTaken []string
+	// Copies are what moves left there, in name order.
+	Copies []store.HostReport
 	// Takeover is what became of what it had registered as an install of its own, nil for a host
 	// that was none.
 	Takeover *HostTakeover
@@ -312,6 +316,9 @@ func (c *Controller) Enrolled(ctx context.Context) (hosts []EnrolledHost, waitin
 				return err
 			}
 			if host.NamesTaken, err = tx.NamesTaken(h.Name); err != nil {
+				return err
+			}
+			if host.Copies, err = tx.CopiesOn(h.Name); err != nil {
 				return err
 			}
 			if host.Takeover, err = takeoverOf(tx, h.Name); err != nil {

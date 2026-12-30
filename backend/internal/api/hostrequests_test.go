@@ -887,7 +887,7 @@ func TestACreateIsForTheHostThatItNames(t *testing.T) {
 	refuses("third", `,"host":"z-host"`, 409, "workspace-exists", "workspace third already exists in Menagerie's data: it is being created, or its folder is gone and it still holds a binding or a key, which its delete removes")
 
 	resp, body := f.do(t, http.MethodPost, "/api/jobs", `{"operation":"stop","workspace":"alpha","host":"local"}`)
-	assertRefusal(t, resp.StatusCode, body, 400, "invalid-request", "", "host is only accepted for create and remove-copy.")
+	assertRefusal(t, resp.StatusCode, body, 400, "invalid-request", "", "host is only accepted for create, move and remove-copy.")
 
 	close(release)
 	f.settle(t)

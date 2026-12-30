@@ -40,6 +40,17 @@ func (r *Records) started(s *agentsession.Session) {
 	r.arrived = make(chan struct{})
 }
 
+// OpenCopy opens this host's side of a copy in the session that is open.
+func (r *Records) OpenCopy(ctx context.Context, id string) (agentsession.Stream, error) {
+	r.mu.Lock()
+	s := r.session
+	r.mu.Unlock()
+	if s == nil {
+		return nil, agentsession.ErrNotStarted
+	}
+	return s.OpenCopy(ctx, id)
+}
+
 // BackupRepository has the controller record that a job moved the backups of the workspace that
 // its assignment is of to the repository that it verified. It is asked in each session until it answers, so it
 // returns when this host has the assignment that says so, with its refusal, or when ctx

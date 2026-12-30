@@ -29,6 +29,8 @@ type Job struct {
 	parameters agentprotocol.Parameters
 	// of is the workspace that its command was asked for, "" for whichever has the name.
 	of string
+	// step is the move that the job is a step of, when this controller asked for it.
+	step *stepOf
 	// outdated is how often its command had an assignment that was out of date.
 	outdated int
 
@@ -58,6 +60,10 @@ type Job struct {
 	changed   chan struct{}
 	// operation is "" until an event says it, of a job that a refusal named.
 	operation string
+	// move is what a move does, whose job is the controller's own. It is in the list of moves, and
+	// not among the jobs of the agents: nothing of the package documentation's table happens to it.
+	// Its host is the workspace's, and changes. Nil for a job of an agent.
+	move *jobs.Move
 
 	// what the events say. created is when the command was made until the first
 	// event says when the job started.
@@ -104,17 +110,26 @@ func (j *Job) Snapshot() jobs.Snapshot {
 }
 
 // look returns the job's public view and whether the API shows it, both of one
-// moment.
+// moment. It shows a move and none of its steps.
 func (j *Job) look() (snap jobs.Snapshot, known bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.snapshot(), j.state.known()
+	return j.snapshot(), j.state.known() && !j.isStep()
 }
+
+// isStep says that the job is a step of a move.
+func (j *Job) isStep() bool { return agentprotocol.MoveStep(j.operation) }
 
 // snapshot is Snapshot with the lock held, as every method from here on that is
 // not exported, but for lacks.
 func (j *Job) snapshot() jobs.Snapshot {
+	var move *jobs.Move
+	if j.move != nil {
+		is := *j.move
+		move = &is
+	}
 	return jobs.Snapshot{
+		Move:  move,
 		JobID: j.id, Host: j.host, Workspace: j.workspace, Operation: j.operation,
 		State: j.view.State, Phase: j.view.Phase, Deadline: j.view.Deadline, Limit: j.view.Limit,
 		CreatedAt: j.created, FinishedAt: j.finished, LastEventID: int64(len(j.events)), Error: j.failure,

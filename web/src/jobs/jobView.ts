@@ -1,6 +1,7 @@
 import { parseInterviewReply } from "../api/client.ts";
 import {
   terminalStates,
+  type CopyProgress,
   type InterviewReply,
   type Job,
   type JobEvent,
@@ -18,6 +19,8 @@ export interface JobView {
   phases: string[];
   logs: { id: number; text: string }[];
   interview: InterviewReply | null;
+  /** How far the copy of a move is, from the last progress event of the current phase. */
+  progress: CopyProgress | null;
   /** Question batches seen; a rejected batch coming back does not count again. */
   batch: number;
   result: JobResult | null;
@@ -32,7 +35,8 @@ export type JobAction =
   | { type: "summary"; job: Job }
   | { type: "event"; event: JobEvent }
   | { type: "interview"; reply: InterviewReply }
-  | { type: "connection"; connection: Connection };
+  | { type: "connection"; connection: Connection }
+  | { type: "restart" };
 
 export const initialJobView: JobView = {
   job: null,
@@ -41,6 +45,7 @@ export const initialJobView: JobView = {
   phases: [],
   logs: [],
   interview: null,
+  progress: null,
   batch: 0,
   result: null,
   lastEventId: 0,
@@ -53,7 +58,12 @@ export function isTerminal(view: JobView): boolean {
   return view.result !== null || terminalStates.has(view.state);
 }
 
-function withPhase(view: JobView, phase: string): JobView {
+function withPhase(view: JobView, next: string): JobView {
+  // What a copy had reached says nothing about another phase.
+  return addPhase(next && next !== view.phase ? { ...view, progress: null } : view, next);
+}
+
+function addPhase(view: JobView, phase: string): JobView {
   if (phase === "" || view.phases.includes(phase)) return { ...view, phase: phase || view.phase };
   return { ...view, phase, phases: [...view.phases, phase] };
 }
@@ -104,6 +114,8 @@ export function jobReducer(view: JobView, action: JobAction): JobView {
       return withReply(view, action.reply);
     case "connection":
       return { ...view, connection: action.connection };
+    case "restart":
+      return { ...initialJobView, job: view.job };
     case "event": {
       const { event } = action;
       // A reconnect replays after Last-Event-ID; never apply an event twice.
@@ -124,6 +136,8 @@ export function jobReducer(view: JobView, action: JobAction): JobView {
           return { ...seen, logs: [...seen.logs, { id: event.id, text: event.data.text }] };
         case "interview":
           return withReply(seen, event.data);
+        case "progress":
+          return { ...seen, progress: event.data };
         case "result":
           return {
             ...seen,
@@ -157,6 +171,7 @@ function decodeKnown(type: string, eventId: number, data: string): JobEvent {
   switch (type) {
     case "state":
     case "log":
+    case "progress":
     case "result":
       return { id: eventId, type, data: JSON.parse(data) } as JobEvent;
     case "interview":

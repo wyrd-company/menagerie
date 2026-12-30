@@ -125,6 +125,9 @@ func run(args []string, socket string, stdout, stderr io.Writer) int {
 	var r refusal
 	_ = json.Unmarshal(data, &r)
 	switch kind := r.Error.Kind; {
+	case res.StatusCode == http.StatusConflict && kind == "workspace-moving":
+		fmt.Fprintln(stderr, "workspace-commit: the workspace is being moved to another host; retry when it has moved")
+		return exitRetry
 	case res.StatusCode == http.StatusConflict:
 		fmt.Fprintf(stderr, "workspace-commit: the workspace is busy with job %s; retry when it has ended\n", r.Error.ActiveJobID)
 		return exitRetry

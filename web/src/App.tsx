@@ -3,6 +3,7 @@ import { getVersion } from "./api/client.ts";
 import { paths, useRoute } from "./router.ts";
 import { CreateWorkspace } from "./screens/CreateWorkspace.tsx";
 import { ChangeAnswers } from "./screens/ChangeAnswers.tsx";
+import { MoveWorkspace } from "./screens/MoveWorkspace.tsx";
 import { UpgradeWorkspace } from "./screens/UpgradeWorkspace.tsx";
 import { PoliciesScreen } from "./screens/Policies.tsx";
 import { TemplatesScreen } from "./screens/Templates.tsx";
@@ -22,6 +23,7 @@ const titles = {
   create: "New workspace",
   upgrade: "Upgrade",
   answers: "Change answers",
+  move: "Move",
   missing: "Not found",
 };
 
@@ -110,6 +112,14 @@ export function App() {
         ) : null}
         {route.screen === "answers" ? (
           <ChangeAnswers key={route.workspace} workspace={route.workspace} jobId={route.jobId} />
+        ) : null}
+        {route.screen === "move" ? (
+          <MoveWorkspace
+            key={route.workspace}
+            workspace={route.workspace}
+            jobId={route.jobId}
+            hosts={hosts}
+          />
         ) : null}
         {route.screen === "missing" ? (
           <section className="screen">

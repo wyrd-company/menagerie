@@ -45,9 +45,6 @@
     "local-env": [
       "workspace-root"
     ],
-    "job-limits": [
-      "workspace-root"
-    ],
     "workspace-socket": [
       "workspace-root"
     ],
@@ -294,11 +291,11 @@
     "job-limits": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Limits on a job's running time. Time waiting for answers does not count. A job past a limit is cancelled and fails as timed-out. Absent, no job has a limit.",
+      "description": "Limits on a job's running time. Time waiting for answers does not count. A job past a limit is cancelled and fails as timed-out. Absent, no job has a limit. The controller reads operations.move alone, and an agent all the others.",
       "properties": {
         "default": {
           "$ref": "#/$defs/duration",
-          "description": "Limit of every operation without its own."
+          "description": "Limit of every operation without its own but move."
         },
         "operations": {
           "type": "object",
@@ -340,6 +337,10 @@
             },
             "remove-copy": {
               "$ref": "#/$defs/duration"
+            },
+            "move": {
+              "$ref": "#/$defs/duration",
+              "description": "Limit of a move until the other host has the workspace. The controller reads it. Absent, a move has no limit, whatever default is."
             }
           }
         },

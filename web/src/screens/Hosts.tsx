@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { ApiError, approveHost, listJobs, rejectHost, removeHost } from "../api/client.ts";
 import type { Host, Hosts, Job, PendingHost } from "../api/types.ts";
 import { paths } from "../router.ts";
+import { Copy } from "../ui/Copies.tsx";
 import { Link } from "../ui/Link.tsx";
 import {
   HostStatus,
@@ -456,6 +457,9 @@ function HostEntry({
   const [removing, setRemoving] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const own = host.connected && host.fingerprint === null;
+  // A host with a workspace on it cannot be removed. What moves left there stays.
+  const holds = host.workspaces.length > 0;
+  const left = [...host.nameTaken, ...host.copies.map((copy) => copy.workspace)];
   const removingId = `remove:${host.name}`;
 
   async function remove(trigger: HTMLButtonElement) {
@@ -553,6 +557,26 @@ function HostEntry({
         {host.takeover?.state === "done" ? (
           <TakeoverReport key={`report:${host.takeover.offerId}`} takeover={host.takeover} />
         ) : null}
+        {host.copies.length ? (
+          <div className="host-copies">
+            <h4 className="copies-title">Copies left by moves</h4>
+            <ul className="copies" aria-label={`Copies on ${host.name}`}>
+              {host.copies.map((copy) => (
+                <Copy
+                  key={copy.workspace}
+                  workspace={copy.workspace}
+                  host={{ name: host.name, host }}
+                  copy={copy}
+                  where="workspace"
+                  holder={
+                    hosts.find((candidate) => candidate.workspaces.includes(copy.workspace))
+                      ?.name ?? null
+                  }
+                />
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {removing ? (
           <div className="notice notice-warn" role="group" aria-label={`Remove ${host.name}`}>
             {host.takeover?.state === "waiting" ? (
@@ -560,11 +584,11 @@ function HostEntry({
             ) : (
               <p>Menagerie forgets this host and its key. To connect it again, approve its key.</p>
             )}
-            {host.nameTaken.length ? (
+            {left.length ? (
               <p>
-                {host.nameTaken.length === 1
-                  ? `The folder ${host.nameTaken[0]} stays`
-                  : `The folders ${host.nameTaken.join(", ")} stay`}{" "}
+                {left.length === 1
+                  ? `The folder ${left[0]} stays`
+                  : `The folders ${left.join(", ")} stay`}{" "}
                 on {host.name}. After you remove this host, Menagerie can no longer back up or
                 delete the files there.
               </p>
@@ -594,7 +618,7 @@ function HostEntry({
             </div>
           </div>
         ) : null}
-        {!own && host.workspaces.length > 0 ? (
+        {!own && holds ? (
           <p id={`remove-${host.name}-help`}>
             Delete this host’s workspaces before removing the host.
           </p>
@@ -609,8 +633,8 @@ function HostEntry({
         {!own && !removing ? (
           <button
             type="button"
-            disabled={host.workspaces.length > 0 || working !== null}
-            aria-describedby={host.workspaces.length ? `remove-${host.name}-help` : undefined}
+            disabled={holds || working !== null}
+            aria-describedby={holds ? `remove-${host.name}-help` : undefined}
             onClick={() => setRemoving(true)}
           >
             Remove host

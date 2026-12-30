@@ -10,6 +10,7 @@ The workspace service serves this React and TypeScript app and owns every route 
 | `/hosts`                           | See each host, approve pending keys, set up new hosts, and review takeovers.                                                                  |
 | `/create`                          | Choose the host when there is more than one, choose a template and a backup repository, name the workspace, and answer the interview.         |
 | `/workspaces/{name}/upgrade`       | Choose the template version, then answer its interview.                                                                                       |
+| `/workspaces/{name}/move`          | Choose another host, read the plan, choose volumes, then follow the move.                                                                     |
 | A workspace route with `?job={id}` | Follow that job's events.                                                                                                                     |
 
 ## Contracts

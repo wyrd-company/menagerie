@@ -4,7 +4,8 @@
 //   references: [configuration, job-without-timeout-blocks-workspace]
 // ---
 
-// Package alerts tells a webhook about failed and long-running jobs. Each
+// Package alerts tells a webhook about failed and long-running jobs, and about workspaces that
+// have moved to another host. Each
 // alert is one JSON POST with one attempt and a time limit. Alerts wait in
 // one queue and are posted one at a time, in the order they were sent, by
 // a background sender, so an alert never delays or fails a job and a
@@ -38,6 +39,8 @@ const QueueSize = 64
 const (
 	EventJobFailed      = "job-failed"
 	EventJobLongRunning = "job-long-running"
+	// EventWorkspaceMoved says that another host has a workspace now.
+	EventWorkspaceMoved = "workspace-moved"
 )
 
 // Payload is the JSON body of an alert.
@@ -51,6 +54,9 @@ type Payload struct {
 	State     jobs.State  `json:"state"`
 	Error     *jobs.Error `json:"error"`
 	Console   string      `json:"console"`
+	// From and To are the hosts of a workspace-moved, and "" of every other event.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
 }
 
 // Options configure a Webhook.
@@ -149,6 +155,12 @@ func (w *Webhook) JobLongRunning(host string, s jobs.Snapshot, attempted func(co
 	w.send(EventJobLongRunning, host, s, attempted)
 }
 
+// WorkspaceMoved sends a workspace-moved alert of a move, as JobFailed does. host is the one that
+// has the workspace now.
+func (w *Webhook) WorkspaceMoved(host string, s jobs.Snapshot, attempted func(context.Context)) {
+	w.send(EventWorkspaceMoved, host, s, attempted)
+}
+
 // Close stops new alerts and waits, up to the delivery time limit, for the
 // queued ones to be delivered and for each attempt to be recorded. Those still
 // queued then are dropped.
@@ -188,7 +200,7 @@ func (w *Webhook) run() {
 }
 
 func (w *Webhook) send(event, host string, s jobs.Snapshot, attempted func(context.Context)) {
-	body, err := json.Marshal(Payload{
+	payload := Payload{
 		Event:     event,
 		JobID:     s.JobID,
 		Workspace: s.Workspace,
@@ -198,7 +210,11 @@ func (w *Webhook) send(event, host string, s jobs.Snapshot, attempted func(conte
 		State:     s.State,
 		Error:     s.Error,
 		Console:   ConsoleURL(w.origin, s),
-	})
+	}
+	if event == EventWorkspaceMoved && s.Move != nil {
+		payload.From, payload.To = s.Move.From, s.Move.To
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		w.logf("menagerie: %s alert for job %s: %v", event, s.JobID, err)
 		return

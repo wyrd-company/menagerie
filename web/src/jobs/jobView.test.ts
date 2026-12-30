@@ -30,6 +30,7 @@ const job: Job = {
   error: null,
   deadline: null,
   limit: { seconds: 7200, scope: "job" },
+  move: null,
 };
 
 describe("jobReducer", () => {
@@ -113,6 +114,26 @@ describe("jobReducer", () => {
     expect(jobReducer(view, { type: "event", event: decoded }).interview).toBe(view.interview);
   });
 
+  it("keeps the progress of a copy until another phase begins", () => {
+    const state = (phase: string): [string, string] => [
+      "state",
+      `{"state":"running","phase":"${phase}","deadline":null,"limit":null}`,
+    ];
+    const progress: [string, string] = ["progress", '{"bytes":5,"percent":50}'];
+    const copying = fold([state("copy"), progress]);
+    expect(copying.progress).toEqual({ bytes: 5, percent: 50 });
+    expect(copying.logs).toEqual([]);
+    const again = fold([state("copy"), progress, state("copy")]);
+    expect(again.progress).toEqual({ bytes: 5, percent: 50 });
+    const started = fold([state("copy"), progress, state("start")]);
+    expect(started.progress).toBeNull();
+  });
+
+  it("starts over when the job's history does", () => {
+    const view = fold([["log", '{"text":"old"}']]);
+    expect(jobReducer({ ...view, job }, { type: "restart" })).toEqual({ ...initialJobView, job });
+  });
+
   it("ends at the result event", () => {
     const view = fold([
       ["result", '{"state":"failed","error":{"kind":"initialize-command","message":"exit 3"}}'],
@@ -122,7 +143,7 @@ describe("jobReducer", () => {
   });
 
   it("shows unknown events as log lines", () => {
-    expect(fold([["progress", '{"n":1}']]).logs).toEqual([{ id: 1, text: '[progress] {"n":1}' }]);
+    expect(fold([["notice", '{"n":1}']]).logs).toEqual([{ id: 1, text: '[notice] {"n":1}' }]);
   });
 });
 

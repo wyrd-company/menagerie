@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/alerts"
 	"github.com/wyrd-company/menagerie/backend/internal/config"
 	"github.com/wyrd-company/menagerie/backend/internal/controller"
@@ -163,7 +164,7 @@ func TestTheConfigurationReachesTheRoles(t *testing.T) {
 		OIDC: config.OIDC{RedirectURL: "https://menagerie.example.test/auth/callback"},
 		JobLimits: &config.JobLimits{
 			Default:    "2h",
-			Operations: config.OperationLimits{Rebuild: "1h", Upgrade: "30m"},
+			Operations: config.OperationLimits{Rebuild: "1h", Upgrade: "30m", Move: "6h"},
 			Phases:     map[string]config.Duration{"build": "45m"},
 		},
 		Alerts: &config.Alerts{Webhook: config.WebhookURL(hook), LongRunning: "45m"},
@@ -174,7 +175,16 @@ func TestTheConfigurationReachesTheRoles(t *testing.T) {
 	}
 	t.Cleanup(webhook.Close)
 	l := jobLimits(cfg)
-	if l.Default != 2*time.Hour || len(l.Operations) != 2 || l.Operations["rebuild"] != time.Hour || l.Operations["upgrade"] != 30*time.Minute ||
+	for _, step := range agentprotocol.MoveSteps {
+		// No default is left for a step of a move.
+		if limit, has := l.Operations[step]; !has || limit != 0 {
+			t.Errorf("%s has the limit %v", step, limit)
+		}
+	}
+	if opts := controllerOptions(cfg, nil, webhook); opts.MoveLimit != 6*time.Hour {
+		t.Errorf("a move has the limit %v", opts.MoveLimit)
+	}
+	if l.Default != 2*time.Hour || len(l.Operations) != 3+len(agentprotocol.MoveSteps) || l.Operations["rebuild"] != time.Hour || l.Operations["upgrade"] != 30*time.Minute ||
 		len(l.Phases) != 1 || l.Phases["build"] != 45*time.Minute {
 		t.Fatalf("limits %+v", l)
 	}

@@ -90,30 +90,47 @@ func waits(host string) error {
 	return &agentprotocol.Error{Kind: KindTakeoverWaiting, Message: fmt.Sprintf("host %s was a Menagerie of its own, and what it had has not been taken over yet; the list of hosts says what that waits for", host)}
 }
 
-// Copy is the workspace whose name a folder of a host has, which is on another host. Its error is
-// an *agentprotocol.Error of KindUnknownCopy when the host has last reported no folder of that
-// name, or the name is not that of another host's workspace.
-func Copy(tx *store.Tx, host, name string) (holder string, err error) {
+// Copy is a folder of a host that is none of its workspaces: what a move left there, with its
+// volumes, or a folder whose name a workspace of another host has. holder is the workspace that has
+// the name, by its ID, and a new ID when none has. Its error is an *agentprotocol.Error: of
+// KindUnknownCopy when the host has last reported no such folder, and of KindWorkspaceMoving while
+// the host has a part in a move of that name.
+func Copy(tx *store.Tx, host, name string) (holder string, volumes []string, err error) {
+	moves, err := tx.MovesOn(host)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, m := range moves {
+		if m.Workspace == name {
+			return "", nil, isMoving(m)
+		}
+	}
 	report, found, err := tx.Report(host, name)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	on, err := tx.Host(name)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if !found || !report.HasFolder() || on == "" || on == host {
-		return "", &agentprotocol.Error{Kind: KindUnknownCopy, Message: fmt.Sprintf("host %s has no folder %s whose name a workspace on another host has", host, name)}
+	switch isCopy := found && report.Copy != nil; {
+	case !found || !report.HasFolder() || on == host || !isCopy && (on == "" || report.HeldFor != ""):
+		return "", nil, &agentprotocol.Error{Kind: KindUnknownCopy, Message: fmt.Sprintf("host %s has no folder %s that a move left, or whose name a workspace on another host has", host, name)}
+	case isCopy:
+		volumes = report.Copy.Volumes
 	}
-	return tx.WorkspaceID(name)
+	if holder, err = tx.WorkspaceID(name); holder == "" {
+		holder = agentprotocol.NewID()
+	}
+	return holder, append([]string{}, volumes...), err
 }
 
 // KindUnknownCopy refuses to remove a folder that is no copy.
 const KindUnknownCopy = "unknown-copy"
 
-func isUnknownCopy(err error) bool {
+func isNoCopy(err error) bool {
 	var refused *agentprotocol.Error
-	return errors.As(err, &refused) && refused.Kind == KindUnknownCopy
+	return errors.As(err, &refused)
 }
 
 // HostTakeover is the last offer of a host as managers see it.

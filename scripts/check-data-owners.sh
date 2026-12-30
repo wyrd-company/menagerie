@@ -15,7 +15,7 @@ BEGIN {
 	base = "github.com/wyrd-company/menagerie/backend/internal/"
 	# Who can depend on the data of the controller, and on that of the agent.
 	split("api backuprepos controller registry store", of); for (i in of) controller[of[i]] = 1
-	split("agent agentstore commits provisioning workflows workspacesocket", of); for (i in of) agent[of[i]] = 1
+	split("agent agentstore commits moves provisioning workflows workspacesocket", of); for (i in of) agent[of[i]] = 1
 	# The first start divides the database of an earlier release, and a test connects both.
 	split("firststart controller/controllertest", of); for (i in of) controller[of[i]] = agent[of[i]] = 1
 }

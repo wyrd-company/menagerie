@@ -67,6 +67,7 @@ func (s *Server) routes() []struct {
 		{Route{http.MethodGet, "/api/version"}, s.version},
 		{Route{http.MethodGet, "/api/workspaces"}, s.listWorkspaces},
 		{Route{http.MethodPost, "/api/workspaces/{name}/t3-code-pairing-tokens"}, s.mintPairingToken},
+		{Route{http.MethodPost, "/api/workspaces/{name}/move-plans"}, s.planMove},
 		{Route{http.MethodGet, "/api/policies"}, s.listPolicies},
 		{Route{http.MethodPut, "/api/policies/settings"}, s.savePolicySettings},
 		{Route{http.MethodPut, "/api/workspaces/{name}/policies"}, s.saveWorkspacePolicies},
@@ -94,6 +95,7 @@ func (s *Server) routes() []struct {
 		{Route{http.MethodGet, "/api/jobs/{id}/events"}, s.jobEvents},
 		{Route{http.MethodPost, "/api/jobs/{id}/answers"}, s.answerJob},
 		{Route{http.MethodPost, "/api/jobs/{id}/cancel"}, s.cancelJob},
+		{Route{http.MethodPost, "/api/jobs/{id}/destination-off"}, s.destinationOff},
 	}
 }
 
@@ -214,6 +216,8 @@ type workspaceRow struct {
 	State        string     `json:"state"`
 	ContainerID  *string    `json:"containerId"`
 	ActiveJob    *activeJob `json:"activeJob"`
+	// Copies are what moves left of the name on other hosts.
+	Copies []workspaceCopy `json:"copies"`
 }
 
 // errDockerUnavailable says that a host's Docker Engine does not answer its agent, so that
@@ -343,6 +347,9 @@ func rowOf(tx *store.Tx, name string, settings store.PolicySettings, hosts map[s
 	if report.FailedRevision != nil && *report.FailedRevision == selection.Revision {
 		row.ApplyFailure = report.Failure
 	}
+	if row.Copies, err = copiesOf(tx, name); err != nil {
+		return row, false, err
+	}
 	return row, true, nil
 }
 
@@ -400,8 +407,12 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, &RequestError{400, "invalid-request", "backupRepositoryId is only accepted for create and move-backup."})
 		return
 	}
-	if req.Host != "" && req.Operation != agentprotocol.OperationCreate && req.Operation != agentprotocol.OperationRemoveCopy {
-		s.writeRequestError(w, &RequestError{400, "invalid-request", "host is only accepted for create and remove-copy."})
+	if req.Host != "" && req.Operation != agentprotocol.OperationCreate && req.Operation != agentprotocol.OperationRemoveCopy && req.Operation != controller.OperationMove {
+		s.writeRequestError(w, &RequestError{400, "invalid-request", "host is only accepted for create, move and remove-copy."})
+		return
+	}
+	if req.Volumes != nil && req.Operation != controller.OperationMove {
+		s.writeRequestError(w, &RequestError{400, "invalid-request", "volumes is only accepted for move."})
 		return
 	}
 	if req.Host != "" && req.Operation == agentprotocol.OperationRemoveCopy {
@@ -434,11 +445,17 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request) {
 		}
 		asked.allowed = allowed
 	}
-	if _, ok := operations[req.Operation]; !ok {
+	if _, ok := operations[req.Operation]; !ok && req.Operation != controller.OperationMove {
 		writeError(w, http.StatusBadRequest, apiError{Kind: "unknown-operation", Message: "operation " + quote(req.Operation) + " is not available"})
 		return
 	}
-	job, err := s.start(r.Context(), asked)
+	var job *controller.Job
+	var err error
+	if req.Operation == controller.OperationMove {
+		job, err = s.moveJob(r, req)
+	} else {
+		job, err = s.start(r.Context(), asked)
+	}
 	if err != nil {
 		s.writeRequestError(w, err)
 		return

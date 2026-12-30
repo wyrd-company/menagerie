@@ -107,7 +107,7 @@ Menagerie requires Wyrwood `0.7.1` or later for `binding-change` policy updates 
 
 ## Configure job time limits and webhook alerts
 
-Set `job-limits` on each workspace host to cancel jobs that run past a duration. Time spent waiting for interview answers does not count.
+Set `job-limits` on each workspace host to cancel jobs that run past a duration. Time spent waiting for interview answers does not count. A [move of a workspace](move-workspaces.md) runs on two hosts, so the controller limits it: set `job-limits.operations.move` in the controller's configuration. Without it a move has no limit, whatever `default` is.
 
 ```yaml
 job-limits:
@@ -119,7 +119,7 @@ job-limits:
     build: 45m
 ```
 
-Set `alerts` on the controller to send JSON POST notifications for failed or long-running jobs across all hosts.
+Set `alerts` on the controller to send JSON POST notifications for failed or long-running jobs across all hosts, and for each workspace that has moved to another host.
 
 ```yaml
 alerts:
@@ -127,7 +127,7 @@ alerts:
   long-running: 45m
 ```
 
-Each alert posts JSON with `event` (`job-failed` or `job-long-running`), `jobId`, `workspace`, `host` (the workspace host's name), `operation`, `phase`, `state`, `error`, and `console` (linking to the job console at the origin of `oidc.redirect-url`). Menagerie attempts delivery once with a 10-second timeout, refuses redirects, buffers up to 64 alerts in order, and never logs the webhook URL.
+Each alert posts JSON with `event` (`job-failed`, `job-long-running` or `workspace-moved`, which also has the hosts as `from` and `to`), `jobId`, `workspace`, `host` (the workspace host's name), `operation`, `phase`, `state`, `error`, and `console` (linking to the job console at the origin of `oidc.redirect-url`). Menagerie attempts delivery once with a 10-second timeout, refuses redirects, buffers up to 64 alerts in order, and never logs the webhook URL.
 
 ## Configure automatic commits and workspace sockets
 

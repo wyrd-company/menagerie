@@ -234,14 +234,15 @@ func (j *Job) timeOutLocked(now time.Time, first due) {
 // outcomeLocked chooses how the job ends from its runner's error. A job
 // timed out before it ends fails as timed-out whatever its runner
 // returned. One whose final step has begun does not time out (Run.Final).
-// One that was stopped fails for that, unless its runner has done its work.
+// One that was stopped fails for that, and one that was cancelled has ended, unless its runner has
+// done its work.
 func (j *Job) outcomeLocked(err error) (State, *Error) {
 	switch {
 	case j.timedOut != nil:
 		return Failed, j.timedOut
 	case err != nil && j.stopped != nil:
 		return Failed, j.stopped
-	case errors.Is(err, ErrEnded):
+	case errors.Is(err, ErrEnded), err != nil && j.cancelled:
 		return Ended, nil
 	case err != nil:
 		return Failed, toError(err)

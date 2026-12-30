@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -74,7 +75,7 @@ func TestOpenAPIEnumsAgreeWithCode(t *testing.T) {
 	doc := loadOpenAPI(t)
 	schemas := doc.Components.Schemas
 	// The agent's packages serve the operations, and their own tests check it.
-	ops := slices.Collect(maps.Keys(operations))
+	ops := append(slices.Collect(maps.Keys(operations)), controller.OperationMove)
 	if a, b := joinSorted(schemas["JobRequest"].Properties["operation"].Enum), joinSorted(ops); a != b {
 		t.Errorf("operations documented %q served %q", a, b)
 	}
@@ -123,6 +124,12 @@ func TestOpenAPIJobAgreesWithTheSnapshot(t *testing.T) {
 // validateOpenAPIResponse checks the body of a real handler against its documented schema.
 func validateOpenAPIResponse(t *testing.T, route string, body []byte) {
 	t.Helper()
+	validateOpenAPIAnswer(t, "get", route, 200, body)
+}
+
+// validateOpenAPIAnswer is validateOpenAPIResponse for any method and status.
+func validateOpenAPIAnswer(t *testing.T, method, route string, status int, body []byte) {
+	t.Helper()
 	data, err := os.ReadFile("../../../docs/specifications/workspace-api.openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +143,7 @@ func validateOpenAPIResponse(t *testing.T, route string, body []byte) {
 	if err := compiler.AddResource("openapi", document); err != nil {
 		t.Fatal(err)
 	}
-	schema, err := compiler.Compile("openapi#/paths/" + strings.ReplaceAll(route, "/", "~1") + "/get/responses/200/content/application~1json/schema")
+	schema, err := compiler.Compile("openapi#/paths/" + strings.ReplaceAll(route, "/", "~1") + "/" + method + "/responses/" + strconv.Itoa(status) + "/content/application~1json/schema")
 	if err != nil {
 		t.Fatal(err)
 	}

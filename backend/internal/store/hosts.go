@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/wyrd-company/menagerie/backend/internal/applied"
 )
@@ -160,7 +161,25 @@ type Report struct {
 	// not have its selection.
 	Binding  *Binding `json:"binding,omitempty"`
 	Removing bool     `json:"removing,omitempty"`
-	HeldFor  string   `json:"heldFor,omitempty"`
+	// HeldFor is the move for which its source holds the workspace.
+	HeldFor string `json:"heldFor,omitempty"`
+	// Copy says that the folder is what a move left or is making, and no workspace.
+	Copy *Copy `json:"copy,omitempty"`
+}
+
+// The states of a Copy.
+const (
+	CopyOld        = "old"
+	CopyIncomplete = "incomplete"
+)
+
+// Copy is a folder that a move left on its source, or that it has on its destination until that
+// has the workspace.
+type Copy struct {
+	State   string    `json:"state"`
+	Bytes   int64     `json:"bytes"`
+	Volumes []string  `json:"volumes"`
+	At      time.Time `json:"at"`
 }
 
 // Binding is what a workspace's binding holds.
@@ -237,7 +256,8 @@ func (t *Tx) RemoveReport(host, workspace string) error {
 }
 
 // NamesTaken lists the folders of a host whose name a workspace of another host has, in
-// name order. They are left as they are.
+// name order. They are left as they are. What a move left there, and what its source still holds,
+// is none.
 func (t *Tx) NamesTaken(host string) (names []string, err error) {
 	reports, err := t.ReportsBy(host)
 	if err != nil {
@@ -248,11 +268,39 @@ func (t *Tx) NamesTaken(host string) (names []string, err error) {
 		if err != nil {
 			return nil, err
 		}
-		if r.HasFolder() && on != "" && on != host {
+		if r.HasFolder() && r.Copy == nil && r.HeldFor == "" && on != "" && on != host {
 			names = append(names, r.Workspace)
 		}
 	}
 	return names, nil
+}
+
+// CopiesOn lists what moves have on a host that is not the workspace itself, in the order of the
+// names.
+func (t *Tx) CopiesOn(host string) ([]HostReport, error) { return t.copies(`host = ?`, host) }
+
+// CopiesOf lists them for the name of a workspace, in the order of the hosts' names.
+func (t *Tx) CopiesOf(workspace string) ([]HostReport, error) {
+	return t.copies(`workspace = ?`, workspace)
+}
+
+// copies leaves out what a host that has the workspace since says of it still.
+func (t *Tx) copies(which string, args ...any) (copies []HostReport, err error) {
+	reports, err := t.reports(which, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range reports {
+		if r.Copy == nil {
+			continue
+		}
+		if on, err := t.Host(r.Workspace); err != nil {
+			return nil, err
+		} else if on != r.Host {
+			copies = append(copies, r)
+		}
+	}
+	return copies, nil
 }
 
 // JobRecord is what became of a job's request to record another backup repository.

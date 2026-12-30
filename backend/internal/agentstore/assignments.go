@@ -74,11 +74,18 @@ func (t *Tx) assign(revision int64, assignments []agentprotocol.Assignment, proc
 		if _, err := t.exec(`INSERT INTO assignments (workspace, workspace_id, role, document) VALUES (?, ?, ?, ?)`, a.Workspace, a.WorkspaceID, a.Role, raw); err != nil {
 			return stored, nil, err
 		}
+		copied := false
+		if a.Role != agentprotocol.RoleCreating {
+			// No folder that is there is one that is being created.
+			if copied, err = t.become(a.Workspace); err != nil {
+				return stored, nil, err
+			}
+		}
 		taken, err := t.Take(a.Workspace, a.WorkspaceID, a.Role)
 		if err != nil {
 			return stored, nil, err
 		}
-		if taken || before[a.Workspace] != a.WorkspaceID {
+		if copied || taken || before[a.Workspace] != a.WorkspaceID {
 			added = append(added, a.Workspace)
 		}
 	}

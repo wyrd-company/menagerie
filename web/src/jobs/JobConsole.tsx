@@ -1,15 +1,18 @@
 import { hostErrorMessage } from "../hosts/hostErrors.ts";
-import { useEffect, useRef, useState } from "react";
-import type { ApplyReply } from "../api/types.ts";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ApplyReply, JobMove } from "../api/types.ts";
 import { own } from "../own.ts";
 import { StatusBadge } from "../ui/StatusBadge.tsx";
 import { JobClock } from "./JobClock.tsx";
 import { isTerminal, type JobView } from "./jobView.ts";
+import { movePhaseLabel } from "./movePhases.ts";
 
 interface Props {
   view: JobView;
   onReconnect: () => void;
   heading?: string;
+  /** What the job's operation shows under its title while it runs. */
+  children?: ReactNode;
 }
 
 const operationVerb: Record<string, string> = {
@@ -23,11 +26,12 @@ const operationVerb: Record<string, string> = {
   "apply-branch": "Apply branch to",
   delete: "Delete",
   "move-backup": "Move the backups of",
+  move: "Move",
   "remove-copy": "Remove copy of",
 };
 
 /** Live phases, log lines and the outcome of one job. */
-export function JobConsole({ view, onReconnect, heading }: Props) {
+export function JobConsole({ view, onReconnect, heading, children }: Props) {
   const { job } = view;
   const logRef = useRef<HTMLOListElement>(null);
   const [follow, setFollow] = useState(true);
@@ -56,6 +60,8 @@ export function JobConsole({ view, onReconnect, heading }: Props) {
 
       <JobClock view={view} />
 
+      {children}
+
       {phases.length > 0 ? (
         <ol className="phase-rail" aria-label="Phases">
           {phases.map((phase) => {
@@ -66,7 +72,7 @@ export function JobConsole({ view, onReconnect, heading }: Props) {
                 className={current ? "is-current" : "is-done"}
                 aria-current={current ? "step" : undefined}
               >
-                {phase}
+                {job?.operation === "move" ? movePhaseLabel(phase, job.move) : phase}
               </li>
             );
           })}
@@ -110,11 +116,17 @@ export function JobConsole({ view, onReconnect, heading }: Props) {
 
       {terminal ? (
         <div className={`outcome outcome-${view.state}`} role="status">
-          {view.state === "succeeded" ? <p className="outcome-title">Completed.</p> : null}
-          {view.state === "ended" ? (
-            <p className="outcome-title">The interview ended. Nothing was written.</p>
-          ) : null}
-          {view.state === "failed" ? <p className="outcome-title">Failed.</p> : null}
+          {job?.move ? (
+            <MoveOutcome state={view.state} workspace={job.workspace} move={job.move} />
+          ) : (
+            <>
+              {view.state === "succeeded" ? <p className="outcome-title">Completed.</p> : null}
+              {view.state === "ended" ? (
+                <p className="outcome-title">The interview ended. Nothing was written.</p>
+              ) : null}
+              {view.state === "failed" ? <p className="outcome-title">Failed.</p> : null}
+            </>
+          )}
           {error ? (
             <p className="outcome-error">
               {hostErrorMessage(error.kind) ?? (
@@ -128,6 +140,42 @@ export function JobConsole({ view, onReconnect, heading }: Props) {
         </div>
       ) : null}
     </section>
+  );
+}
+
+function MoveOutcome({
+  state,
+  workspace,
+  move,
+}: {
+  state: string;
+  workspace: string;
+  move: JobMove;
+}) {
+  if (state === "succeeded") {
+    return (
+      <>
+        <p className="outcome-title">Completed.</p>
+        <p>
+          {workspace} is now on {move.to}. The old copy stays on {move.from} until you remove it.
+        </p>
+      </>
+    );
+  }
+  if (state === "ended") {
+    return (
+      <p className="outcome-title">
+        The move was cancelled. {workspace} is where it was, on {move.from}.
+      </p>
+    );
+  }
+  return (
+    <>
+      <p className="outcome-title">Failed.</p>
+      <p>
+        The move was undone. {workspace} stays on {move.from}.
+      </p>
+    </>
   );
 }
 

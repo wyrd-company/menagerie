@@ -262,6 +262,25 @@ var migrations = []string{
 	);
 	INSERT INTO job_alerts SELECT host, job, '', event FROM undivided_alerts WHERE host IN (SELECT name FROM hosts);
 	DROP TABLE undivided_alerts;`,
+	// 11: the moves of workspaces between hosts, in the order in which they were asked for. An
+	// unfinished one has no ended_at, and a workspace has at most one. state is the rest of what
+	// the controller has to know to go on with it, as JSON.
+	`CREATE TABLE moves (
+		number INTEGER PRIMARY KEY AUTOINCREMENT,
+		id TEXT NOT NULL UNIQUE CHECK (id != ''),
+		workspace TEXT NOT NULL CHECK (workspace != ''),
+		source TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+		destination TEXT NOT NULL REFERENCES hosts(name) ON UPDATE CASCADE ON DELETE CASCADE,
+		step TEXT NOT NULL CHECK (step IN ('check', 'build', 'stop', 'copy', 'start', 'switch', 'release', 'undo')),
+		state TEXT NOT NULL,
+		owes_undo INTEGER NOT NULL DEFAULT 0 CHECK (owes_undo IN (0, 1)),
+		created_at TEXT NOT NULL,
+		ended_at TEXT,
+		CHECK (source != destination)
+	);
+	CREATE UNIQUE INDEX moves_unfinished ON moves(workspace) WHERE ended_at IS NULL;
+	CREATE INDEX moves_source ON moves(source);
+	CREATE INDEX moves_destination ON moves(destination);`,
 }
 
 // undividedVersion is the last version of the schema that held the agent's data too.

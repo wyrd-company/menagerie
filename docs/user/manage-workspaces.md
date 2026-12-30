@@ -73,6 +73,10 @@ Answer the template's questions again without upgrading the workspace:
 
 The workspace keeps its template version, also when the template has a newer one. Resolve merge conflicts as [after an upgrade](manage-templates.md#upgrade-a-workspace). If the button is unavailable because the applied version is unknown, upgrade the workspace with **Ask every question again** checked.
 
+## Move a workspace to another host
+
+Choose **Move to another host** on the workspace's row. See [Move a workspace](move-workspaces.md).
+
 ## Commit from inside a workspace
 
 When `workspace-socket` is configured, run `/run/menagerie/bin/workspace-commit` inside any workspace devcontainer to stage all non-ignored changes, commit them, and push the workspace's backup branch:

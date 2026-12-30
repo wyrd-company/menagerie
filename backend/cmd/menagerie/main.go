@@ -47,6 +47,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/gitcreds"
 	"github.com/wyrd-company/menagerie/backend/internal/githubapp"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
+	"github.com/wyrd-company/menagerie/backend/internal/moves"
 	"github.com/wyrd-company/menagerie/backend/internal/openbaokv"
 	"github.com/wyrd-company/menagerie/backend/internal/provisioning"
 	"github.com/wyrd-company/menagerie/backend/internal/registry"
@@ -323,8 +324,17 @@ func startAgent(ctx context.Context, cfg *config.Config, on onHost, held *agents
 	steps := provisioning.New(provisioning.Options{Clients: clients, Runtime: provisioning.Adapt(own.runtime), Data: held})
 	records := agent.NewRecords()
 	operations, interviews := hostOperations(cfg, root, held, records, credentials, steps, commitJobs, parts.hooks, parts.images)
+	moved := moves.New(moves.Options{
+		Root: root, Data: held, Runtime: own.runtime, Steps: func(a agentprotocol.Assignment) moves.Steps { return steps.For(a) },
+		Remotes: &backups.Repositories{Credentials: credentials}, Credentials: credentials,
+		Containers: parts.docker, Image: parts.images.Own, OpenCopy: records.OpenCopy,
+	})
+	for name, operation := range moved.Operations() {
+		operations[name] = operation
+	}
 	own.options = agent.Options{
-		Host: func() agentprotocol.Host { return host(cfg, root) }, HostRequests: hostRequests(cfg, root, own.runtime, clients, credentials),
+		Moves: moved,
+		Host:  func() agentprotocol.Host { return host(cfg, root) }, HostRequests: hostRequests(cfg, root, own.runtime, clients, credentials),
 		Data: held, Records: records, Containers: own.runtime.Watch, Binding: steps.Binding,
 		Jobs: manager, Operations: operations, Interviews: interviews, Logf: log.Printf,
 	}
@@ -603,6 +613,9 @@ func newCommits(root *workspace.Root, held *agentstore.Store, repositories *back
 		if _, err := held.See(ctx, root); err != nil {
 			return agentprotocol.Assignment{}, err
 		}
+		if err := held.Moving(ctx, workspace); err != nil {
+			return agentprotocol.Assignment{}, err
+		}
 		return held.BackedUp(ctx, workspace)
 	}
 	return commits.New(commits.Options{Root: root, Assigned: assigned, Jobs: manager,
@@ -751,6 +764,10 @@ func jobLimits(cfg *config.Config) jobs.Limits {
 		if d != "" {
 			limits.Operations[name] = d.Value()
 		}
+	}
+	// The controller limits a move as a whole. Its steps have the limits of their phases.
+	for _, step := range agentprotocol.MoveSteps {
+		limits.Operations[step] = 0
 	}
 	for name, d := range l.Phases {
 		limits.Phases[name] = d.Value()

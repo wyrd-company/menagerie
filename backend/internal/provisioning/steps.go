@@ -74,6 +74,8 @@ type Runtime interface {
 	NamedVolumes(ctx context.Context, folder string, p devcontainer.Progress) ([]string, error)
 	RemoveContainers(ctx context.Context, folder string, p devcontainer.Progress) error
 	RemoveFolder(ctx context.Context, folder string, p devcontainer.Progress, emptied func() error) error
+	RemoveSocket(folder string) error
+	RemoveVolume(ctx context.Context, name, made string) (why string, err error)
 }
 
 // BringUp is one start or rebuild as separate steps. *devcontainer.BringUp
@@ -208,6 +210,9 @@ func (s *Steps) Create(ctx context.Context, folder string, p devcontainer.Progre
 type bringKind struct {
 	rebuild bool
 	save    func(context.Context) error
+	// created, when set, runs once the containers are there and before any is started. The start
+	// is then that of a move, on a host that had none of them.
+	created func(context.Context) error
 	// unread is why the definition cannot be read. The job then starts nothing: a
 	// definition that cannot be read declares nothing that a job may act on, and a later look
 	// at it could find one whose names and keys would be taken for retired.
@@ -322,6 +327,22 @@ func (s *Steps) plain(ctx context.Context, folder string, p devcontainer.Progres
 			kind.rebuild = true
 		}
 	}
+	if kind.created != nil {
+		bringUp, err := s.opts.Runtime.BeginStart(folder, p)
+		if err != nil {
+			return err
+		}
+		if err := bringUp.Build(ctx); err != nil {
+			return err
+		}
+		if _, err := bringUp.Create(ctx); err != nil {
+			return err
+		}
+		if err := kind.created(ctx); err != nil {
+			return err
+		}
+		return bringUp.Up(ctx)
+	}
 	if kind.rebuild {
 		return s.opts.Runtime.Rebuild(ctx, folder, p)
 	}
@@ -406,6 +427,11 @@ func (s *Steps) provision(ctx context.Context, folder string, d *Declaration, p 
 	id, err := bringUp.Create(ctx)
 	if err != nil {
 		return err
+	}
+	if kind.created != nil {
+		if err := kind.created(ctx); err != nil {
+			return err
+		}
 	}
 	status, err := s.opts.Runtime.Status(ctx, folder)
 	if err != nil {

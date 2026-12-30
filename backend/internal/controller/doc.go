@@ -384,7 +384,7 @@
 // or a container name or a key that it still holds for one that has gone; another, which is
 // a folder that came there after the host had found the one of this workspace gone, and says
 // so by its ID; or unsaid, which is another folder of which the host cannot say more, because
-// Docker Engine, the folder or the workspace root does not answer.
+// Docker Engine, the folder or the workspace root does not answer, or which is the copy of a move.
 // The table says what becomes of the name and of the workspace's data. Each row is
 // decided in settle, in the transaction that records what happened, but for the first
 // four, which Tx.BeginCreate decides.
@@ -531,6 +531,30 @@
 //
 // A hello without an offer ends one that waits: the agent has other data then, as on a new
 // volume, and nothing to hand over.
+//
+// # The moves of workspaces
+//
+// A move is a job of the controller and of no agent, so nothing of the first table happens to it.
+// Its steps are jobs of its two hosts, to which all of that does, but for this: managers see none
+// of them, they raise no alert, and an agent's word of one counts only while the move waits for
+// it. A step that no move waits for any more is cancelled when its agent says that it still runs.
+// movesteps.go has the steps with what follows each, and the two rules that keep a workspace from
+// running on two hosts.
+//
+// A move is a row of the data, and each change of it one transaction. What is to be sent is
+// recorded before it is, so a controller that starts again knows of every job that an agent may
+// have. It goes on with the one that is recorded when the agent's hello names it, and counts it as
+// lost when not. What a manager decides, that a move is cancelled or that its destination is
+// off, is in the row by the time that the manager hears of it.
+//
+// While a move is unfinished nothing that a host reports takes the workspace's data away, on
+// whichever of its hosts it is: the destination says that its folder is a copy until it has the
+// assignment that makes it the workspace. A folder that is a copy is what the table of names calls
+// unsaid, on every host and at any time, so it is never found, and has no name. Nor is a folder
+// found that a host holds for a move while another host has its workspace, or nobody has.
+//
+// The policies that are chosen for a workspace while it is moved stay queued, and are tried when
+// the move has ended, as those of a workspace that has a job.
 //
 // # The database
 //

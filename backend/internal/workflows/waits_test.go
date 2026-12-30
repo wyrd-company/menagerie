@@ -1109,3 +1109,7 @@ func TestACreateWhoseRootWentWhileItWaitedEnds(t *testing.T) {
 	}
 	w.createWorkspace(t, "alpha")
 }
+
+func (d *sampleDocker) RemoveSocket(string) error { return nil }
+
+func (d *sampleDocker) RemoveVolume(context.Context, string, string) (string, error) { return "", nil }

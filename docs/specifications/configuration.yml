@@ -105,7 +105,7 @@ description: >-
   `waiting-for-answers` does not count, and no deadline applies while a job
   waits. Interviews keep no expiry. `default` limits every operation
   without its own limit; `operations` gives `start`, `stop`, `rebuild`,
-  `create`, `upgrade`, `change-answers`, `commit`, `apply-branch`, `apply-policies`, `delete`, `move-backup` or `remove-copy` its own limit, which
+  `create`, `upgrade`, `change-answers`, `commit`, `apply-branch`, `apply-policies`, `delete`, `move-backup`, `remove-copy` or `move` its own limit, which
   replaces `default`; `phases`
   limits each stay in a phase, counted from each entry into the phase
   (an answered interview enters `interview` again), inside any operation.
@@ -115,7 +115,12 @@ description: >-
   `backup` and `switch`.
   Template hooks run inside `generate` and `apply`. A duration is positive
   whole hours, minutes and seconds in that order, such as `2h`, `45m` or
-  `1h30m`. Unknown operation and phase keys are errors, and so is a key
+  `1h30m`. The controller limits a `move`, whose steps are jobs of two hosts, and an agent limits
+  every other job, so both roles have this key, and each reads its own part of it. A `move` has no
+  limit unless `operations` gives it one: how long it takes depends on the size of the workspace, so
+  `default` does not count for it or its steps. Its limit counts from its turn, when no other move
+  has one of its hosts, until `switch`, also while it waits for a host that is away, and a move past
+  it is undone and fails as `timed-out`. Unknown operation and phase keys are errors, and so is a key
   given without a value (`rebuild:` or `default: ""`), also through an
   alias or a merge key. Absent, no job has
   a limit. The workspace API describes what a job past a limit does.
@@ -124,12 +129,13 @@ description: >-
   Optional `alerts` names a `webhook`, an http or https URL with a host,
   that receives one JSON POST for each job that ends `failed`, timed-out
   jobs included. With `long-running`, a duration, it also receives one
-  alert when a job's running time passes it. The body is
-  `{"event": "job-failed" | "job-long-running", "jobId", "workspace", "host",
+  alert when a job's running time passes it. It receives one for each move that has given a workspace
+  to another host too. The body is
+  `{"event": "job-failed" | "job-long-running" | "workspace-moved", "jobId", "workspace", "host",
   "operation", "phase", "state", "error": {"kind", "message"} | null,
-  "console"}`. The `host` is the workspace host's name. The `console` is the browser address of the job's
+  "console"}`. The `host` is the workspace host's name. A `workspace-moved` also has `from` and `to`, the two hosts, and its `host` is the new one. The `console` is the browser address of the job's
   console: the origin of `oidc.redirect-url` followed by `/?job={id}` for
-  start, stop, rebuild, commit, apply-branch, apply-policies and delete, `/create?job={id}` for create and
+  start, stop, rebuild, commit, apply-branch, apply-policies, move and delete, `/create?job={id}` for create and
   `/workspaces/{name}/upgrade?job={id}` for upgrade. Alerts wait in one
   queue of 64 and one background sender posts them in the order they were
   raised, so a job's `job-long-running` alert is posted before its

@@ -245,7 +245,7 @@ func (r *reports) first(s *agentsession.Session, names map[string]settled) {
 				}
 				if _, creating, err := tx.Creating(report.Workspace); err != nil {
 					return err
-				} else if on != host || creating || !report.HasFolder() || names[report.Workspace].discovered != "" {
+				} else if on != host || creating || !report.HasFolder() || report.Copy != nil || names[report.Workspace].discovered != "" {
 					continue
 				}
 				selection, err := tx.Selection(report.Workspace)

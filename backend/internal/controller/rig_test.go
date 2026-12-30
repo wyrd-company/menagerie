@@ -39,6 +39,8 @@ type rig struct {
 	network *controllertest.Network
 	watch   time.Duration
 	limits  jobs.Limits
+	// moveLimit is how long a move can take, 0 for ever.
+	moveLimit time.Duration
 
 	// own is the data of the agent, root where its workspaces are and records what its
 	// jobs have the controller record. They are nil in a rig of peers alone.
@@ -311,7 +313,7 @@ func (r *rig) startController() {
 	ctx, cancel := context.WithCancel(context.Background())
 	hosts, err := controller.New(ctx, controller.Options{
 		Version: "1.0.0", Data: r.data,
-		Alerts: hearing{r}, LongRunning: r.watch, Logf: r.logs,
+		Alerts: hearing{r}, LongRunning: r.watch, MoveLimit: r.moveLimit, Logf: r.logs,
 	})
 	if err != nil {
 		r.Fatal(err)
@@ -623,6 +625,10 @@ func (h hearing) JobLongRunning(host string, s jobs.Snapshot, attempted func(con
 	h.raise(h.r.webhook.JobLongRunning, host, s, attempted)
 }
 
+func (h hearing) WorkspaceMoved(host string, s jobs.Snapshot, attempted func(context.Context)) {
+	h.raise(h.r.webhook.WorkspaceMoved, host, s, attempted)
+}
+
 func (h hearing) raise(send func(string, jobs.Snapshot, func(context.Context)), host string, s jobs.Snapshot, attempted func(context.Context)) {
 	h.r.mu.Lock()
 	deaf, unrecorded := h.r.deaf, h.r.unrecorded
@@ -657,6 +663,9 @@ func (h hearing) RoundTrip(request *http.Request) (*http.Response, error) {
 			kind = a.Error.Kind
 		}
 		line = fmt.Sprintf("failed %s %s %s", a.Operation, a.Workspace, kind)
+	}
+	if a.Event == alerts.EventWorkspaceMoved {
+		line = fmt.Sprintf("moved %s from %s to %s, on %s", a.Workspace, a.From, a.To, a.Host)
 	}
 	h.r.mu.Lock()
 	h.r.heard = append(h.r.heard, line)

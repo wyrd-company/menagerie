@@ -32,7 +32,7 @@ import (
 )
 
 // Version is the protocol's version. Any change to a message changes it.
-const Version = 2
+const Version = 3
 
 // Subsystem is the SSH subsystem that carries the messages.
 const Subsystem = "menagerie-agent"

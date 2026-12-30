@@ -516,7 +516,7 @@ func TestNothingComesBeforeTheWelcome(t *testing.T) {
 	t.Parallel()
 	each(t, func(t *testing.T, over transport) {
 		c := newRig(t)
-		for _, first := range []string{`{"type":"ping"}`, `{"type":"hello"}`, `{"type":"hello","protocol":2}`, `{"type":"goodbye","reason":"replaced"}`} {
+		for _, first := range []string{`{"type":"ping"}`, `{"type":"hello"}`, `{"type":"hello","protocol":3}`, `{"type":"goodbye","reason":"replaced"}`} {
 			p := dialPeer(t, over.dial(t, c.Controller, testHost))
 			p.send(first)
 			p.expect("")
@@ -565,11 +565,11 @@ func TestAnotherVersionIsRefused(t *testing.T) {
 	each(t, func(t *testing.T, over transport) {
 		c := newRig(t)
 		p := dialPeer(t, over.dial(t, c.Controller, testHost))
-		p.send(`{"type":"hello","protocol":3,"cluster":{"members":[1]},"host":"of another form"}`)
+		p.send(`{"type":"hello","protocol":9,"cluster":{"members":[1]},"host":"of another form"}`)
 		p.expect(`{"type":"goodbye","reason":"protocol-differs"}`)
 		p.close()
 		c.expect(t)
-		if !slices.Equal(c.differs, []int{3}) {
+		if !slices.Equal(c.differs, []int{9}) {
 			t.Errorf("versions %v were refused", c.differs)
 		}
 

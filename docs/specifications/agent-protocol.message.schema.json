@@ -306,11 +306,10 @@
         },
         "role": {
           "type": "string",
-          "description": "`creating` is a workspace whose create has not ended: no folder is it but the one that the create makes. `held` is the source of a move that has switched, until `release` ends; `old-copy` is what stays there.",
+          "description": "`creating` is a workspace whose create has not ended: no folder is it but the one that the create makes. `old-copy` is only of the command of a `remove-copy`.",
           "enum": [
             "active",
             "creating",
-            "held",
             "old-copy"
           ]
         },
@@ -669,7 +668,48 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "The move for which the source of it holds the workspace, from `move-stop` until `move-release` or `move-undo` has ended."
+        },
+        "copy": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "old",
+                    "incomplete"
+                  ]
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "volumes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "at": {
+                  "$ref": "#/$defs/time"
+                }
+              },
+              "required": [
+                "at",
+                "bytes",
+                "state",
+                "volumes"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The folder is a copy that a move left or is making, and no workspace: `old` on its source after `move-release`, and `incomplete` on its destination until an assignment names the workspace. `volumes` are those that belong to it."
         }
       },
       "required": [
@@ -679,6 +719,7 @@
         "binding",
         "boundNames",
         "containerId",
+        "copy",
         "endedWorkspaceId",
         "failedRevision",
         "heldFor",
@@ -721,7 +762,7 @@
           "const": "hello"
         },
         "protocol": {
-          "const": 2
+          "const": 3
         },
         "at": {
           "$ref": "#/$defs/time"
@@ -1194,6 +1235,18 @@
                           "destination"
                         ]
                       },
+                      "volumes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "The chosen volumes, all of the move."
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "What the plan measured, which a copy that stays is shown with."
+                      },
                       "copyId": {
                         "$ref": "#/$defs/id"
                       },
@@ -1205,36 +1258,23 @@
                           {
                             "type": "null"
                           }
-                        ]
-                      },
-                      "pass": {
-                        "type": "string",
-                        "enum": [
-                          "full",
-                          "content",
-                          "compare"
-                        ]
-                      },
-                      "changedSince": {
-                        "anyOf": [
-                          {
-                            "$ref": "#/$defs/time"
-                          },
-                          {
-                            "type": "null"
-                          }
                         ],
-                        "description": "For a `content` pass, the time from which a changed file is read, or null to read every file."
+                        "description": "The volume of this copy, or null for the folder."
+                      },
+                      "checksum": {
+                        "type": "boolean",
+                        "description": "The destination has some of it already, so the content of every file is compared."
                       }
                     },
                     "required": [
-                      "changedSince",
+                      "bytes",
+                      "checksum",
                       "copyId",
-                      "pass",
                       "side",
-                      "volume"
+                      "volume",
+                      "volumes"
                     ],
-                    "description": "One pass of one side. The result event's data has `bytes`, `files` and, for `compare`, `differences`."
+                    "description": "One side of the copy of the folder or of one volume. The destination's job has `progress` events with `bytes` and `percent`."
                   }
                 }
               }
@@ -1272,16 +1312,65 @@
                 "properties": {
                   "operation": {
                     "enum": [
-                      "start",
-                      "stop",
-                      "rebuild",
-                      "apply-policies",
-                      "delete",
                       "move-build",
                       "move-stop",
                       "move-start",
                       "move-release",
                       "move-undo"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "side": {
+                        "type": "string",
+                        "enum": [
+                          "source",
+                          "destination"
+                        ]
+                      },
+                      "volumes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "The chosen volumes, all of the move."
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "What the plan measured, which a copy that stays is shown with."
+                      },
+                      "stopped": {
+                        "type": "boolean",
+                        "description": "The workspace was stopped when the move began, so `move-start` stops it again once it has shown that it works."
+                      }
+                    },
+                    "required": [
+                      "bytes",
+                      "side",
+                      "stopped",
+                      "volumes"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "enum": [
+                      "start",
+                      "stop",
+                      "rebuild",
+                      "apply-policies",
+                      "delete"
                     ]
                   }
                 }
@@ -2059,11 +2148,19 @@
         "bytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "usedBy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The running containers, none of the workspace's, that mount it. A plan that copies the volume is refused while there is one."
         }
       },
       "required": [
         "bytes",
-        "name"
+        "name",
+        "usedBy"
       ]
     },
     "needs": {
@@ -2103,6 +2200,14 @@
           "items": {
             "type": "string"
           }
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The entries of the folder."
+        },
+        "running": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -2110,7 +2215,9 @@
         "bytes",
         "containerNames",
         "externalVolumes",
+        "files",
         "networks",
+        "running",
         "volumes"
       ]
     },
@@ -2727,39 +2834,33 @@
           "const": "plan-move"
         },
         "result": {
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "needs": {
-                  "$ref": "#/$defs/needs"
-                }
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "refusals": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/error"
               },
-              "required": [
-                "needs"
-              ]
+              "description": "Every reason at once."
             },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "refusals": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/error"
-                  }
-                },
-                "freeBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                }
-              },
-              "required": [
-                "freeBytes",
-                "refusals"
-              ]
+            "needs": {
+              "$ref": "#/$defs/needs",
+              "description": "Of the source, unless a refusal says why it cannot tell."
+            },
+            "freeBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Of the destination."
+            },
+            "hasCopy": {
+              "type": "boolean",
+              "description": "Of the destination: it has the folder, or a volume to copy, from an earlier move."
             }
+          },
+          "required": [
+            "hasCopy",
+            "refusals"
           ]
         }
       },
@@ -2873,7 +2974,7 @@
   "examples": [
     {
       "type": "hello",
-      "protocol": 2,
+      "protocol": 3,
       "at": "2026-01-01T00:05:00Z",
       "host": {
         "menagerieVersion": "1.0.0",
@@ -2948,7 +3049,41 @@
           "failedRevision": null,
           "binding": null,
           "removing": false,
-          "heldFor": null
+          "heldFor": null,
+          "copy": null
+        },
+        {
+          "workspace": "moved",
+          "workspaceId": null,
+          "endedWorkspaceId": null,
+          "state": "running",
+          "containerId": "4f1d",
+          "appliedRecord": {
+            "source": "github.com/example-org/template",
+            "ref": "1.4.0",
+            "commit": "9999999999999999999999999999999999999999"
+          },
+          "boundNames": [
+            "sample"
+          ],
+          "xolotlKey": "workspaces/sample",
+          "values": {
+            "xolotl_key_name": "sample"
+          },
+          "appliedRevision": 3,
+          "applyFailure": null,
+          "failedRevision": null,
+          "binding": null,
+          "removing": false,
+          "heldFor": null,
+          "copy": {
+            "state": "old",
+            "bytes": 139536847581,
+            "volumes": [
+              "moved-data"
+            ],
+            "at": "2026-01-01T00:00:00Z"
+          }
         }
       ]
     },
@@ -2977,7 +3112,8 @@
         "failedRevision": null,
         "binding": null,
         "removing": false,
-        "heldFor": null
+        "heldFor": null,
+        "copy": null
       }
     },
     {
@@ -3008,7 +3144,8 @@
         "failedRevision": 3,
         "binding": null,
         "removing": false,
-        "heldFor": null
+        "heldFor": null,
+        "copy": null
       }
     },
     {
@@ -3043,7 +3180,8 @@
           }
         },
         "removing": false,
-        "heldFor": null
+        "heldFor": null,
+        "copy": null
       }
     },
     {
@@ -3063,7 +3201,8 @@
         "failedRevision": null,
         "binding": null,
         "removing": false,
-        "heldFor": null
+        "heldFor": null,
+        "copy": null
       }
     },
     {
@@ -3360,7 +3499,8 @@
           "volumes": [
             {
               "name": "sample-data",
-              "bytes": 4096
+              "bytes": 4096,
+              "usedBy": []
             }
           ],
           "externalVolumes": [
@@ -3371,7 +3511,9 @@
           ],
           "networks": [
             "workspaces"
-          ]
+          ],
+          "files": 1526284,
+          "running": true
         },
         "copies": [
           "sample-data"
@@ -3826,11 +3968,14 @@
           }
         },
         "parameters": {
-          "side": "source",
+          "side": "destination",
+          "volumes": [
+            "sample-data"
+          ],
+          "bytes": 139536847581,
           "copyId": "0000000000000000000000000000000c",
           "volume": null,
-          "pass": "content",
-          "changedSince": "2026-01-01T00:00:00Z"
+          "checksum": false
         },
         "moveId": "0000000000000000000000000000000b"
       }
@@ -3877,7 +4022,14 @@
             "commit": "9999999999999999999999999999999999999999"
           }
         },
-        "parameters": {},
+        "parameters": {
+          "side": "destination",
+          "volumes": [
+            "sample-data"
+          ],
+          "bytes": 139536847581,
+          "stopped": false
+        },
         "moveId": "0000000000000000000000000000000b"
       }
     },
@@ -4080,7 +4232,8 @@
             "message": "host-b does not offer the credential of backup repository Backups"
           }
         ],
-        "freeBytes": 900000000000
+        "freeBytes": 900000000000,
+        "hasCopy": false
       }
     },
     {
@@ -4106,6 +4259,7 @@
       "id": "0000000000000000000000000000000b",
       "method": "plan-move",
       "result": {
+        "refusals": [],
         "needs": {
           "bytes": 139536847581,
           "containerNames": [
@@ -4114,7 +4268,8 @@
           "volumes": [
             {
               "name": "sample-data",
-              "bytes": 4096
+              "bytes": 4096,
+              "usedBy": []
             }
           ],
           "externalVolumes": [
@@ -4125,8 +4280,11 @@
           ],
           "networks": [
             "workspaces"
-          ]
-        }
+          ],
+          "files": 1526284,
+          "running": true
+        },
+        "hasCopy": false
       }
     },
     {

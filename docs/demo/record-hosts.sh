@@ -12,6 +12,6 @@ ffmpeg -loglevel error -y -i "$video" \
   -vf "fps=5,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" \
   "$out/hosts-demo.gif"
 gifsicle -O3 --lossy=100 "$out/hosts-demo.gif" -o "$repo/docs/user/assets/hosts-demo.gif"
-for shot in hosts-add hosts-add-existing hosts-approval hosts-takeover hosts-followup hosts-remove-copy workspaces-by-host workspace-choose-host; do
+for shot in hosts-add hosts-add-existing hosts-approval hosts-takeover hosts-followup hosts-remove-copy workspaces-by-host workspace-choose-host move-plan move-running; do
   magick "$out/frames/$shot.png" -strip -colors 256 "PNG8:$repo/docs/user/assets/$shot.png"
 done

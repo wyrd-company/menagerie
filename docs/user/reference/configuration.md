@@ -28,7 +28,7 @@ The workspace service and, beside an agent, the template service read one strict
 
 - The keys decide the roles of the process, and at least one of these is required. `oidc`: The controller, which serves the interface and the API. `workspace-root`: The agent of its host, which does the work on the workspaces there. With both, one process has both roles.
 - Only with `oidc`: `listen`, `agents`, `template-versions`, `alerts`.
-- Only with `workspace-root`: `wyrwood-directory`, `template-service`, `runner-image`, `registry-credentials`, `local-env`, `job-limits`, `workspace-socket`, `auto-commit`, `github-apps`, `github-app`, `provisioning`, `workspace-repository`, `controller`.
+- Only with `workspace-root`: `wyrwood-directory`, `template-service`, `runner-image`, `registry-credentials`, `local-env`, `workspace-socket`, `auto-commit`, `github-apps`, `github-app`, `provisioning`, `workspace-repository`, `controller`.
 - `workspace-root` requires `wyrwood-directory`.
 - `controller` is required without `oidc`, and refused beside it. An agent alone names the controller it belongs to.
 - Unknown top-level keys are rejected (`additionalProperties: false`).
@@ -64,8 +64,8 @@ The workspace service and, beside an agent, the template service read one strict
 | `registry-credentials.registries` | array of object |  |  | No | One entry per registry; registry names are unique after normalization (lower case, Docker Hub aliases as docker.io). |
 | `registry-credentials.registries[].registry` | string | Length >= 1 |  | Yes | Registry host or host:port; docker.io, index.docker.io, registry-1.docker.io and `https://index.docker.io/v1/` name Docker Hub. |
 | `registry-credentials.registries[].path` | string | Length >= 1 |  | Yes | Secret path in the KV mount; its username and password fields hold the credentials. |
-| `job-limits` | object |  |  | No | Limits on a job's running time. Time waiting for answers does not count. A job past a limit is cancelled and fails as timed-out. Absent, no job has a limit. |
-| `job-limits.default` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Limit of every operation without its own. |
+| `job-limits` | object |  |  | No | Limits on a job's running time. Time waiting for answers does not count. A job past a limit is cancelled and fails as timed-out. Absent, no job has a limit. The controller reads operations.move alone, and an agent all the others. |
+| `job-limits.default` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Limit of every operation without its own but move. |
 | `job-limits.operations` | object |  |  | No | Limit per operation; it replaces default. |
 | `job-limits.operations.start` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.stop` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
@@ -79,6 +79,7 @@ The workspace service and, beside an agent, the template service read one strict
 | `job-limits.operations.apply-policies` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.move-backup` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
 | `job-limits.operations.remove-copy` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Positive duration of whole hours, minutes and seconds, such as 2h, 45m or 1h30m. |
+| `job-limits.operations.move` | string | Matches `^([0-9]+h([0-9]+m)?([0-9]+s)?\|[0-9]+m([0-9]+s)?\|[0-9]+s)$` |  | No | Limit of a move until the other host has the workspace. The controller reads it. Absent, a move has no limit, whatever default is. |
 | `job-limits.phases` | object | Keys: `read-definition`, `issue-key`, `bind`, `initialize-command`, `build`, `unbind`, `remove-container`, `revoke-key`, `remove-folder`, `create-container`, `wait-for-sockets`, `up`, `verify`, `retire`, `stop`, `interview`, `initialize-repository`, `generate`, `host-prerequisites`, `fetch`, `plan`, `apply`, `commit`, `backup-local-changes`, `backup`, `switch` |  | No | Limit per phase, counted from each entry into the phase, inside any operation. Template hooks run inside generate and apply. |
 | `alerts` | object |  |  | No | Webhook told about failed and long-running jobs with one JSON POST each. Absent, no alert is sent. |
 | `alerts.webhook` | string | Matches `^https?://[^/?#]` |  | Yes | http or https URL alerts are posted to. It can carry a credential and is never logged. |

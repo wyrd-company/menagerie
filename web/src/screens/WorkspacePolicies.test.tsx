@@ -38,6 +38,7 @@ const workspace: Workspace = {
   host: { name: "local", connected: true, reportedAt: null },
   appliedCommit: null,
   needsUpgrade: false,
+  copies: [],
 };
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -92,6 +93,7 @@ it("requires a group choice before create and submits required policies with the
               credentials: null,
               workspaces: [],
               nameTaken: [],
+              copies: [],
               takeover: null,
             },
           ],

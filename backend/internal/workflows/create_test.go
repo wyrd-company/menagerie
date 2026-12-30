@@ -284,7 +284,7 @@ func TestAWorkspaceWithNoFolderIsRefusedACreateAndTakesADelete(t *testing.T) {
 	}
 	w.look(t)
 	status, body := w.do(t, http.MethodGet, "/api/workspaces", "")
-	if status != http.StatusOK || !strings.Contains(body, `"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gone","state":"no-folder","containerId":null,"activeJob":null}`) {
+	if status != http.StatusOK || !strings.Contains(body, `"needsChoice":[],"template":null,"backupRepository":null,"appliedVersion":null,"appliedCommit":null,"needsUpgrade":false,"name":"gone","state":"no-folder","containerId":null,"activeJob":null,"copies":[]}`) {
 		t.Fatalf("list: %d %s", status, body)
 	}
 	status, body = w.do(t, http.MethodPost, "/api/jobs", `{"operation":"create","workspace":"gone","templateId":"sample"}`)

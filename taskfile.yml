@@ -354,7 +354,7 @@ tasks:
       - |
         scripts/isolated-docker.sh shell '{{.STATE}}' '
           set -e
-          for binary in /menagerie-work/arm64/menagerie /menagerie-work/arm64/menagerie-folders /menagerie-work/arm64/workspace-commit /menagerie-work/arm64/menagerie-template-service; do
+          for binary in /menagerie-work/arm64/menagerie /menagerie-work/arm64/menagerie-folders /menagerie-work/arm64/menagerie-copy /menagerie-work/arm64/workspace-commit /menagerie-work/arm64/menagerie-template-service; do
             machine=$(od -An -t u2 -j 18 -N 2 "$binary" | tr -d " ")
             [ "$machine" = 183 ] || { echo "$binary has ELF machine $machine, not aarch64 (183)"; exit 1; }
             echo "$binary: aarch64"

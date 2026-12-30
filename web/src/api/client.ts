@@ -7,6 +7,7 @@ import type {
   Hosts,
   InterviewReply,
   Job,
+  MovePlan,
   Operation,
   Policies,
   PolicySettings,
@@ -258,14 +259,30 @@ export interface StartJob {
   branch?: string;
   /** An upgrade asks every question again, with the recorded answers as defaults. */
   reanswer?: boolean;
+  /** The volumes of the plan that a move copies. */
+  volumes?: string[];
 }
 
 export async function startJob(start: StartJob): Promise<Job> {
   return json<Job>("/api/jobs", { method: "POST", body: JSON.stringify(start) });
 }
 
-export async function cancelCreate(jobId: string): Promise<void> {
+/** What a move to the host would copy. A large workspace takes a minute or more to measure. */
+export const planMove = (workspace: string, host: string, signal?: AbortSignal) =>
+  json<MovePlan>(`/api/workspaces/${encodeURIComponent(workspace)}/move-plans`, {
+    method: "POST",
+    body: JSON.stringify({ host }),
+    signal,
+  });
+
+/** Cancels a create that waits for answers, or undoes a move that has not switched hosts. */
+export async function cancelJob(jobId: string): Promise<void> {
   await request(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+}
+
+/** Confirms that a move's destination is off, so that an undo starts the workspace on its source. */
+export async function confirmDestinationOff(jobId: string): Promise<void> {
+  await request(`/api/jobs/${encodeURIComponent(jobId)}/destination-off`, { method: "POST" });
 }
 
 /** Parses an InterviewReply, keeping `session` as the raw text the server sent. */

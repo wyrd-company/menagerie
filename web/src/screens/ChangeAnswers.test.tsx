@@ -18,6 +18,7 @@ function stubApi(workspace: object) {
             template: { id: "sample-kit", name: "Sample kit" },
             appliedVersion: "1.0.0",
             needsUpgrade: true,
+            copies: [],
             activeJob: null,
             ...workspace,
           },

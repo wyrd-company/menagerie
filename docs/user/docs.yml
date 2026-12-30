@@ -24,6 +24,8 @@ assets:
   - assets/t3-code-token.png
   - assets/backups-register.png
   - assets/move-backups.png
+  - assets/move-plan.png
+  - assets/move-running.png
   - assets/policies.png
   - assets/delete-workspace.png
   - assets/logo.svg
@@ -71,6 +73,7 @@ products:
               - join-controller
               - backup-menagerie
               - manage-workspaces
+              - move-workspaces
               - manage-templates
               - manage-backups
               - manage-policies

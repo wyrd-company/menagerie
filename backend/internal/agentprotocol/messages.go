@@ -11,6 +11,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -186,9 +187,7 @@ const (
 	// RoleCreating is that of a workspace whose create has not ended. No folder is that
 	// workspace but the one that the create makes.
 	RoleCreating = "creating"
-	// RoleHeld is the source of a move that has switched, until its release.
-	RoleHeld = "held"
-	// RoleOldCopy is what stays there.
+	// RoleOldCopy is only of the command of a remove-copy.
 	RoleOldCopy = "old-copy"
 )
 
@@ -290,8 +289,29 @@ type ReportedWorkspace struct {
 	Binding *Binding `json:"binding"`
 	// Removing says that a delete began to remove the folder.
 	Removing bool `json:"removing"`
-	// HeldFor is the move the workspace is held for.
+	// HeldFor is the move for which its source holds the workspace, from move-stop until
+	// move-release or move-undo has ended.
 	HeldFor *string `json:"heldFor"`
+	// Copy says that the folder is a copy that a move left or is making, and no workspace.
+	Copy *Copy `json:"copy"`
+}
+
+// The states of a Copy.
+const (
+	// CopyOld is what a move left on its source.
+	CopyOld = "old"
+	// CopyIncomplete is what a move has on its destination, until an assignment names the
+	// workspace.
+	CopyIncomplete = "incomplete"
+)
+
+// Copy is a folder that a move left or is making.
+type Copy struct {
+	State string `json:"state"`
+	Bytes int64  `json:"bytes"`
+	// Volumes are those that belong to it.
+	Volumes []string  `json:"volumes"`
+	At      time.Time `json:"at"`
 }
 
 // Binding is what a workspace's Wyrwood binding holds.
@@ -333,6 +353,37 @@ const (
 	OperationMoveBackup    = "move-backup"
 	OperationDelete        = "delete"
 	OperationRemoveCopy    = "remove-copy"
+)
+
+// The operations of the steps of a move. Each has a MoveID.
+const (
+	// OperationMoveBuild has the source back up the workspace's tracked changes, and then the
+	// destination build its image from the backup branch.
+	OperationMoveBuild = "move-build"
+	// OperationMoveStop has the source hold the workspace and stop its containers.
+	OperationMoveStop = "move-stop"
+	// OperationMoveCopy copies the folder or a volume, with a job on each side.
+	OperationMoveCopy = "move-copy"
+	// OperationMoveStart has the destination start the workspace from the copy.
+	OperationMoveStart = "move-start"
+	// OperationMoveRelease has the destination take the workspace as its own, once an assignment
+	// gives it that, and the source let go of it.
+	OperationMoveRelease = "move-release"
+	// OperationMoveUndo has the destination remove what it started, and then the source start what
+	// had been running.
+	OperationMoveUndo = "move-undo"
+)
+
+// MoveSteps are these operations.
+var MoveSteps = []string{OperationMoveBuild, OperationMoveStop, OperationMoveCopy, OperationMoveStart, OperationMoveRelease, OperationMoveUndo}
+
+// MoveStep says that an operation is a step of a move.
+func MoveStep(operation string) bool { return slices.Contains(MoveSteps, operation) }
+
+// The sides of a move.
+const (
+	SideSource      = "source"
+	SideDestination = "destination"
 )
 
 // HostBegins says that a host begins jobs of this operation by itself: a commit, on its schedule
@@ -411,15 +462,49 @@ type RemoveCopyParameters struct {
 	Volumes []string `json:"volumes"`
 }
 
-// MoveCopyParameters are those of move-copy: one pass of one side.
+// MoveParameters are those of each step of a move but move-copy.
+type MoveParameters struct {
+	Side string `json:"side"`
+	// Volumes are the chosen volumes of the move.
+	Volumes []string `json:"volumes"`
+	// Bytes are what the plan measured, which a copy that stays is shown with.
+	Bytes int64 `json:"bytes"`
+	// Stopped says that the workspace was stopped when the move began, so move-start stops it
+	// again once it has shown that it works.
+	Stopped bool `json:"stopped"`
+}
+
+// MoveCopyParameters are those of move-copy: one side of the copy of the folder or of a volume.
 type MoveCopyParameters struct {
-	Side   string  `json:"side"`
-	CopyID string  `json:"copyId"`
+	Side    string   `json:"side"`
+	Volumes []string `json:"volumes"`
+	Bytes   int64    `json:"bytes"`
+	// CopyID is what both sides open their channel with. It is new for each pair of jobs.
+	CopyID string `json:"copyId"`
+	// Volume is the volume of this copy, nil for the folder.
 	Volume *string `json:"volume"`
-	Pass   string  `json:"pass"`
-	// ChangedSince is, for a content pass, the time from which a changed file
-	// is read, or nil to read every file.
-	ChangedSince *time.Time `json:"changedSince"`
+	// Checksum says that the destination has some of it already, so that the content of every
+	// file is compared.
+	Checksum bool `json:"checksum"`
+}
+
+// KindCopyEnded is what a move-copy fails with whose stream ended before it was done. The other
+// side, or the connection, has the reason, so the controller shows it only when nothing else says
+// one.
+const KindCopyEnded = "copy-ended"
+
+// KindAgentRestarted is what a job fails with whose agent's process ended. To a move that is no
+// failure of its step, which is sent again.
+const KindAgentRestarted = "agent-restarted"
+
+// EventProgress is the type of the events with which the destination's move-copy says how far it
+// is. Their data is a Progress.
+const EventProgress = "progress"
+
+// Progress is how far a copy is.
+type Progress struct {
+	Bytes   int64 `json:"bytes"`
+	Percent int   `json:"percent"`
 }
 
 func (NoParameters) parameters()            {}
@@ -430,6 +515,7 @@ func (CommitParameters) parameters()        {}
 func (ApplyBranchParameters) parameters()   {}
 func (MoveBackupParameters) parameters()    {}
 func (RemoveCopyParameters) parameters()    {}
+func (MoveParameters) parameters()          {}
 func (MoveCopyParameters) parameters()      {}
 
 // UnmarshalJSONFrom decodes the parameters as the type of the operation.
@@ -459,8 +545,10 @@ func (p *StartJob) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		p.Parameters, err = parametersAs[MoveBackupParameters](raw.Parameters, opts)
 	case OperationRemoveCopy:
 		p.Parameters, err = parametersAs[RemoveCopyParameters](raw.Parameters, opts)
-	case "move-copy":
+	case OperationMoveCopy:
 		p.Parameters, err = parametersAs[MoveCopyParameters](raw.Parameters, opts)
+	case OperationMoveBuild, OperationMoveStop, OperationMoveStart, OperationMoveRelease, OperationMoveUndo:
+		p.Parameters, err = parametersAs[MoveParameters](raw.Parameters, opts)
 	default:
 		p.Parameters, err = parametersAs[NoParameters](raw.Parameters, opts)
 	}
@@ -650,18 +738,26 @@ type PlanMove struct {
 	Copies []string `json:"copies"`
 }
 
-// PlanMoveResult is Needs from the source, or Refusals and FreeBytes from the
-// destination.
+// PlanMoveResult is what stops the move on that side, with Needs from the source, and FreeBytes and
+// HasCopy from the destination.
 type PlanMoveResult struct {
-	Needs     *Needs  `json:"needs,omitzero"`
-	Refusals  []Error `json:"refusals,omitzero"`
-	FreeBytes *int64  `json:"freeBytes,omitzero"`
+	// Refusals are every reason at once.
+	Refusals []Error `json:"refusals"`
+	// Needs is nil when a refusal says why the source cannot tell.
+	Needs     *Needs `json:"needs,omitzero"`
+	FreeBytes *int64 `json:"freeBytes,omitzero"`
+	// HasCopy says that the destination has the folder, or a volume to copy, from an earlier move.
+	HasCopy bool `json:"hasCopy"`
 }
 
 // Needs are what a workspace needs of a host it moves to.
 type Needs struct {
-	Bytes           int64    `json:"bytes"`
-	ContainerNames  []string `json:"containerNames"`
+	Bytes int64 `json:"bytes"`
+	// Files are the entries of the folder.
+	Files          int64    `json:"files"`
+	Running        bool     `json:"running"`
+	ContainerNames []string `json:"containerNames"`
+	// Volumes are the workspace's own, and ExternalVolumes those that are not copied.
 	Volumes         []Volume `json:"volumes"`
 	ExternalVolumes []string `json:"externalVolumes"`
 	BindSources     []string `json:"bindSources"`
@@ -672,6 +768,9 @@ type Needs struct {
 type Volume struct {
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
+	// UsedBy are the running containers, none of the workspace's, that mount it. They could write
+	// to it during a copy.
+	UsedBy []string `json:"usedBy"`
 }
 
 // RecordBackupRepository is an agent's request at the final step of

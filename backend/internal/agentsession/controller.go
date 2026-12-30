@@ -59,7 +59,9 @@ type Controller struct {
 	current map[string]*Session
 	// strangers are the connections whose agent is not approved yet, the oldest first.
 	strangers []net.Conn
-	serving   sync.WaitGroup
+	// copies are those that two hosts may open, by their ID.
+	copies  map[string]*expected
+	serving sync.WaitGroup
 }
 
 // NewController returns a Controller that has no session. When ctx ends,
@@ -68,7 +70,7 @@ func NewController(ctx context.Context, opts ControllerOptions) *Controller {
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
 	}
-	return &Controller{ctx: ctx, opts: opts, connections: map[*life]string{}, current: map[string]*Session{}}
+	return &Controller{ctx: ctx, opts: opts, connections: map[*life]string{}, current: map[string]*Session{}, copies: map[string]*expected{}}
 }
 
 // Session returns the running session of a host.
@@ -164,7 +166,7 @@ func (c *Controller) Pipe(host string) Dial {
 			defer c.leave(l)
 			c.serve(l, Peer{Name: host}, controller, func(context.Context, Peer) (bool, error) { return true, nil })
 		}()
-		return agent, nil
+		return pipeLines{agent, c, host}, nil
 	}
 }
 

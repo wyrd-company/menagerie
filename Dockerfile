@@ -34,7 +34,7 @@ COPY --from=web /src/web/dist ./web/dist
 # The version that the service tells its controller or its agents.
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w -X main.builtVersion=$VERSION" -o /out/ ./backend/cmd/menagerie ./backend/cmd/menagerie-folders ./backend/cmd/workspace-commit
+    go build -trimpath -ldflags="-s -w -X main.builtVersion=$VERSION" -o /out/ ./backend/cmd/menagerie ./backend/cmd/menagerie-folders ./backend/cmd/menagerie-copy ./backend/cmd/workspace-commit
 
 # The template service. curl-sys finds no system libcurl here, so it builds
 # curl with rustls into the binary; the binary needs only the C runtime.
@@ -83,7 +83,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # The binaries alone, for checking a cross-compiled target without
 # emulation: docker build --target binaries --output type=local,dest=out .
 FROM scratch AS binaries
-COPY --from=workspace-service /out/menagerie /out/menagerie-folders /out/workspace-commit /
+COPY --from=workspace-service /out/menagerie /out/menagerie-folders /out/menagerie-copy /out/workspace-commit /
 COPY --from=template-service /out/menagerie-template-service /
 
 # s6-overlay, downloaded and checked against its release checksums.
@@ -115,16 +115,16 @@ FROM $DEBIAN_IMAGE
 ARG VERSION=dev
 # git for Toha's file transport, template hooks and initializeCommand; the
 # ssh client for Toha's SSH transport through SSH_AUTH_SOCK; curl for the
-# health check.
+# health check; rsync for the copy of a workspace that moves.
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl git openssh-client; \
+    apt-get install -y --no-install-recommends ca-certificates curl git openssh-client rsync; \
     rm -rf /var/lib/apt/lists/*
 COPY --from=s6-overlay /s6-overlay/ /
 COPY image/rootfs/ /
 # workspace-commit sits beside menagerie, which copies it into each
 # workspace's socket folder.
-COPY --from=workspace-service /out/menagerie /out/menagerie-folders /out/workspace-commit /usr/local/bin/
+COPY --from=workspace-service /out/menagerie /out/menagerie-folders /out/menagerie-copy /out/workspace-commit /usr/local/bin/
 COPY --from=template-service /out/menagerie-template-service /usr/local/bin/menagerie-template-service
 # A service that cannot start stops the container. Services report no
 # readiness, so s6 starts them in order and never waits on a deadline.

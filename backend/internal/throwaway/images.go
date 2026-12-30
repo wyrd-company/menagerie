@@ -65,6 +65,9 @@ func (i *Images) ForWorkspace(ctx context.Context) (string, error) {
 	return i.ownImage(ctx)
 }
 
+// Own is Menagerie's own image, which has what a move runs.
+func (i *Images) Own(ctx context.Context) (string, error) { return i.ownImage(ctx) }
+
 // ownImage is the image id of Menagerie's own container, found once. A
 // failed search is not remembered, so a later job searches again. One
 // search runs at a time, bounded by cleanupTimeout and shared by every

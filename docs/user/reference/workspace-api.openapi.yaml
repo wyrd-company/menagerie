@@ -5,8 +5,8 @@ info:
   description: >-
     Browser API of the Menagerie workspace service. Jobs and their events are
     held in this process's memory only: a restart of Menagerie drops every job
-    and its history, an unknown job id answers 404, and the workspace list is
-    rebuilt from the workspace folders, Docker and Menagerie's data, which a
+    and its history, except that a move goes on with a new history, an
+    unknown job id answers 404, and the workspace list is rebuilt from the workspace folders, Docker and Menagerie's data, which a
     restart keeps. Every route except
     /healthz requires a manager session cookie from the OIDC sign-in routes
     under /auth/ (see the authentication specification); without one the
@@ -95,6 +95,53 @@ paths:
         "502":
           $ref: "#/components/responses/Error"
         "503":
+          $ref: "#/components/responses/Error"
+  /api/workspaces/{name}/move-plans:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceName"
+    post:
+      operationId: planMove
+      summary: What a move of a workspace to a host takes, and what stops it. Nothing is changed.
+      description: >-
+        The answer waits until the workspace's host has measured the folder,
+        which takes a minute or more for a large one. A host that is not
+        connected, or does not answer in time, is a refusal in the plan.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host]
+              additionalProperties: false
+              properties:
+                host:
+                  type: string
+                  description: The approved host to move the workspace to.
+      responses:
+        "200":
+          description: The plan. A move is possible when it has no refusals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MovePlan"
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          description: "`workspace-not-found`, or `unknown-host`: no approved host has the name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: >-
+            `host-unchanged`: the workspace is on that host. `workspace-moving`:
+            it has an unfinished move, which `activeJobId` names.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
           $ref: "#/components/responses/Error"
   /api/policies:
     get:
@@ -682,15 +729,18 @@ paths:
     delete:
       operationId: removeHost
       summary: >-
-        Remove a host that has no workspace, connected or not. Its key is
-        unknown then, as before its approval.
+        Remove a host that has no workspace and no part in an unfinished move,
+        connected or not. Its key is unknown then, as before its approval.
+        Copies that moves left there stay on it, and are listed no more.
       responses:
         "204":
           description: Removed, or no host has the name.
         "409":
           description: >-
             `host-in-use`: the host has a workspace, one that is being created
-            included, or it is that of the agent in the controller's process.
+            included, or a part in a move that is unfinished or that its
+            destination has still to undo, or it is that of the agent in the
+            controller's process.
           content:
             application/json:
               schema:
@@ -929,23 +979,57 @@ paths:
       - $ref: "#/components/parameters/JobID"
     post:
       operationId: cancelJob
-      summary: Cancel a create interview waiting for answers.
+      summary: Cancel a create interview waiting for answers, or a move.
       description: >-
         Takes no request body. Cancellation and answering are mutually exclusive.
-        The job ends as `ended`, without creating a workspace folder.
+        A create ends as `ended`, without creating a workspace folder. A move is
+        undone, and then ends as `ended`.
       responses:
+        "202":
+          description: The move is being undone. A repetition answers the same until it has ended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
         "204":
-          description: The job ended and the workspace name is available for a new create.
+          description: The create ended and the workspace name is available for a new create.
         "404":
           description: No job with this ID in this process (job-not-found).
           $ref: "#/components/responses/Error"
         "409":
-          description: The job is not a create waiting for answers (job-not-waiting).
+          description: >-
+            The job is neither a create waiting for answers nor a move that can
+            be cancelled (job-not-waiting), which a move that failed and is
+            being undone is not. The move has recorded the other host as the
+            workspace's, or is about to (move-switched).
           $ref: "#/components/responses/Error"
         "500":
           $ref: "#/components/responses/Error"
         "503":
           description: The workspace's host is not connected (host-offline).
+          $ref: "#/components/responses/Error"
+  /api/jobs/{id}/destination-off:
+    parameters:
+      - $ref: "#/components/parameters/JobID"
+    post:
+      operationId: confirmDestinationOff
+      summary: Confirm that the host a move goes to is off, so that the workspace starts again where it was.
+      description: >-
+        Takes no request body. A move that is undone waits in its phase `undo`
+        for a destination that is away, whose container of the workspace may
+        be running. When the destination is not off, the workspace runs on two
+        hosts from then on, until that host is back and removes its containers,
+        which is the first thing it is asked to do.
+      responses:
+        "204":
+          description: The undo goes on without the destination.
+        "404":
+          description: No job with this ID (job-not-found).
+          $ref: "#/components/responses/Error"
+        "409":
+          description: The job is no move whose undo waits for a destination that is away (job-not-waiting).
+          $ref: "#/components/responses/Error"
+        "500":
           $ref: "#/components/responses/Error"
   /api/jobs/{id}/events:
     parameters:
@@ -975,7 +1059,8 @@ paths:
         "200":
           description: >-
             Event stream. Data payloads: state is StateEvent, log is
-            LogEvent, interview is InterviewReply, result is ResultEvent.
+            LogEvent, progress is ProgressEvent, interview is InterviewReply,
+            result is ResultEvent.
           content:
             text/event-stream:
               schema:
@@ -1110,9 +1195,14 @@ components:
             type: string
     Workspace:
       type: object
-      required: [name, host, state, containerId, activeJob, policies, needsChoice, selectionRevision, appliedRevision, applyFailure, selectionImported, xolotlKey, template, backupRepository, appliedVersion, appliedCommit, needsUpgrade]
+      required: [name, host, state, containerId, activeJob, policies, needsChoice, selectionRevision, appliedRevision, applyFailure, selectionImported, xolotlKey, template, backupRepository, appliedVersion, appliedCommit, needsUpgrade, copies]
       additionalProperties: false
       properties:
+        copies:
+          type: array
+          description: What moves left of the workspace's name on other hosts, in the order of the hosts' names, as those hosts last reported it.
+          items:
+            $ref: "#/components/schemas/WorkspaceCopy"
         host:
           type: object
           required: [name, connected, reportedAt]
@@ -1217,6 +1307,106 @@ components:
                   type: string
                 state:
                   $ref: "#/components/schemas/JobState"
+    MovePlan:
+      type: object
+      required: [refusals, bytes, files, hasCopy, sourceArchitecture, architecture, bindSources, volumes, externalVolumes]
+      additionalProperties: false
+      properties:
+        refusals:
+          type: array
+          description: Every reason that stops the move, found at once.
+          items:
+            $ref: "#/components/schemas/JobError"
+        bytes:
+          type: [integer, "null"]
+          format: int64
+          description: The size of the folder, without the volumes. Null when a refusal says why the workspace's host could not tell.
+        files:
+          type: [integer, "null"]
+          format: int64
+        hasCopy:
+          type: boolean
+          description: The host has some of it from an earlier move, so that only what changed is copied.
+        sourceArchitecture:
+          type: [string, "null"]
+          examples: [amd64, arm64]
+          description: That of the workspace's host, null while the host has never said it.
+        architecture:
+          type: [string, "null"]
+          examples: [amd64, arm64]
+          description: That of the host to move to.
+        bindSources:
+          type: array
+          description: The folders outside the workspace's own that its definition mounts. They are not copied.
+          items:
+            type: string
+        volumes:
+          type: array
+          description: The workspace's own named volumes, which can be copied.
+          items:
+            type: object
+            required: [name, bytes, selected]
+            additionalProperties: false
+            properties:
+              name:
+                type: string
+              bytes:
+                type: integer
+                format: int64
+              selected:
+                type: boolean
+                description: What to choose at first. All when the two architectures are the same, and none otherwise.
+        externalVolumes:
+          type: array
+          description: The named volumes that it mounts and that are not its own. They are not copied.
+          items:
+            type: string
+    WorkspaceCopy:
+      type: object
+      required: [host, state, bytes, volumes, at]
+      additionalProperties: false
+      properties:
+        host:
+          type: string
+          description: The host that has the copy.
+        state:
+          $ref: "#/components/schemas/CopyState"
+        bytes:
+          type: integer
+          format: int64
+        volumes:
+          type: array
+          description: The volumes that belong to it.
+          items:
+            type: string
+        at:
+          type: string
+          format: date-time
+          description: When the move made it.
+    HostCopy:
+      type: object
+      required: [workspace, state, bytes, volumes, at]
+      additionalProperties: false
+      properties:
+        workspace:
+          type: string
+          description: The name of the workspace that it was a copy of. No workspace has to have the name any more.
+        state:
+          $ref: "#/components/schemas/CopyState"
+        bytes:
+          type: integer
+          format: int64
+        volumes:
+          type: array
+          items:
+            type: string
+        at:
+          type: string
+          format: date-time
+    CopyState:
+      type: string
+      description: A copy is `old` when a move left it on the host that the workspace was on, and `incomplete` when a move that did not succeed, or is not done, has it on the host it goes to.
+      enum: [old, incomplete]
     T3CodePairingToken:
       type: object
       required: [token, expiresAt, url]
@@ -1475,20 +1665,29 @@ components:
       properties:
         operation:
           type: string
-          enum: [start, stop, rebuild, create, upgrade, change-answers, commit, apply-branch, delete, apply-policies, move-backup, remove-copy]
+          enum: [start, stop, rebuild, create, upgrade, change-answers, commit, apply-branch, delete, apply-policies, move-backup, move, remove-copy]
         workspace:
           type: string
-          description: For remove-copy, the name of the folder, which a workspace of another host has.
+          description: For remove-copy, the name of the copy, or of a folder whose name a workspace of another host has.
         host:
           type: string
           description: >-
             For create, the name of the approved host on which the workspace is
             created. Absent, it is the only approved host, and the create is
             refused as invalid-request when none or several are approved. An
-            empty text counts as absent. Required by remove-copy: the host
-            that has the folder. Refused on every other operation. A name
+            empty text counts as absent. Required by move, the host to move
+            the workspace to, and by remove-copy, the host that has the
+            folder. Refused on every other operation. A name
             that no approved host has is unknown-host, and a host that is not
             connected host-offline, both before any job.
+        volumes:
+          type: array
+          description: >-
+            Required by move, and refused on every other operation: the names
+            of the workspace's own volumes, from the plan, that are copied. An
+            empty list copies none.
+          items:
+            type: string
         policies:
           $ref: "#/components/schemas/PolicyNames"
           description: Create only. Group choices and ordinary policies; absent is empty. Required policies are added by Menagerie.
@@ -1526,7 +1725,7 @@ components:
       enum: [running, waiting-for-answers, succeeded, failed, ended]
     Job:
       type: object
-      required: [jobId, host, workspace, operation, state, phase, createdAt, finishedAt, lastEventId, error, deadline, limit]
+      required: [jobId, host, workspace, operation, state, phase, createdAt, finishedAt, lastEventId, error, deadline, limit, move]
       additionalProperties: false
       properties:
         jobId:
@@ -1536,7 +1735,8 @@ components:
           description: >-
             The host that runs the job. A job is on what that host has under
             the name in workspace. While a workspace of another host has the
-            name, it is no job of that workspace.
+            name, it is no job of that workspace. That of a move is the
+            workspace's, so it changes in the phase switch.
         workspace:
           type: string
         operation:
@@ -1569,6 +1769,27 @@ components:
           oneOf:
             - type: "null"
             - $ref: "#/components/schemas/JobLimit"
+        move:
+          description: What a move does. Null for every other job.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/JobMove"
+    JobMove:
+      type: object
+      required: [from, to, waitingFor]
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+          description: The host that the workspace was on when the move began.
+        to:
+          type: string
+        waitingFor:
+          description: The side whose host the move waits for, because it is away or takes part in another move, or null.
+          oneOf:
+            - type: "null"
+            - type: string
+              enum: [source, destination]
     JobLimit:
       type: object
       required: [seconds, scope]
@@ -1625,6 +1846,8 @@ components:
             - delete-unfinished
             - workspace-root-unreadable
             - name-taken
+            - move-failed
+            - move-refused
         message:
           type: string
     StateEvent:
@@ -1648,6 +1871,18 @@ components:
       properties:
         text:
           type: string
+    ProgressEvent:
+      type: object
+      description: How far a move's copy of the folder, or of the volume that the last log line names, is.
+      required: [bytes, percent]
+      properties:
+        bytes:
+          type: integer
+          format: int64
+        percent:
+          type: integer
+          minimum: 0
+          maximum: 100
     ResultEvent:
       type: object
       required: [state, error]
@@ -1751,6 +1986,7 @@ components:
         - credentials
         - workspaces
         - nameTaken
+        - copies
         - takeover
       additionalProperties: false
       properties:
@@ -1825,6 +2061,11 @@ components:
           description: The names of its folders whose name a workspace of another host has, which is the host in this list whose `workspaces` has it. They are left as they are, and are neither committed nor backed up. A `remove-copy` removes one.
           items:
             type: string
+        copies:
+          type: array
+          description: What moves left on the host, in the order of the names, as the host last reported it. A `remove-copy` removes one.
+          items:
+            $ref: "#/components/schemas/HostCopy"
         takeover:
           description: What became of what the host had registered as a Menagerie of its own, or null for one that was none.
           oneOf:
@@ -2028,6 +2269,10 @@ components:
                 - takeover-changed
                 - unknown-offer
                 - unknown-copy
+                - workspace-moving
+                - move-refused
+                - move-switched
+                - host-unchanged
                 - template-not-registered
                 - version-not-newer
                 - upgrade-not-needed
@@ -2048,7 +2293,7 @@ components:
               type: string
             activeJobId:
               type: string
-              description: Present with workspace-busy, when that job can be opened.
+              description: Present with workspace-busy, when that job can be opened, and with workspace-moving, where it is the move.
             check:
               type: string
               description: >-
