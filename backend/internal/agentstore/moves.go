@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -37,6 +38,9 @@ type Copy struct {
 	agentprotocol.Copy
 	// MoveID is the move that made it last.
 	MoveID string
+	// Made is when Docker made each of its volumes. Another volume of the name, which somebody made
+	// since, is none of the copy.
+	Made map[string]string
 }
 
 // Move is what this host has of a move of a workspace, nil for none.
@@ -67,7 +71,11 @@ func (t *Tx) Copy(name string) (*Copy, error) {
 		return nil, err
 	}
 	c.At = time.UnixMilli(at).UTC()
-	return &c, failed(json.Unmarshal([]byte(volumes), &c.Volumes))
+	if err := json.Unmarshal([]byte(volumes), &c.Made); err != nil {
+		return nil, failed(err)
+	}
+	c.Volumes = slices.Sorted(maps.Keys(c.Made))
+	return &c, nil
 }
 
 // Copy is the copy that a workspace's folder is, nil for none.
@@ -97,11 +105,41 @@ func (t *Tx) Moving(name string) (bool, error) {
 	return m != nil && m.Side == agentprotocol.SideSource || c != nil, err
 }
 
+// ErrMoveEnded means that this host's part in a move has ended, so a step of it that comes late does
+// nothing.
+var ErrMoveEnded = errors.New("the move has ended on this host")
+
+func (t *Tx) moveEnded(id string) error {
+	if ended, err := t.row(`SELECT 1 FROM ended_moves WHERE id = ?`, []any{id}, new(int)); err != nil {
+		return err
+	} else if ended {
+		return ErrMoveEnded
+	}
+	return nil
+}
+
+// endMove ends this host's part in a move for good.
+func (t *Tx) endMove(name, id string) error {
+	if _, err := t.exec(`INSERT INTO ended_moves (id) VALUES (?) ON CONFLICT DO NOTHING`, id); err != nil {
+		return err
+	}
+	_, err := t.exec(`DELETE FROM moves WHERE workspace = ? AND move_id = ?`, name, id)
+	return err
+}
+
+// MoveEnded is ErrMoveEnded for a move whose part here has ended.
+func (s *Store) MoveEnded(ctx context.Context, id string) error {
+	return s.Update(ctx, func(t *Tx) error { return t.moveEnded(id) })
+}
+
 // Hold records that this host takes part in a move with a workspace, before it changes any of the
 // containers. A step that is done again keeps what the one before it recorded. The move of another
 // ID is refused.
 func (s *Store) Hold(ctx context.Context, name string, m Move) error {
 	return s.Update(ctx, func(t *Tx) error {
+		if err := t.moveEnded(m.ID); err != nil {
+			return err
+		}
 		if had, err := t.Move(name); err != nil {
 			return err
 		} else if had != nil && had.ID != m.ID {
@@ -123,17 +161,14 @@ func (s *Store) Containers(ctx context.Context, name, move string, containers js
 
 // Release ends this host's part in a move.
 func (s *Store) Release(ctx context.Context, name, move string) error {
-	return s.Update(ctx, func(t *Tx) error {
-		_, err := t.exec(`DELETE FROM moves WHERE workspace = ? AND move_id = ?`, name, move)
-		return err
-	})
+	return s.Update(ctx, func(t *Tx) error { return t.endMove(name, move) })
 }
 
 // Leave ends the source's part in a move that has gone to another host, in one step with having the
 // folder be an old copy. It refuses while the host holds a container name or a key of it.
 func (s *Store) Leave(ctx context.Context, name string, c Copy) error {
 	return s.Update(ctx, func(t *Tx) error {
-		if _, err := t.exec(`DELETE FROM moves WHERE workspace = ? AND move_id = ?`, name, c.MoveID); err != nil {
+		if err := t.endMove(name, c.MoveID); err != nil {
 			return err
 		}
 		if _, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name); err != nil {
@@ -148,10 +183,10 @@ func (s *Store) Leave(ctx context.Context, name string, c Copy) error {
 }
 
 func (t *Tx) setCopy(name string, c Copy) error {
-	if c.Volumes == nil {
-		c.Volumes = []string{}
+	if c.Made == nil {
+		c.Made = map[string]string{}
 	}
-	volumes, err := encode(c.Volumes)
+	volumes, err := encode(c.Made)
 	if err != nil {
 		return err
 	}
@@ -171,6 +206,9 @@ func (s *Store) copying(ctx context.Context, name, in string, c Copy, empty bool
 		if recorded, err = t.hosts(in); err != nil || !recorded {
 			return err
 		}
+		if err := t.moveEnded(c.MoveID); err != nil {
+			return err
+		}
 		had, err := t.Copy(name)
 		if err != nil {
 			return err
@@ -184,7 +222,9 @@ func (s *Store) copying(ctx context.Context, name, in string, c Copy, empty bool
 		}
 		if had != nil {
 			// The volumes of an earlier copy are still its own, whether this move copies them or not.
-			c.Volumes = union(had.Volumes, c.Volumes)
+			made := maps.Clone(had.Made)
+			maps.Copy(made, c.Made)
+			c.Made = made
 		}
 		if err := t.HasFolder(name); err != nil {
 			return err
@@ -194,19 +234,10 @@ func (s *Store) copying(ctx context.Context, name, in string, c Copy, empty bool
 	return recorded && err == nil, err
 }
 
-func union(a, b []string) []string {
-	out := append([]string{}, a...)
-	for _, s := range b {
-		if !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // MakeCopy has the folder of the workspace be an incomplete copy, and makes it when it is not there.
-// A folder that is there and no copy is ErrNotACopy.
-func (p *Place) MakeCopy(ctx context.Context, move string, bytes int64, volumes []string) error {
+// A folder that is there and no copy is ErrNotACopy. volumes are those that this call adds to the
+// copy, each with when Docker made it.
+func (p *Place) MakeCopy(ctx context.Context, move string, bytes int64, volumes map[string]string) error {
 	if err := p.Here(); err != nil {
 		return err
 	}
@@ -223,7 +254,7 @@ func (p *Place) MakeCopy(ctx context.Context, move string, bytes int64, volumes 
 	if err != nil {
 		return err
 	}
-	recorded, err := p.data.copying(ctx, p.name, p.root.Identity(), Copy{MoveID: move, Copy: agentprotocol.Copy{State: agentprotocol.CopyIncomplete, Bytes: bytes, Volumes: volumes}}, len(entries) == 0)
+	recorded, err := p.data.copying(ctx, p.name, p.root.Identity(), Copy{MoveID: move, Made: volumes, Copy: agentprotocol.Copy{State: agentprotocol.CopyIncomplete, Bytes: bytes}}, len(entries) == 0)
 	if err == nil && !recorded {
 		err = &workspace.Unusable{Message: "the workspace root was replaced by another folder meanwhile"}
 	}
@@ -255,7 +286,7 @@ func (t *Tx) IsAssigned(name string) (bool, error) {
 // workspace. The copy stays. It refuses while the host holds a container name or a key of it.
 func (s *Store) Abandon(ctx context.Context, name, move string) error {
 	return s.Update(ctx, func(t *Tx) error {
-		if _, err := t.exec(`DELETE FROM moves WHERE workspace = ? AND move_id = ?`, name, move); err != nil {
+		if err := t.endMove(name, move); err != nil {
 			return err
 		}
 		_, err := t.exec(`DELETE FROM workspaces WHERE name = ?`, name)

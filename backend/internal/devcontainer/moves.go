@@ -49,17 +49,35 @@ func (r *Runtime) containerIDs(ctx context.Context, folder string, p Progress) (
 	for _, c := range list {
 		ids = append(ids, c.ID)
 	}
-	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
-	switch {
-	case err == nil:
-		for _, c := range project.Containers {
-			ids = append(ids, c.ID)
-		}
-	case !errors.Is(err, dockercompose.ErrProjectNotFound):
+	project, err := r.projectContainers(ctx, folder, p)
+	if err != nil {
 		return nil, err
+	}
+	for _, c := range project {
+		ids = append(ids, c.ID)
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids), nil
+}
+
+// projectContainers are those of the workspace's Compose project, none for another kind of
+// definition. A project of the name in which another workspace has a container is that one's: the
+// name comes from the definition, which any workspace can have.
+func (r *Runtime) projectContainers(ctx context.Context, folder string, p Progress) ([]dockercompose.ContainerInfo, error) {
+	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
+	if errors.Is(err, dockercompose.ErrProjectNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range project.Containers {
+		if of := c.Labels[labelLocalFolder]; of != "" && of != folder {
+			fmt.Fprintf(p.Log(""), "the Compose project %s is that of %s, and is left alone\n", project.Name, filepath.Base(of))
+			return nil, nil
+		}
+	}
+	return project.Containers, nil
 }
 
 // Containers are the containers of a workspace, for Compose those of its whole project.
@@ -335,16 +353,24 @@ func (r *Runtime) VolumeUsers(ctx context.Context, folder, name string, p Progre
 // VolumeLabel names the workspace that a move copied a volume of.
 const VolumeLabel = "menagerie.workspace"
 
-// Volume says whether there is a volume, and the workspace that a move copied it of, "" for none.
-func (r *Runtime) Volume(ctx context.Context, name string) (there bool, of string, err error) {
+// Volume is a named volume of this host.
+type Volume struct {
+	// Made is when Docker made it, "" when there is none. Another volume of the name has another.
+	Made string
+	// Of is the workspace that a move copied it of, "" for none.
+	Of string
+}
+
+// Volume is the volume of a name, nil for none.
+func (r *Runtime) Volume(ctx context.Context, name string) (*Volume, error) {
 	found, err := r.client.VolumeInspect(ctx, name)
 	if dockerclient.IsErrNotFound(err) {
-		return false, "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, "", fmt.Errorf("read volume %s: %w", name, err)
+		return nil, fmt.Errorf("read volume %s: %w", name, err)
 	}
-	return true, found.Labels[VolumeLabel], nil
+	return &Volume{Made: found.CreatedAt, Of: found.Labels[VolumeLabel]}, nil
 }
 
 // MakeVolume makes a volume for the copy of a workspace's.
@@ -355,20 +381,27 @@ func (r *Runtime) MakeVolume(ctx context.Context, name, workspace string) error 
 	return nil
 }
 
-// RemoveVolume removes a volume. One that is gone is removed, and used is true, with nothing
-// changed, for one that a container uses.
-func (r *Runtime) RemoveVolume(ctx context.Context, name string) (used bool, err error) {
+// RemoveVolume removes the volume that Docker made then. One that is gone is removed, and why is not
+// "", with nothing changed, for one that stays: a container uses it, or it is another of the name.
+func (r *Runtime) RemoveVolume(ctx context.Context, name, made string) (why string, err error) {
+	is, err := r.Volume(ctx, name)
+	if err != nil || is == nil {
+		return "", err
+	}
+	if is.Made != made {
+		return "which somebody has made since", nil
+	}
 	users, err := r.client.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("volume", name))})
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if len(users) > 0 {
-		return true, nil
+		return "which a container uses", nil
 	}
 	if err := r.client.VolumeRemove(ctx, name, false); err != nil && !dockerclient.IsErrNotFound(err) {
-		return false, fmt.Errorf("remove volume %s: %w", name, err)
+		return "", fmt.Errorf("remove volume %s: %w", name, err)
 	}
-	return false, nil
+	return "", nil
 }
 
 // BuildImage builds the image of the definition in a folder that is no workspace, or pulls the one

@@ -39,7 +39,7 @@ type Place interface {
 	Make(ctx context.Context, id string) error
 	// MakeCopy has the folder be an incomplete copy that a move is making, and makes it when it
 	// is not there.
-	MakeCopy(ctx context.Context, move string, bytes int64, volumes []string) error
+	MakeCopy(ctx context.Context, move string, bytes int64, volumes map[string]string) error
 	Close() error
 }
 
@@ -170,7 +170,7 @@ func (r *Run) Make(ctx context.Context, id string) error {
 
 // MakeCopy has the folder be an incomplete copy of a move, and makes it when it is not there; see
 // Make.
-func (r *Run) MakeCopy(ctx context.Context, move string, bytes int64, volumes []string) error {
+func (r *Run) MakeCopy(ctx context.Context, move string, bytes int64, volumes map[string]string) error {
 	if r.place == nil {
 		return errors.New("the job has no place to make a folder in")
 	}

@@ -113,14 +113,15 @@ func TestWhatAWorkspaceNeedsOfAHost(t *testing.T) {
 		t.Errorf("the host lacks %v and %v, %v", sources, networks, err)
 	}
 	volume := "moved-" + strings.ToLower(h.runID)
-	if there, _, err := h.rt.Volume(h.ctx, volume); err != nil || there {
-		t.Fatalf("the volume is there: %t, %v", there, err)
+	if is, err := h.rt.Volume(h.ctx, volume); err != nil || is != nil {
+		t.Fatalf("the volume is there: %+v, %v", is, err)
 	}
 	if err := h.rt.MakeVolume(h.ctx, volume, "needs"); err != nil {
 		t.Fatal(err)
 	}
-	if there, of, err := h.rt.Volume(h.ctx, volume); err != nil || !there || of != "needs" {
-		t.Errorf("the volume is there %t of %q, %v", there, of, err)
+	is, err := h.rt.Volume(h.ctx, volume)
+	if err != nil || is == nil || is.Of != "needs" || is.Made == "" {
+		t.Fatalf("the volume is %+v, %v", is, err)
 	}
 	created, err := h.client.ContainerCreate(h.ctx,
 		&container.Config{Image: baseImage, Cmd: []string{"sleep", "infinity"}, Labels: map[string]string{"menagerie.test.run": h.runID}},
@@ -140,16 +141,42 @@ func TestWhatAWorkspaceNeedsOfAHost(t *testing.T) {
 	if users, err := h.rt.FolderUsers(h.ctx, folder, p); err != nil || len(users) != 1 || !users[0].Running {
 		t.Errorf("the folder is used by %+v, %v", users, err)
 	}
-	if used, err := h.rt.RemoveVolume(h.ctx, volume); err != nil || !used {
-		t.Errorf("a volume in use was removed: %t, %v", used, err)
+	if again, err := h.rt.Volume(h.ctx, volume); err != nil || again.Made != is.Made {
+		t.Errorf("a volume in use is another one: %+v, not %+v, %v", again, is, err)
+	}
+	for _, made := range []string{is.Made, "another time"} {
+		if why, err := h.rt.RemoveVolume(h.ctx, volume, made); err != nil || why == "" {
+			t.Errorf("a volume in use, or another one, was removed: %q, %v", why, err)
+		}
 	}
 	if err := h.client.ContainerRemove(h.ctx, created.ID, container.RemoveOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if used, err := h.rt.RemoveVolume(h.ctx, volume); err != nil || used {
-			t.Errorf("the volume is used %t, %v", used, err)
+		if why, err := h.rt.RemoveVolume(h.ctx, volume, is.Made); err != nil || why != "" {
+			t.Errorf("the volume stays: %q, %v", why, err)
 		}
+	}
+}
+
+// TestTheProjectOfAnotherWorkspaceIsLeftAlone is of two definitions that name one Compose project.
+func TestTheProjectOfAnotherWorkspaceIsLeftAlone(t *testing.T) {
+	h := newHarness(t)
+	files := map[string]string{
+		".devcontainer/compose.yml":       "name: shared-" + strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(h.runID)) + "\n" + composeFile,
+		".devcontainer/devcontainer.json": `{"dockerComposeFile": "compose.yml", "service": "app", "workspaceFolder": "/data"}`,
+	}
+	runs, moved := h.workspace("runs", files), h.workspace("moved", files)
+	h.mustRun(h.rt.Start, runs)
+	p := &logProgress{t: t}
+	if own, err := h.rt.Containers(h.ctx, moved, p); err != nil || len(own) != 0 {
+		t.Errorf("the containers of another workspace are taken for its own: %+v, %v", own, err)
+	}
+	if err := h.rt.RemoveContainers(h.ctx, moved, p); err != nil {
+		t.Fatal(err)
+	}
+	if own, err := h.rt.Containers(h.ctx, runs, p); err != nil || len(own) != 2 || !own[0].Running || !own[1].Running {
+		t.Errorf("the other workspace has %+v, %v", own, err)
 	}
 }
 

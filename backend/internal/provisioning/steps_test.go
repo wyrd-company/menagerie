@@ -1400,6 +1400,9 @@ func TestProvisioningPassesStoredXolotlKeyToBringUp(t *testing.T) {
 
 func (h *host) RemoveSocket(string) error { return h.note("remove-socket") }
 
-func (h *host) RemoveVolume(_ context.Context, name string) (bool, error) {
-	return name == h.usedVolume, h.note("remove-volume " + name)
+func (h *host) RemoveVolume(_ context.Context, name, made string) (string, error) {
+	if name == h.usedVolume {
+		return "which a container uses", nil
+	}
+	return "", h.note("remove-volume " + name + " of " + made)
 }

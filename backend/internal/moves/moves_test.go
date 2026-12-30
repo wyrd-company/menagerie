@@ -66,6 +66,8 @@ func TestMain(m *testing.M) {
 type two struct {
 	*testing.T
 	source, destination *host
+	// move is the one whose steps begin sends.
+	move string
 
 	mu      sync.Mutex
 	waiting map[string]agentsession.Stream
@@ -259,9 +261,12 @@ func (e *engine) VolumeUsers(_ context.Context, _, name string, _ devcontainer.P
 	return e.volumeUser[name], nil
 }
 
-func (e *engine) Volume(_ context.Context, name string) (bool, string, error) {
+func (e *engine) Volume(_ context.Context, name string) (*devcontainer.Volume, error) {
 	of, there := e.volumes[name]
-	return there, of, nil
+	if !there {
+		return nil, nil
+	}
+	return &devcontainer.Volume{Made: "of " + e.folders[name], Of: of}, nil
 }
 
 func (e *engine) MakeVolume(_ context.Context, name, of string) error {
@@ -371,7 +376,7 @@ func newTwo(t *testing.T) *two {
 	if _, err := exec.LookPath("rsync"); err != nil && os.Getenv("CI") == "" {
 		t.Skip("rsync is not installed")
 	}
-	tt := &two{T: t, waiting: map[string]agentsession.Stream{}}
+	tt := &two{T: t, move: moveID, waiting: map[string]agentsession.Stream{}}
 	tt.source, tt.destination = tt.host("source"), tt.host("destination")
 	tt.source.assign(1, oldID)
 	tt.destination.assign(1, "")
@@ -471,7 +476,7 @@ func (h *host) see() {
 func (h *host) begin(operation string, with agentprotocol.Parameters) *jobs.Job {
 	h.t.Helper()
 	runner, err := h.Operations()[operation](context.Background(), agentprotocol.StartJob{
-		JobID: agentprotocol.NewID(), MoveID: moveID, Operation: operation, Assignment: assignment(oldID), Parameters: with})
+		JobID: agentprotocol.NewID(), MoveID: h.t.move, Operation: operation, Assignment: assignment(oldID), Parameters: with})
 	if err != nil {
 		h.t.Fatalf("%s: %v", operation, err)
 	}
@@ -630,6 +635,7 @@ func TestAMoveBack(t *testing.T) {
 	if err := errors.Join(os.WriteFile(file, []byte("two"), 0o600), os.Chtimes(file, info.ModTime(), info.ModTime()), os.Remove(filepath.Join(m.source.root.Path(), sample, "ignored/state.db"))); err != nil {
 		t.Fatal(err)
 	}
+	m.move = otherM
 	m.source.must(agentprotocol.OperationMoveStop)
 	m.copied(nil, true)
 	if got := m.destination.read("tracked"); got != "two" {
@@ -820,6 +826,108 @@ func TestAStepThatDoesNotFitIsRefused(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestAMoveThatEndedStartsNothing sends each step again, late, once a move is undone, and once it has
+// gone to the other host.
+func TestAMoveThatEndedStartsNothing(t *testing.T) {
+	late := func(m *two, h *host, operations ...string) {
+		m.Helper()
+		before := h.engine.runs()
+		for _, operation := range operations {
+			_ = h.does(operation)
+			m.once()
+			if h.engine.runs() != before {
+				m.Errorf("a late %s on the %s changed whether the workspace runs there", operation, h.name)
+			}
+		}
+	}
+	all := []string{agentprotocol.OperationMoveStop, agentprotocol.OperationMoveStart, agentprotocol.OperationMoveRelease, agentprotocol.OperationMoveUndo}
+	t.Run("undone", func(t *testing.T) {
+		m := newTwo(t)
+		m.source.must(agentprotocol.OperationMoveStop)
+		m.copied(nil, false)
+		m.destination.must(agentprotocol.OperationMoveUndo) // It had started nothing.
+		m.source.must(agentprotocol.OperationMoveUndo)
+		_, received := m.copy(nil, false)
+		if received == nil {
+			t.Error("a late copy was made")
+		}
+		for _, h := range []*host{m.destination, m.source} {
+			for _, operation := range all {
+				if operation == agentprotocol.OperationMoveStop && h == m.destination || operation == agentprotocol.OperationMoveStart && h == m.source {
+					continue
+				}
+				late(m, h, operation)
+			}
+		}
+		if m.source.moving() {
+			t.Error("the source holds the workspace again")
+		}
+	})
+	t.Run("gone to the other host", func(t *testing.T) {
+		m := newTwo(t)
+		m.source.must(agentprotocol.OperationMoveStop)
+		m.copied(nil, false)
+		m.destination.must(agentprotocol.OperationMoveStart)
+		m.destination.assign(2, newID)
+		m.source.assign(2, "")
+		if err := m.source.does(agentprotocol.OperationMoveUndo); err == nil || m.source.engine.runs() {
+			t.Errorf("the source started a workspace that is the other host's: %v", err)
+		}
+		m.destination.must(agentprotocol.OperationMoveRelease)
+		m.source.must(agentprotocol.OperationMoveRelease)
+		late(m, m.source, agentprotocol.OperationMoveStop, agentprotocol.OperationMoveUndo)
+		late(m, m.destination, agentprotocol.OperationMoveStart, agentprotocol.OperationMoveUndo)
+		if !m.destination.engine.runs() || m.source.copyState() != "old" {
+			t.Error("a late step changed what the move came to")
+		}
+	})
+}
+
+// TestAnotherVolumeOfTheNameStays is of a volume that somebody made after an old copy's was removed.
+func TestAnotherVolumeOfTheNameStays(t *testing.T) {
+	m := newTwo(t)
+	data := "data"
+	for _, h := range []*host{m.source, m.destination} {
+		h.engine.volumes[data], h.engine.folders[data] = "", t.TempDir()
+	}
+	// The destination has an old copy of the workspace with this volume.
+	if err := os.MkdirAll(filepath.Join(m.destination.root.Path(), sample, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.destination.see()
+	was, _ := m.destination.engine.Volume(t.Context(), data)
+	if err := m.destination.data.Leave(t.Context(), sample, agentstore.Copy{MoveID: otherM, Made: map[string]string{data: was.Made}, Copy: agentprotocol.Copy{State: "old"}}); err != nil {
+		t.Fatal(err)
+	}
+	taken := func() *agentprotocol.Error {
+		t.Helper()
+		out, err := m.destination.volumeTaken(t.Context(), sample, "", data, quiet{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if r := taken(); r != nil {
+		t.Errorf("the old copy's own volume is refused: %+v", r)
+	}
+	m.destination.engine.folders[data] = t.TempDir()
+	kept := filepath.Join(m.destination.engine.folders[data], "kept")
+	if err := os.WriteFile(kept, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := taken(); r == nil || r.Kind != KindVolumeTaken {
+		t.Errorf("the plan takes another volume of the name for the copy's: %+v", r)
+	}
+	m.source.must(agentprotocol.OperationMoveStop)
+	m.copied(nil, true)
+	if _, received := m.copy(&data, true); received == nil {
+		t.Error("another volume of the name was replaced")
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestACopyThatIsStoppedGoesOnLater(t *testing.T) {

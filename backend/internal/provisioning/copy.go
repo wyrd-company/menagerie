@@ -98,12 +98,12 @@ func (s *Steps) RemoveCopy(ctx context.Context, folder, is string, p devcontaine
 	}
 	if made != nil {
 		for _, volume := range made.Volumes {
-			used, err := s.opts.Runtime.RemoveVolume(ctx, volume)
+			why, err := s.opts.Runtime.RemoveVolume(ctx, volume, made.Made[volume])
 			if err != nil {
 				return err
 			}
-			if used {
-				fmt.Fprintf(p.Log(""), "left the volume %s, which a container uses\n", volume)
+			if why != "" {
+				fmt.Fprintf(p.Log(""), "left the volume %s, %s\n", volume, why)
 			} else {
 				fmt.Fprintf(p.Log(""), "removed the volume %s\n", volume)
 			}

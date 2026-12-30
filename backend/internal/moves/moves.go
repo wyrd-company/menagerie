@@ -15,12 +15,13 @@
 //
 //   - The source records that it holds the workspace before it stops anything, and lets go of it
 //     only by a release, for which its assignments must no longer have the workspace, or by an
-//     undo. While it holds it no other job of the workspace begins, and its containers have no
+//     undo, for which they must still have it. While it holds it no other job of the workspace begins, and its containers have no
 //     restart policy, so Docker starts none by itself.
 //   - The source copies only what it holds and what nothing runs in.
 //   - The destination starts only a folder that is its copy of this move. Its containers have no
 //     restart policy until the release, for which an assignment must have made the copy the
 //     workspace. An undo is refused from then on.
+//   - Once a move has ended on a host, by a release or an undo, no late step of it does anything.
 package moves
 
 import (
@@ -67,7 +68,7 @@ type Runtime interface {
 	ContainerHolder(ctx context.Context, name string) (folder string, found bool, err error)
 	FolderUsers(ctx context.Context, folder string, p devcontainer.Progress) ([]devcontainer.Other, error)
 	VolumeUsers(ctx context.Context, folder, name string, p devcontainer.Progress) ([]devcontainer.Other, error)
-	Volume(ctx context.Context, name string) (there bool, of string, err error)
+	Volume(ctx context.Context, name string) (*devcontainer.Volume, error)
 	MakeVolume(ctx context.Context, name, workspace string) error
 }
 
@@ -358,6 +359,9 @@ func (m *Moves) start(ctx context.Context, j *job) error {
 
 // isCopy fails unless the workspace's folder is the copy that this move made.
 func (m *Moves) isCopy(ctx context.Context, j *job) error {
+	if err := m.opts.Data.MoveEnded(ctx, j.move); err != nil {
+		return err
+	}
 	c, err := m.opts.Data.Copy(ctx, j.name)
 	if err != nil {
 		return err
@@ -460,7 +464,15 @@ func (m *Moves) leave(ctx context.Context, j *job) error {
 	if err := m.opts.Steps(j.assignment).LetGo(ctx, j.folder, j); err != nil {
 		return err
 	}
-	if err := m.opts.Data.Leave(ctx, j.name, agentstore.Copy{MoveID: j.move, Copy: agentprotocol.Copy{State: agentprotocol.CopyOld, Bytes: j.with.Bytes, Volumes: j.with.Volumes}}); err != nil {
+	made := map[string]string{}
+	for _, name := range j.with.Volumes {
+		if volume, err := m.opts.Runtime.Volume(ctx, name); err != nil {
+			return err
+		} else if volume != nil {
+			made[name] = volume.Made
+		}
+	}
+	if err := m.opts.Data.Leave(ctx, j.name, agentstore.Copy{MoveID: j.move, Made: made, Copy: agentprotocol.Copy{State: agentprotocol.CopyOld, Bytes: j.with.Bytes}}); err != nil {
 		return err
 	}
 	left := "the folder"
@@ -484,7 +496,8 @@ func (m *Moves) remove(ctx context.Context, j *job) error {
 	if move, err := m.opts.Data.Move(ctx, j.name); err != nil {
 		return err
 	} else if move == nil {
-		return nil // Nothing was started, or it is done.
+		// Nothing was started, or it is done. No step of this move is to start anything from now on.
+		return m.opts.Data.Abandon(ctx, j.name, j.move)
 	}
 	if _, err := m.holds(ctx, j, agentprotocol.SideDestination); err != nil {
 		return err
@@ -507,11 +520,17 @@ func (m *Moves) resume(ctx context.Context, j *job) error {
 	if move, err := m.opts.Data.Move(ctx, j.name); err != nil {
 		return err
 	} else if move == nil {
-		return nil // It was not stopped, or it is done.
+		// It was not stopped, or it is done. No step of this move is to stop it from now on.
+		return m.opts.Data.Release(ctx, j.name, j.move)
 	}
 	containers, err := m.holds(ctx, j, agentprotocol.SideSource)
 	if err != nil {
 		return err
+	}
+	if is, err := m.assigned(ctx, j.name); err != nil {
+		return err
+	} else if !is {
+		return fails(agent.KindWorkspaceMoving, "the workspace is another host's by now, so it is not started here")
 	}
 	if err := m.opts.Runtime.SetRestart(ctx, containers, false); err != nil {
 		return err

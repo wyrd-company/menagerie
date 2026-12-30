@@ -30,7 +30,7 @@ func anOldCopy(t *testing.T) (*host, *Steps, string) {
 	if err := s.LetGo(ctx, at, h); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.data.Leave(ctx, "sample", agentstore.Copy{MoveID: sampleMove, Copy: agentprotocol.Copy{State: "old", Bytes: 10, Volumes: []string{"sample-cache", "sample-data"}}}); err != nil {
+	if err := h.data.Leave(ctx, "sample", agentstore.Copy{MoveID: sampleMove, Made: map[string]string{"sample-cache": "one", "sample-data": "two"}, Copy: agentprotocol.Copy{State: "old", Bytes: 10}}); err != nil {
 		t.Fatal(err)
 	}
 	return h, s, at
@@ -53,7 +53,7 @@ func TestRemovingAnOldCopyRemovesItsVolumes(t *testing.T) {
 	if err := h.removesCopy(s, at); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(h.calls, "remove-volume sample-cache") || !slices.Contains(h.calls, "remove-folder") {
+	if !slices.Contains(h.calls, "remove-volume sample-cache of one") || !slices.Contains(h.calls, "remove-folder") {
 		t.Errorf("did %v", h.calls)
 	}
 	if text := h.logged.String(); !strings.Contains(text, "left the volume sample-data") || !strings.Contains(text, "removed the volume sample-cache") {
@@ -67,7 +67,7 @@ func TestRemovingAnOldCopyRemovesItsVolumes(t *testing.T) {
 // TestACopyThatIsBeingMadeStays is of a move that this host takes part in.
 func TestACopyThatIsBeingMadeStays(t *testing.T) {
 	h, s, at := anOldCopy(t)
-	if err := h.data.Hold(t.Context(), "sample", agentstore.Move{ID: sampleMove, Side: "destination", Containers: []byte(`[]`)}); err != nil {
+	if err := h.data.Hold(t.Context(), "sample", agentstore.Move{ID: strings.Repeat("9", 32), Side: "destination", Containers: []byte(`[]`)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.removesCopy(s, at); !errors.Is(err, agentstore.ErrNoCopy) {

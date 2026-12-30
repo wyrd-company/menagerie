@@ -8,6 +8,7 @@ package moves
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,9 +94,11 @@ func (m *Moves) receive(ctx context.Context, j *job, with agentprotocol.MoveCopy
 	if err := m.stopped(ctx, j); err != nil {
 		return err
 	}
-	var volumes []string
+	var volumes map[string]string
 	if with.Volume != nil {
-		volumes = []string{*with.Volume}
+		if err := m.isCopy(ctx, j); err != nil {
+			return err
+		}
 		if refusal, err := m.volumeTaken(ctx, j.name, j.folder, *with.Volume, j); err != nil {
 			return err
 		} else if refusal != nil {
@@ -104,6 +107,11 @@ func (m *Moves) receive(ctx context.Context, j *job, with agentprotocol.MoveCopy
 		if err := m.opts.Runtime.MakeVolume(ctx, *with.Volume, j.name); err != nil {
 			return err
 		}
+		is, err := m.opts.Runtime.Volume(ctx, *with.Volume)
+		if err != nil || is == nil {
+			return fmt.Errorf("the volume %s is not there: %w", *with.Volume, cmp.Or(err, os.ErrNotExist))
+		}
+		volumes = map[string]string{*with.Volume: is.Made}
 	}
 	if err := j.MakeCopy(ctx, j.move, with.Bytes, volumes); err != nil {
 		return err

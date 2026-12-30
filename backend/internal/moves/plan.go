@@ -102,11 +102,11 @@ func (m *Moves) planSource(ctx context.Context, p agentprotocol.PlanMove, name, 
 	}
 	var own []string
 	for _, volume := range needs.Volumes {
-		there, _, err := m.opts.Runtime.Volume(ctx, volume)
+		is, err := m.opts.Runtime.Volume(ctx, volume)
 		if err != nil {
 			return out, err
 		}
-		if !there {
+		if is == nil {
 			continue // The definition names it, and nothing made it yet.
 		}
 		users, err := m.opts.Runtime.VolumeUsers(ctx, folder, volume, quiet{})
@@ -224,9 +224,9 @@ func (m *Moves) planDestination(ctx context.Context, p agentprotocol.PlanMove, n
 		if taken != nil {
 			out.Refusals = append(out.Refusals, *taken)
 		}
-		if there, _, err := m.opts.Runtime.Volume(ctx, volume); err != nil {
+		if is, err := m.opts.Runtime.Volume(ctx, volume); err != nil {
 			return out, err
-		} else if there {
+		} else if is != nil {
 			out.HasCopy = true
 		}
 	}
@@ -241,15 +241,15 @@ func (m *Moves) planDestination(ctx context.Context, p agentprotocol.PlanMove, n
 // volumeTaken refuses a volume of this host that no move made for the workspace, or that something
 // else uses. It is nil for one that is not there.
 func (m *Moves) volumeTaken(ctx context.Context, name, folder, volume string, p devcontainer.Progress) (*agentprotocol.Error, error) {
-	there, of, err := m.opts.Runtime.Volume(ctx, volume)
-	if err != nil || !there {
+	is, err := m.opts.Runtime.Volume(ctx, volume)
+	if err != nil || is == nil {
 		return nil, err
 	}
 	had, err := m.opts.Data.Copy(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	if of != name && (had == nil || !slices.Contains(had.Volumes, volume)) {
+	if is.Of != name && (had == nil || had.Made[volume] != is.Made || is.Made == "") {
 		r := refusal(KindVolumeTaken, "the host has a volume %s, which is not a copy of the workspace's", volume)
 		return &r, nil
 	}

@@ -177,4 +177,4 @@ func TestAJobWorksInItsPlace(t *testing.T) {
 	}
 }
 
-func (p *samplePlace) MakeCopy(context.Context, string, int64, []string) error { return nil }
+func (p *samplePlace) MakeCopy(context.Context, string, int64, map[string]string) error { return nil }

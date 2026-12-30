@@ -843,21 +843,18 @@ func (r *Runtime) RemoveContainers(ctx context.Context, folder string, p Progres
 	if err := p.Phase("remove-container"); err != nil {
 		return err
 	}
-	project, err := r.composeHost(p, anonymous).Inspect(ctx, folder)
-	switch {
-	case errors.Is(err, dockercompose.ErrProjectNotFound):
-	case err != nil:
+	project, err := r.projectContainers(ctx, folder, p)
+	if err != nil {
 		return err
-	default:
-		for _, c := range project.Containers {
-			if err := p.Here(); err != nil {
-				return err
-			}
-			fmt.Fprintf(p.Log(""), "removing container %s\n", shortID(c.ID))
-			err := r.client.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
-			if err != nil && !dockerclient.IsErrNotFound(err) {
-				return fmt.Errorf("remove container %s: %w", shortID(c.ID), err)
-			}
+	}
+	for _, c := range project {
+		if err := p.Here(); err != nil {
+			return err
+		}
+		fmt.Fprintf(p.Log(""), "removing container %s\n", shortID(c.ID))
+		err := r.client.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
+		if err != nil && !dockerclient.IsErrNotFound(err) {
+			return fmt.Errorf("remove container %s: %w", shortID(c.ID), err)
 		}
 	}
 	return r.removeWorkspaceContainers(ctx, folder, p)

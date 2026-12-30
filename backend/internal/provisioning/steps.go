@@ -75,7 +75,7 @@ type Runtime interface {
 	RemoveContainers(ctx context.Context, folder string, p devcontainer.Progress) error
 	RemoveFolder(ctx context.Context, folder string, p devcontainer.Progress, emptied func() error) error
 	RemoveSocket(folder string) error
-	RemoveVolume(ctx context.Context, name string) (used bool, err error)
+	RemoveVolume(ctx context.Context, name, made string) (why string, err error)
 }
 
 // BringUp is one start or rebuild as separate steps. *devcontainer.BringUp

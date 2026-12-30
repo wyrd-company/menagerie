@@ -7,6 +7,7 @@ package agent_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -63,11 +64,11 @@ func TestOnlyTheStepsOfItsMoveReachAWorkspace(t *testing.T) {
 			t.Errorf("the controller hears %+v", w)
 		}
 		r.assign()
-		r.ok(r.data.Leave(ctx, "sample", agentstore.Copy{MoveID: move, Copy: agentprotocol.Copy{State: "old", Bytes: 7, Volumes: []string{"data"}}}))
+		r.ok(r.data.Leave(ctx, "sample", agentstore.Copy{MoveID: move, Made: map[string]string{"data": "then"}, Copy: agentprotocol.Copy{State: "old", Bytes: 7}}))
 		r.agent.Look()
 		synctest.Wait()
 		w := r.lastOf("sample")
-		if w == nil || w.Copy == nil || w.Copy.State != "old" || w.Copy.Bytes != 7 || w.WorkspaceID != nil || w.HeldFor != nil {
+		if w == nil || w.Copy == nil || w.Copy.State != "old" || w.Copy.Bytes != 7 || !slices.Equal(w.Copy.Volumes, []string{"data"}) || w.WorkspaceID != nil || w.HeldFor != nil {
 			t.Fatalf("the controller hears %+v", w)
 		}
 		if _, err := ask(r, s, start(strings.Repeat("9", 32), "start", "sample")); kind(err) != agent.KindWorkspaceMoving {
