@@ -280,7 +280,7 @@ func (c *Controller) admitKey(l *life, peer Peer, channels <-chan ssh.NewChannel
 			continue
 		}
 		go ssh.DiscardRequests(requests)
-		go refuseChannels(channels)
+		go c.takeChannels(peer.Name, channels)
 		return lines, nil
 	}
 	return nil, errors.New("it opened no session")

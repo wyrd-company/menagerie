@@ -219,7 +219,7 @@ func TestReadLine(t *testing.T) {
 func TestHelloVersion(t *testing.T) {
 	for line, want := range map[string]int{
 		`{"type":"hello","protocol":1}`:                                   1,
-		`{"type":"hello","protocol":2,"cluster":{"a":[1]},"host":"text"}`: 2,
+		`{"type":"hello","protocol":4,"cluster":{"a":[1]},"host":"text"}`: 4,
 		`{"protocol":0,"type":"hello"}`:                                   0,
 	} {
 		if got, err := HelloVersion([]byte(line)); err != nil || got != want {

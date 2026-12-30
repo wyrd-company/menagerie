@@ -29,7 +29,7 @@ import (
 // other side of the connection observe, and never by what the code decided.
 
 const (
-	otherHello   = `{"type":"hello","protocol":3}`
+	otherHello   = `{"type":"hello","protocol":9}`
 	brokenLine   = `{"type":"greeting"}`
 	shuttingDown = `{"type":"goodbye","reason":"shutting-down"}`
 	removed      = `{"type":"goodbye","reason":"host-removed"}`
@@ -852,7 +852,7 @@ func TestTheEndAtEachStepOfTheController(t *testing.T) {
 			},
 			ProtocolDiffers: func(ctx context.Context, peer Peer, version int) {
 				c.locked(func() {
-					if version != 3 || c.over.name == "ssh" && names[peer.Fingerprint] != "ours" {
+					if version != 9 || c.over.name == "ssh" && names[peer.Fingerprint] != "ours" {
 						c.fail("version %d was reported of %+v", version, peer)
 					}
 				})
