@@ -148,12 +148,22 @@ func (s *site) is(name string, on, not rigHost) (id string) {
 	return id
 }
 
+// afresh creates a workspace, after deleting what a run that failed left of it.
+func (s *site) afresh(h rigHost, name string) {
+	s.Helper()
+	if s.listed(name) != "" {
+		s.runs("delete", name)
+	}
+	s.create(h, name)
+}
+
 // fills gives a workspace what its backup branch does not have.
 func (s *site) fills(h rigHost, name string) {
 	s.Helper()
 	at := h.here(filepath.Join(rigRoot, name))
 	clone := filepath.Join(at, "clones/café repository")
-	if err := os.MkdirAll(clone, 0o755); err != nil {
+	// Before the files, so that no scheduled commit takes them.
+	if err := errors.Join(os.MkdirAll(filepath.Join(at, ".git/info"), 0o755), os.WriteFile(filepath.Join(at, ".git/info/exclude"), []byte("/clones/\n/hold\n"), 0o644), os.MkdirAll(clone, 0o755)); err != nil {
 		s.Fatal(err)
 	}
 	gitRun(s.T, clone, "init", "-q", "-b", "main")
@@ -164,7 +174,6 @@ func (s *site) fills(h rigHost, name string) {
 		os.Symlink("of-root", filepath.Join(at, "clones/symlink")),
 		os.WriteFile(filepath.Join(at, "clones/big"), []byte(strings.Repeat("0123456789abcdef", 2<<20)), 0o644),
 		os.Chown(filepath.Join(at, "clones/big"), 12345, 54321),
-		os.WriteFile(filepath.Join(at, ".git/info/exclude"), []byte("/clones/\n/hold\n"), 0o644),
 	); err != nil {
 		s.Fatal(err)
 	}
@@ -271,7 +280,7 @@ func TestHostsMove(t *testing.T) {
 	s.ready()
 	first, second := s.Hosts[0], s.Hosts[1]
 	const name = "traveller"
-	s.create(first, name)
+	s.afresh(first, name)
 	s.fills(first, name)
 	if refusals, body := s.plan(name, second); len(refusals) > 0 {
 		t.Fatalf("the plan refuses: %s", body)
@@ -323,7 +332,7 @@ func TestHostsMoveGoesBack(t *testing.T) {
 	s.ready()
 	first, second := s.Hosts[0], s.Hosts[1]
 	const name = "stayer"
-	s.create(first, name)
+	s.afresh(first, name)
 	s.fills(first, name)
 	container := s.is(name, first, second)
 	stop := s.once(name)
