@@ -1274,9 +1274,11 @@ proposed-design:
     backup-repositories), is a backup, not a synchronized copy. The local
     workspace is the source of truth; the workspace service uses go-git to
     init, commit and force-push the workspace branch, and never pulls it.
-    It fetches only on Apply branch, and then only the named branch, into
+    Into a workspace it fetches only on Apply branch, and then only the named branch, into
     a private ref, through a remote it never writes to the workspace's Git
-    configuration. Template fetching belongs to Toha. Every credential comes
+    configuration. The destination of a move also fetches one commit of the
+    branch, into a folder apart from any workspace (see `workspace-moves`).
+    Template fetching belongs to Toha. Every credential comes
     through Wyrwood, chosen by the repository's or template's credential, or
     by URL for one an earlier release registered; no key or token is stored
     in the container. An SSH URL uses the SSH agent at Wyrwood's `ssh-agent.sock`,
