@@ -73,6 +73,8 @@ type host struct {
 	// volumes are the named volumes of its containers, or volumesErr why they cannot be listed.
 	volumes    []string
 	volumesErr error
+	// usedVolume is one that another container uses.
+	usedVolume string
 	// onCheck runs in the host prerequisites check.
 	onCheck func()
 	// onWait runs after the first readiness-wait message.
@@ -1396,6 +1398,8 @@ func TestProvisioningPassesStoredXolotlKeyToBringUp(t *testing.T) {
 	}
 }
 
-func (h *host) RemoveSocket(string) error { return nil }
+func (h *host) RemoveSocket(string) error { return h.note("remove-socket") }
 
-func (h *host) RemoveVolume(context.Context, string) (bool, error) { return false, nil }
+func (h *host) RemoveVolume(_ context.Context, name string) (bool, error) {
+	return name == h.usedVolume, h.note("remove-volume " + name)
+}

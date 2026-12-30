@@ -39,4 +39,6 @@ runs:
           test -x /usr/local/bin/workspace-commit
           /usr/local/bin/menagerie -help
           /usr/local/bin/menagerie-folders -help
+          /usr/local/bin/menagerie-copy measure /etc
+          rsync --version
         '
