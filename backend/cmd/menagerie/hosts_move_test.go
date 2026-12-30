@@ -27,16 +27,7 @@ import (
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 )
 
-// movedJob is a move as the API shows it.
-type movedJob struct {
-	jobs.Snapshot
-	Move *struct {
-		From, To   string
-		WaitingFor *string
-	}
-}
-
-func (s *site) job(id string) (job movedJob) {
+func (s *site) job(id string) (job jobs.Snapshot) {
 	s.Helper()
 	if err := json.Unmarshal([]byte(s.ask(http.MethodGet, "/api/jobs/"+id, "", http.StatusOK)), &job); err != nil {
 		s.Fatal(err)
@@ -59,11 +50,12 @@ func (s *site) plan(name string, to rigHost) (refusals []string, body string) {
 }
 
 // moves begins a move. A scheduled commit can have the workspace, so it asks again while that is so.
-func (s *site) moves(name string, to rigHost) (id string) {
+func (s *site) moves(name string, to rigHost, volumes ...string) (id string) {
 	s.Helper()
 	header := http.Header{"Content-Type": {"application/json"}, "Sec-Fetch-Site": {"same-origin"}}
+	chosen, _ := json.Marshal(append([]string{}, volumes...))
 	within(s.T, 2*time.Minute, "the workspace "+name+" is free for its move", func() bool {
-		got := fetch(s.T, s.browser, http.MethodPost, s.Site+"/api/jobs", strings.NewReader(fmt.Sprintf(`{"operation":"move","workspace":%q,"host":%q,"volumes":[]}`, name, to.Name)), header)
+		got := fetch(s.T, s.browser, http.MethodPost, s.Site+"/api/jobs", strings.NewReader(fmt.Sprintf(`{"operation":"move","workspace":%q,"host":%q,"volumes":%s}`, name, to.Name, chosen)), header)
 		if got.status == http.StatusConflict && strings.Contains(got.body, `"workspace-busy"`) {
 			return false
 		}
@@ -91,7 +83,7 @@ func (s *site) phase(id, phase string) {
 	})
 }
 
-func (s *site) ends(id string, state jobs.State) movedJob {
+func (s *site) ends(id string, state jobs.State) jobs.Snapshot {
 	s.Helper()
 	within(s.T, endLimit, "the move ends", func() bool { return s.job(id).FinishedAt != nil })
 	job := s.job(id)
@@ -155,6 +147,22 @@ func (s *site) afresh(h rigHost, name string) {
 		s.runs("delete", name)
 	}
 	s.create(h, name)
+}
+
+// defines changes a text of a workspace's definition.
+func (s *site) defines(h rigHost, name, was, is string) {
+	s.Helper()
+	path := h.here(filepath.Join(rigRoot, name, ".devcontainer/devcontainer.json"))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		s.Fatal(err)
+	}
+	if strings.Count(string(raw), was) != 1 {
+		s.Fatalf("the definition of %s does not have %q once: %s", name, was, raw)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), was, is, 1)), 0o644); err != nil {
+		s.Fatal(err)
+	}
 }
 
 // fills gives a workspace what its backup branch does not have.
@@ -282,12 +290,30 @@ func TestHostsMove(t *testing.T) {
 	const name = "traveller"
 	s.afresh(first, name)
 	s.fills(first, name)
-	if refusals, body := s.plan(name, second); len(refusals) > 0 {
-		t.Fatalf("the plan refuses: %s", body)
+	// Docker starts it by itself, and it has a volume.
+	const volume = name + "-data"
+	s.defines(first, name, `"mounts": [`, `"mounts": ["type=volume,source=`+volume+`,target=/data", `)
+	s.defines(first, name, `"runArgs": [`, `"runArgs": ["--restart=unless-stopped", `)
+	s.runs("rebuild", name)
+	id := s.is(name, first, second)
+	(&imageContainer{t: t, docker: s.engines[first.Name], id: id}).exec("root", "sh", "-c", "echo in the volume > /data/kept")
+	refusals, body := s.plan(name, second)
+	if len(refusals) > 0 || !strings.Contains(body, `"name":"`+volume+`"`) {
+		t.Fatalf("the plan is %s", body)
+	}
+	works := func(on, not rigHost) {
+		t.Helper()
+		id := s.is(name, on, not)
+		if out, code := (&imageContainer{t: t, docker: s.engines[on.Name], id: id}).exec("", "cat", "/data/kept"); code != 0 || strings.TrimSpace(out) != "in the volume" {
+			t.Errorf("the volume on %s has %q", on.Name, out)
+		}
+		if info, err := s.engines[on.Name].ContainerInspect(context.Background(), id); err != nil || info.HostConfig.RestartPolicy.Name != "unless-stopped" {
+			t.Errorf("the container on %s has the restart policy %+v, %v", on.Name, info.HostConfig.RestartPolicy, err)
+		}
 	}
 	stop := s.once(name)
-	s.ends(s.moves(name, second), jobs.Succeeded)
-	s.is(name, second, first)
+	s.ends(s.moves(name, second, volume), jobs.Succeeded)
+	works(second, first)
 	s.equal(name, first, second)
 	if id, _ := s.container(first, name); id != "" {
 		t.Errorf("%s still has the container %s", first.Name, id)
@@ -307,8 +333,8 @@ func TestHostsMove(t *testing.T) {
 	if err := os.RemoveAll(second.here(filepath.Join(rigRoot, name, "clones/linked"))); err != nil {
 		t.Fatal(err)
 	}
-	s.ends(s.moves(name, first), jobs.Succeeded)
-	s.is(name, first, second)
+	s.ends(s.moves(name, first, volume), jobs.Succeeded)
+	works(first, second)
 	s.equal(name, second, first)
 	if _, err := os.Lstat(first.here(filepath.Join(rigRoot, name, "clones/linked"))); !os.IsNotExist(err) {
 		t.Errorf("the old copy still has what was deleted: %v", err)
@@ -318,7 +344,10 @@ func TestHostsMove(t *testing.T) {
 	s.hasCopies(second, name+" old")
 	s.removesCopy(second, name)
 	s.hasCopies(second)
-	s.is(name, first, second)
+	if _, err := s.engines[second.Name].VolumeInspect(context.Background(), volume); err == nil {
+		t.Errorf("%s still has the volume of the copy", second.Name)
+	}
+	works(first, second)
 	if !s.keyed(name) {
 		t.Error("the removal of the copy took the workspace's key")
 	}
@@ -349,26 +378,15 @@ func TestHostsMoveGoesBack(t *testing.T) {
 			t.Errorf("after %s it is bound on the other host: %t, on its own: %t, and has a key: %t", what, s.bound(second, name), s.bound(first, name), s.keyed(name))
 		}
 	}
-	definition := first.here(filepath.Join(rigRoot, name, ".devcontainer/devcontainer.json"))
-	was, err := os.ReadFile(definition)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defines := func(text string) {
-		t.Helper()
-		if err := os.WriteFile(definition, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	// A command that fails on the new host.
-	defines(strings.Replace(string(was), "echo go on", "echo go on; exit 7", 1))
+	s.defines(first, name, "echo go on", "echo go on; exit 7")
 	job := s.ends(s.moves(name, second), jobs.Failed)
 	if job.Error == nil || job.Error.Kind != "initialize-command-failed" {
 		t.Errorf("the move failed with %+v", job.Error)
 	}
 	same("a start that failed")
-	defines(string(was))
+	s.defines(first, name, "echo go on; exit 7", "echo go on")
 	s.hasCopies(second, name+" incomplete")
 
 	// A start that does not end, and is cancelled.
