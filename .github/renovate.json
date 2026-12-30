@@ -57,6 +57,15 @@
   ],
   "packageRules": [
     {
+      "description": "Hold the web UI fonts on v5 until Fontsource v6 renders Latin accents correctly",
+      "matchManagers": ["npm"],
+      "matchPackageNames": [
+        "@fontsource-variable/inter",
+        "@fontsource-variable/jetbrains-mono"
+      ],
+      "allowedVersions": "<6.0.0"
+    },
+    {
       "description": "Keep CI on Rust 1.100 until the official Rust 1.101 slim-trixie image is published and all three pins can move together",
       "matchManagers": ["github-actions"],
       "matchDatasources": ["rust-version"],
