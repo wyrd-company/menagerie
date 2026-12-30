@@ -120,6 +120,7 @@ components:
                 - invalid-message
                 - rate-limited
                 - workspace-busy
+                - workspace-moving
                 - workspace-not-found
                 - not-found
                 - method-not-allowed

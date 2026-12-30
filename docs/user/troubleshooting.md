@@ -150,6 +150,8 @@ See the [Workspace HTTP API reference](reference/workspace-api.md#errorenvelope-
 | Kind | Meaning |
 | --- | --- |
 | `workspace-busy` | Another job is running on the workspace (`activeJobId` names it). |
+| `workspace-moving` | The workspace is being moved to another host. The move is the workspace's job. See [Move a workspace](move-workspaces.md). |
+| `move-refused` | Something prevents the move. The message has every reason. See [When the plan refuses](move-workspaces.md#when-the-plan-refuses). |
 | `unknown-template` | Template ID is not registered. |
 | `invalid-workspace-name` | Illegal folder name, dot-prefixed name, or invalid provisioning workspace name. |
 | `workspace-not-found` | No folder or record for that workspace. |

@@ -18,10 +18,10 @@ Menagerie authenticates browser and API callers through OpenID Connect authoriza
 
 ## Single-job concurrency and in-memory job storage
 
-Every mutating workspace operation (`start`, `stop`, `rebuild`, `create`, `upgrade`, `change-answers`, `commit`, `apply-branch`, `delete`, `apply-policies`, `move-backup`, `remove-copy`) runs asynchronously as a job started via `POST /api/jobs`:
+Every mutating workspace operation (`start`, `stop`, `rebuild`, `create`, `upgrade`, `change-answers`, `commit`, `apply-branch`, `delete`, `apply-policies`, `move-backup`, `move`, `remove-copy`) runs asynchronously as a job started via `POST /api/jobs`:
 
 - **One active job per workspace:** Menagerie acquires the workspace's job slot before returning `202 Accepted`. A concurrent request for the same workspace receives `409 workspace-busy` with `activeJobId`, while jobs on other workspaces proceed in parallel. The slot is released when the job finishes, before the terminal `result` event closes the stream.
-- **Host routing:** Each job names its host. For `create`, pass `host` when more than one host is approved. Other workspace operations use the workspace's assigned host. `remove-copy` takes the host holding the folder.
+- **Host routing:** Each job names its host. For `create`, pass `host` when more than one host is approved. Other workspace operations use the workspace's assigned host. `move` takes the host that the workspace moves to, and its job's `host` changes when the workspace has moved. `remove-copy` takes the host holding the folder.
 - **Non-job endpoints:** `POST /api/workspaces/{name}/t3-code-pairing-tokens` does not acquire the job slot and works even while a job is active.
 - **In-memory lifetime:** Jobs and their event logs live in memory on the agent and are sent to the controller. A controller restart clears its view until agents reconnect and replay the jobs they still know. An agent restart loses its job history and a known unfinished job can fail as `agent-restarted`.
 

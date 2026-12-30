@@ -71,6 +71,7 @@ products:
               - join-controller
               - backup-menagerie
               - manage-workspaces
+              - move-workspaces
               - manage-templates
               - manage-backups
               - manage-policies

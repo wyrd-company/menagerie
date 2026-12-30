@@ -119,6 +119,8 @@ job-limits:
     build: 45m
 ```
 
+Two operations differ. `move` limits each copy of a [move](move-workspaces.md), of the folder or of one volume, and has no limit from `default`, because how long a copy takes depends on the workspace's size. The test build and the start on the new host have the limit of `start`.
+
 Set `alerts` on the controller to send JSON POST notifications for failed or long-running jobs across all hosts.
 
 ```yaml

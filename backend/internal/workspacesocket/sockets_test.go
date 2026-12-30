@@ -826,6 +826,7 @@ func TestAWorkspaceTheHostDoesNotBackUpIsRefused(t *testing.T) {
 	}{
 		{agentstore.ErrNotAssigned, http.StatusNotFound, KindWorkspaceMissing},
 		{agentstore.ErrUndecided, http.StatusConflict, KindWorkspaceBusy},
+		{agentstore.ErrMoving, http.StatusConflict, KindWorkspaceMoving},
 	} {
 		f := newFixture(t)
 		f.workspace("alpha")

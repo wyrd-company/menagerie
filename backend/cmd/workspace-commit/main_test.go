@@ -67,6 +67,7 @@ func TestOutcomesAndExitStatuses(t *testing.T) {
 		{"backup failed", 200, `{"jobId":"` + id + `","state":"failed","commit":"` + hash + `","changed":true,"pushed":false,"error":{"kind":"backup-failed"}}`, nil, 1, []string{"committed " + hash, "failed (backup-failed)"}},
 		{"commit failed", 200, `{"jobId":"` + id + `","state":"failed","commit":null,"changed":false,"pushed":false,"error":{"kind":"commit-failed"}}`, nil, 1, []string{"failed (commit-failed)"}},
 		{"busy", 409, `{"error":{"kind":"workspace-busy","activeJobId":"` + id + `"}}`, nil, 3, []string{"busy with job " + id}},
+		{"moving", 409, `{"error":{"kind":"workspace-moving"}}`, nil, 3, []string{"moved to another host; retry"}},
 		{"rate limited", 429, `{"error":{"kind":"rate-limited","retryAfterSeconds":42}}`, map[string]string{"Retry-After": "42"}, 3, []string{"retry in 42 seconds"}},
 		{"shutting down", 503, `{"error":{"kind":"shutting-down","jobId":"` + id + `"}}`, nil, 3, []string{"shutting down before job " + id + " ended; retry later"}},
 		{"shutting down before a job", 503, `{"error":{"kind":"shutting-down"}}`, nil, 3, []string{"shutting down; retry later"}},
