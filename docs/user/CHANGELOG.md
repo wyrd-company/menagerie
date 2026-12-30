@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.17
+
+### Fixes
+
+- Name `change-answers` in the list of job operations.
+
 ## 0.2.16
 
 ### Fixes
