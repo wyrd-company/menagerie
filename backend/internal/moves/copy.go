@@ -247,20 +247,39 @@ func (m *Moves) join(ctx context.Context, socket net.Listener, id string) (cut b
 	defer stream.Close()
 	defer context.AfterFunc(ctx, func() { _, _ = inside.Close(), stream.Close() })()
 	var wg sync.WaitGroup
-	var insideEnded, streamFirst atomic.Bool
+	said := &ending{Reader: inside}
 	wg.Go(func() {
 		// When the other host says no more, the container has to hear it.
 		_, _ = io.CopyBuffer(struct{ io.Writer }{inside}, struct{ io.Reader }{stream}, make([]byte, 256<<10))
-		streamFirst.Store(!insideEnded.Load())
+		if !said.over.Load() {
+			said.cut.Store(true)
+		}
 		_ = inside.(*net.UnixConn).CloseWrite()
 	})
-	_, _ = io.CopyBuffer(struct{ io.Writer }{stream}, struct{ io.Reader }{inside}, make([]byte, 256<<10))
-	insideEnded.Store(true)
+	_, _ = io.CopyBuffer(struct{ io.Writer }{stream}, struct{ io.Reader }{said}, make([]byte, 256<<10))
+	if !said.over.Load() {
+		// It was the stream that took no more.
+		said.cut.Store(true)
+	}
 	// The container has said all, and it does not listen any more.
 	_ = stream.CloseWrite()
 	_ = stream.Close()
 	wg.Wait()
-	return streamFirst.Load(), nil
+	return said.cut.Load(), nil
+}
+
+// ending notes that the container's side of a copy has ended, and that the stream did before it.
+type ending struct {
+	io.Reader
+	over, cut atomic.Bool
+}
+
+func (e *ending) Read(p []byte) (int, error) {
+	n, err := e.Reader.Read(p)
+	if err != nil {
+		e.over.Store(true)
+	}
+	return n, err
 }
 
 // tail passes on what a program says of its errors, and keeps the last of it.
