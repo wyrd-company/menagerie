@@ -127,7 +127,7 @@ case "$cmd" in
       # The takeover comes first: only while nobody has changed the policy settings of the
       # controller are those of an install taken, and the other scenarios change them.
       run_tests '^TestHostsTakeOver$'
-      run_tests '^TestHosts(Approve|Work|Return|Settings)$'
+      run_tests '^TestHosts(Approve|Work|Return|Move|MoveGoesBack|Settings)$'
     fi
     ;;
   show)
