@@ -661,6 +661,7 @@ func newServer(data *store.Store, hosts *controller.Controller, versions *regist
 		Hosts:    hosts,
 		Registry: versions,
 		Backups:  &backuprepos.Registry{Data: data, HostCheck: hosts.CheckBackupRepository},
+		Version:  version(),
 		UI:       web.FS,
 	})
 }

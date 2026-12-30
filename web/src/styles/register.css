@@ -167,13 +167,19 @@
   font-size: 0.875rem;
 }
 
+.entry-token p,
+.entry-token-value {
+  flex-basis: 100%;
+}
+
 .entry-token code {
   overflow-wrap: anywhere;
   user-select: all;
 }
 
-.entry-token-actions {
+.entry-token-value {
   display: inline-flex;
+  align-items: center;
   gap: 0.5rem;
 }
 

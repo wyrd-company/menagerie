@@ -132,6 +132,27 @@ function expectEvents(events: { type: string; data: string }[]) {
 }
 
 describe("the fixture server keeps the workspace API contract", () => {
+  it("answers its version", async () => {
+    await expectResponse("/api/version", "get", await call("/api/version"));
+  });
+
+  it("changes a workspace's answers and refuses one whose version is unknown", async () => {
+    await post("/__fixture/reset", {});
+    const started = await post("/api/jobs", {
+      operation: "change-answers",
+      workspace: "sample-alpha",
+    });
+    expect(started.status).toBe(202);
+    await expectResponse("/api/jobs", "post", started);
+    await post("/__fixture/applied", { workspace: "sample-beta", version: null });
+    const refused = await post("/api/jobs", {
+      operation: "change-answers",
+      workspace: "sample-beta",
+    });
+    expect(refused.status).toBe(409);
+    await expectResponse("/api/jobs", "post", refused);
+  });
+
   it("mints a T3 Code pairing token and refuses a stopped workspace", async () => {
     await post("/__fixture/reset", {});
     const path = "/api/workspaces/{name}/t3-code-pairing-tokens";

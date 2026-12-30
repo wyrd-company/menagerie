@@ -40,6 +40,7 @@ interface RowError {
 const operationLabel: Record<string, string> = {
   create: "creating",
   upgrade: "upgrading",
+  "change-answers": "changing answers",
   start: "starting",
   stop: "stopping",
   rebuild: "rebuilding",
@@ -451,6 +452,15 @@ export function WorkspaceList({
               Upgrade
             </Link>
           )}
+          {blocked || gone || ws.template === null || ws.appliedVersion === null ? (
+            <span className="button disabled" aria-disabled="true">
+              Change answers
+            </span>
+          ) : (
+            <Link className="button" href={paths.answers(ws.name)}>
+              Change answers
+            </Link>
+          )}
           <button
             type="button"
             disabled={unavailable || isMinting || ws.state !== "running"}
@@ -756,30 +766,38 @@ function WorkspaceGroupHeader({ name, host }: { name: string; host?: Host }) {
 }
 
 function PairingToken({ token, onDismiss }: { token: T3CodePairingToken; onDismiss: () => void }) {
-  const [copied, setCopied] = useState(false);
-  // The clipboard needs a secure context. Without one the token stays selectable.
-  const copy = () => {
-    void navigator.clipboard?.writeText(token.token).then(
-      () => setCopied(true),
+  const [copied, setCopied] = useState<string | null>(null);
+  // The clipboard needs a secure context. Without one the text stays selectable.
+  const copy = (text: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => setCopied(text),
       () => undefined,
     );
   };
   return (
     <div className="entry-token" role="group" aria-label="T3 Code pairing token">
       <p>
-        Pair a T3 Code client with this token before{" "}
+        Pair a T3 Code client with this {token.url ? "URL or token" : "token"} before{" "}
         <time dateTime={token.expiresAt}>{new Date(token.expiresAt).toLocaleTimeString()}</time>. It
         is shown once.
       </p>
-      <code className="mono">{token.token}</code>
-      <span className="entry-token-actions">
-        <button type="button" onClick={copy}>
-          {copied ? "Copied" : "Copy"}
-        </button>
-        <button type="button" className="ghost" onClick={onDismiss}>
-          Dismiss
+      {token.url ? (
+        <span className="entry-token-value">
+          <code className="mono">{token.url}</code>
+          <button type="button" onClick={() => copy(token.url!)}>
+            {copied === token.url ? "Copied" : "Copy URL"}
+          </button>
+        </span>
+      ) : null}
+      <span className="entry-token-value">
+        <code className="mono">{token.token}</code>
+        <button type="button" onClick={() => copy(token.token)}>
+          {copied === token.token ? "Copied" : "Copy token"}
         </button>
       </span>
+      <button type="button" className="ghost" onClick={onDismiss}>
+        Dismiss
+      </button>
     </div>
   );
 }

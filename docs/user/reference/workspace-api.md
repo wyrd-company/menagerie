@@ -32,6 +32,130 @@ Responses:
 | --- | --- | --- | --- |
 | `200` | The service answers. | `text/plain` | string |
 
+## Other
+
+### `GET /api/version`
+
+**The version of Menagerie that serves this API.**
+
+Operation ID: `getVersion`. Authentication: [`session`](#session).
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `200` | The version, which is the controller's on an install with several hosts. | `application/json` | object |
+
+### `GET /api/hosts`
+
+**The hosts, connected or not, and the keys of agents that wait for an approval.**
+
+Operation ID: `listHosts`. Authentication: [`session`](#session).
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `200` | Both lists are in the order of the hosts' names. No host is asked for this: each is as it last reported, and what it has never said is null. | `application/json` | object |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
+### `DELETE /api/hosts/{name}`
+
+**Remove a host that has no workspace, connected or not. Its key is unknown then, as before its approval.**
+
+Operation ID: `removeHost`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Removed, or no host has the name. |  |  |
+| `409` | `host-in-use`: the host has a workspace, one that is being created included, or it is that of the agent in the controller's process. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
+### `POST /api/hosts/{name}/approvals`
+
+**Approve a pending key for the host's name. When a host has the name, the key replaces the one that it had, and the host keeps its workspaces.**
+
+Operation ID: `approveHost`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+
+Request body (required):
+
+| Content type | Schema |
+| --- | --- |
+| `application/json` | object |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Approved, or the host has the key already. |  |  |
+| `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `404` | `unknown-host`: no such key is pending for the name. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `409` | `host-in-use`: the name is that of the host of the agent in the controller's process, which has no key. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
+### `DELETE /api/hosts/{name}/approvals/{fingerprint}`
+
+**Reject a pending key. An agent that goes on dialing with it is pending again within a minute.**
+
+Operation ID: `rejectHost`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+| `fingerprint` | path | Yes | string |  | The key's fingerprint, percent-encoded, because it can have a slash. |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Rejected, or the key was not pending. |  |  |
+| `404` | `unknown-host`: the key is not pending, because it is approved for the host. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
+### `POST /api/hosts/{name}/takeover`
+
+**Take over a host that was a Menagerie of its own although workspaces of other hosts have some of its names. Its folders with these names stay as they are, and nobody backs them up from then on.**
+
+Operation ID: `confirmTakeover`. Authentication: [`session`](#session).
+
+Parameters:
+
+| Name | In | Required | Type | Accepted values | Description |
+| --- | --- | --- | --- | --- | --- |
+| `name` | path | Yes | string |  |  |
+
+Request body (required):
+
+| Content type | Schema |
+| --- | --- |
+| `application/json` | object |
+
+Responses:
+
+| Status | Description | Content type | Schema |
+| --- | --- | --- | --- |
+| `204` | Confirmed, or the takeover is done. It goes on once nothing else is in its way. |  |  |
+| `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `404` | `unknown-host`: no approved host has the name, or `unknown-offer`: the host does not make this offer. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `409` | `takeover-changed`: more names belong to workspaces of other hosts by now. Read the list again. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
+
 ## Workspaces
 
 ### `GET /api/workspaces`
@@ -438,118 +562,6 @@ Responses:
 | `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 | `503` | No host answered successfully and a connected host did not answer in time. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
 
-## Other
-
-### `GET /api/hosts`
-
-**The hosts, connected or not, and the keys of agents that wait for an approval.**
-
-Operation ID: `listHosts`. Authentication: [`session`](#session).
-
-Responses:
-
-| Status | Description | Content type | Schema |
-| --- | --- | --- | --- |
-| `200` | Both lists are in the order of the hosts' names. No host is asked for this: each is as it last reported, and what it has never said is null. | `application/json` | object |
-| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-
-### `DELETE /api/hosts/{name}`
-
-**Remove a host that has no workspace, connected or not. Its key is unknown then, as before its approval.**
-
-Operation ID: `removeHost`. Authentication: [`session`](#session).
-
-Parameters:
-
-| Name | In | Required | Type | Accepted values | Description |
-| --- | --- | --- | --- | --- | --- |
-| `name` | path | Yes | string |  |  |
-
-Responses:
-
-| Status | Description | Content type | Schema |
-| --- | --- | --- | --- |
-| `204` | Removed, or no host has the name. |  |  |
-| `409` | `host-in-use`: the host has a workspace, one that is being created included, or it is that of the agent in the controller's process. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-
-### `POST /api/hosts/{name}/approvals`
-
-**Approve a pending key for the host's name. When a host has the name, the key replaces the one that it had, and the host keeps its workspaces.**
-
-Operation ID: `approveHost`. Authentication: [`session`](#session).
-
-Parameters:
-
-| Name | In | Required | Type | Accepted values | Description |
-| --- | --- | --- | --- | --- | --- |
-| `name` | path | Yes | string |  |  |
-
-Request body (required):
-
-| Content type | Schema |
-| --- | --- |
-| `application/json` | object |
-
-Responses:
-
-| Status | Description | Content type | Schema |
-| --- | --- | --- | --- |
-| `204` | Approved, or the host has the key already. |  |  |
-| `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `404` | `unknown-host`: no such key is pending for the name. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `409` | `host-in-use`: the name is that of the host of the agent in the controller's process, which has no key. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-
-### `DELETE /api/hosts/{name}/approvals/{fingerprint}`
-
-**Reject a pending key. An agent that goes on dialing with it is pending again within a minute.**
-
-Operation ID: `rejectHost`. Authentication: [`session`](#session).
-
-Parameters:
-
-| Name | In | Required | Type | Accepted values | Description |
-| --- | --- | --- | --- | --- | --- |
-| `name` | path | Yes | string |  |  |
-| `fingerprint` | path | Yes | string |  | The key's fingerprint, percent-encoded, because it can have a slash. |
-
-Responses:
-
-| Status | Description | Content type | Schema |
-| --- | --- | --- | --- |
-| `204` | Rejected, or the key was not pending. |  |  |
-| `404` | `unknown-host`: the key is not pending, because it is approved for the host. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-
-### `POST /api/hosts/{name}/takeover`
-
-**Take over a host that was a Menagerie of its own although workspaces of other hosts have some of its names. Its folders with these names stay as they are, and nobody backs them up from then on.**
-
-Operation ID: `confirmTakeover`. Authentication: [`session`](#session).
-
-Parameters:
-
-| Name | In | Required | Type | Accepted values | Description |
-| --- | --- | --- | --- | --- | --- |
-| `name` | path | Yes | string |  |  |
-
-Request body (required):
-
-| Content type | Schema |
-| --- | --- |
-| `application/json` | object |
-
-Responses:
-
-| Status | Description | Content type | Schema |
-| --- | --- | --- | --- |
-| `204` | Confirmed, or the takeover is done. It goes on once nothing else is in its way. |  |  |
-| `400` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `404` | `unknown-host`: no approved host has the name, or `unknown-offer`: the host does not make this offer. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `409` | `takeover-changed`: more names belong to workspaces of other hosts by now. Read the list again. | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-| `500` | Error envelope. See [`Error`](#error-response). | `application/json` | [`ErrorEnvelope`](#errorenvelope-schema) |
-
 ## Jobs
 
 ### `GET /api/jobs`
@@ -789,6 +801,7 @@ Type: object.
 | --- | --- | --- | --- | --- | --- |
 | `token` | string | Length >= 1 |  | Yes |  |
 | `expiresAt` | string (date-time) |  |  | Yes |  |
+| `url` | string or null |  |  | Yes | The address that pairs a client: the workspace's T3 Code address with the token in its fragment. Null when the container's labels name no address. |
 
 ### `Template` schema
 
@@ -900,11 +913,11 @@ Type: object.
 
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
-| `operation` | string | `start`, `stop`, `rebuild`, `create`, `upgrade`, `commit`, `apply-branch`, `delete`, `apply-policies`, `move-backup`, `remove-copy` |  | Yes |  |
+| `operation` | string | `start`, `stop`, `rebuild`, `create`, `upgrade`, `change-answers`, `commit`, `apply-branch`, `delete`, `apply-policies`, `move-backup`, `remove-copy` |  | Yes |  |
 | `workspace` | string |  |  | Yes | For remove-copy, the name of the folder, which a workspace of another host has. |
 | `host` | string |  |  | No | For create, the name of the approved host on which the workspace is created. Absent, it is the only approved host, and the create is refused as invalid-request when none or several are approved. An empty text counts as absent. Required by remove-copy: the host that has the folder. Refused on every other operation. A name that no approved host has is unknown-host, and a host that is not connected host-offline, both before any job. |
 | `policies` | [`PolicyNames`](#policynames-schema) | Unique items |  | No | Create only. Group choices and ordinary policies; absent is empty. Required policies are added by Menagerie. |
-| `templateId` | string |  |  | No | Required by create, and refused on upgrade: a registered template's id, whose current version and commit the create's job pins. An upgrade applies the current version of the workspace's own template. |
+| `templateId` | string |  |  | No | Required by create, and refused on upgrade and change-answers: a registered template's id, whose current version and commit the create's job pins. An upgrade applies the current version of the workspace's own template. |
 | `backupRepositoryId` | string |  |  | No | For create, the registered backup repository the workspace backs up to, recorded from the create's start; absent, the create takes the only registered repository, and is refused when none or several are registered. Required by move-backup: the registered repository, other than the workspace's own, that its backups move to. Refused on every other operation. |
 | `branch` | string |  |  | No | Required by apply-branch: the short name of a branch of the workspace repository, slashes allowed, not a full ref name such as refs/heads/<name>. The workspace's own branch is allowed. |
 | `reanswer` | boolean |  | `false` | No | Upgrade only: ask every question again, with the workspace's recorded answers as the defaults, instead of only what they do not settle. |
@@ -1141,7 +1154,7 @@ Type: object.
 | Field | Type | Accepted values | Default | Required | Description |
 | --- | --- | --- | --- | --- | --- |
 | `error` | object |  |  | Yes |  |
-| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `unknown-host`, `host-in-use`, `takeover-waiting`, `takeover-changed`, `unknown-offer`, `unknown-copy`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `host-lacks-credential`, `internal-error` |  | Yes |  |
+| `error.kind` | string | Examples: `selection-changed`, `policy-required`, `policy-choice-required`, `settings-changed`, `policy-outside-grant`, `invalid-settings`, `wyrwood-unavailable`, `provisioning-unavailable`, `invalid-request`, `unknown-operation`, `invalid-workspace-name`, `invalid-branch`, `workspace-not-found`, `workspace-busy`, `workspace-exists`, `unknown-template`, `template-check-failed`, `template-exists`, `template-in-use`, `unknown-backup-repository`, `backup-repository-unchanged`, `backup-repository-check-failed`, `backup-repository-exists`, `backup-repository-in-use`, `unknown-host`, `host-in-use`, `takeover-waiting`, `takeover-changed`, `unknown-offer`, `unknown-copy`, `template-not-registered`, `version-not-newer`, `upgrade-not-needed`, `applied-version-unknown`, `template-version-moved`, `job-not-found`, `job-not-waiting`, `template-service-unavailable`, `not-found`, `docker-unavailable`, `workspace-root-unreadable`, `assignment-outdated`, `host-offline`, `host-unavailable`, `host-lacks-credential`, `internal-error` |  | Yes |  |
 | `error.message` | string |  |  | Yes |  |
 | `error.activeJobId` | string |  |  | No | Present with workspace-busy, when that job can be opened. |
 | `error.check` | string | `address`, `fetch`, `version`, `read`, `definition`, `url`, `credential`, `write` |  | No | Present with template-check-failed and backup-repository-check-failed: the first registration check that failed. A template's are address, credential, fetch, version, read and definition; a backup repository's are url, credential and write. |

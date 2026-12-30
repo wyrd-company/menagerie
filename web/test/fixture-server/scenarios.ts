@@ -102,7 +102,8 @@ async function complete(world: World, job: FixtureJob) {
   log(job, "initialize: ok");
   setState(job, "running", job.operation === "create" ? "up" : "rebuild");
   let ws = workspace(world, job.workspace);
-  // A create generates, and an upgrade applies, the current version of its template.
+  // A create generates, and an upgrade applies, the current version of its template. A
+  // change of answers keeps the version the workspace has.
   const template = world.templates.find(
     (t) => t.id === (job.operation === "create" ? job.templateId : ws?.template),
   );
@@ -120,8 +121,10 @@ async function complete(world: World, job: FixtureJob) {
   if (job.backupRepositoryId) ws.backups = job.backupRepositoryId;
   if (template) {
     ws.template = template.id;
-    ws.applied = template.currentVersion;
-    ws.appliedCommit = commitOf(template.id, template.currentVersion);
+    if (job.operation !== "change-answers") {
+      ws.applied = template.currentVersion;
+      ws.appliedCommit = commitOf(template.id, template.currentVersion);
+    }
   }
   ws.state = "running";
   ws.containerId = containerId(job.workspace);
@@ -286,7 +289,8 @@ export function answer(
 /** Runs a job's script after its start request has been answered. */
 export function run(world: World, job: FixtureJob) {
   if (job.operation === "create") void runCreate(job);
-  else if (job.operation === "upgrade") void runUpgrade(world, job);
+  else if (job.operation === "upgrade" || job.operation === "change-answers")
+    void runUpgrade(world, job);
   else if (job.operation === "apply-branch") void runApplyBranch(world, job);
   else if (job.operation === "delete") void runDelete(world, job);
   else if (job.operation === "move-backup") void runMoveBackup(world, job);

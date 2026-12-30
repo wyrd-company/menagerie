@@ -482,7 +482,7 @@ func TestAnotherVersionOfTheProtocolIsShown(t *testing.T) {
 			e.Fatal(err)
 		}
 		defer conn.Close()
-		if _, err := conn.Write([]byte(`{"type":"hello","protocol":2,"later":"unknown here"}` + "\n")); err != nil {
+		if _, err := conn.Write([]byte(`{"type":"hello","protocol":3,"later":"unknown here"}` + "\n")); err != nil {
 			e.Fatal(err)
 		}
 		line := make([]byte, 100)

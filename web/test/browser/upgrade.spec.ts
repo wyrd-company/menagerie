@@ -134,3 +134,33 @@ test.describe("narrow viewport", () => {
     await shot(page, "upgrade-narrow");
   });
 });
+
+test("changes a workspace's answers and keeps its template version", async ({ page, request }) => {
+  await page.goto("/");
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "sample-alpha" })
+    .getByRole("link", { name: "Change answers" })
+    .click();
+  await expect(page.getByRole("heading", { name: "Change answers of sample-alpha" })).toBeVisible();
+  await expect(page.locator(".upgrade-current strong")).toHaveText("Sample kit 1.0.0");
+  await expectNoHorizontalScroll(page);
+  await shot(page, "change-answers-start");
+  await page.getByRole("button", { name: "Begin interview" }).click();
+  await expect(page).toHaveURL(/\/workspaces\/sample-alpha\/answers\?job=job-/);
+  await expect(page.getByRole("textbox", { name: "Label 2" })).toHaveValue("two");
+  await page
+    .getByRole("group", { name: /^Region/ })
+    .getByRole("radio", { name: "north" })
+    .check();
+  await page
+    .getByLabel(/^Settings document/)
+    .fill('{"$schema":"https://schemas.example.test/sample-settings/1","name":"sample"}');
+  await page.getByRole("button", { name: "Send answers" }).click();
+  const job = page.getByRole("region", { name: "Change answers job" });
+  await expect(job.locator(".outcome")).toContainText("Completed.");
+  const { workspaces } = await (await request.get("/api/workspaces")).json();
+  expect(workspaces.find((w: { name: string }) => w.name === "sample-alpha").appliedVersion).toBe(
+    "1.0.0",
+  );
+});

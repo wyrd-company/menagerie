@@ -501,6 +501,51 @@ async fn an_upgrade_to_the_recorded_version_is_already_current() {
     service.stop().await;
 }
 
+/// A workspace's answers change without another template version: a reanswered
+/// upgrade to the recorded one writes what the new answers change, keeps a local
+/// edit, and records the answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reanswered_upgrade_to_the_recorded_version_applies_the_new_answers() {
+    let world = World::new();
+    let service = Running::start(&world).await;
+    let folder = create(&world, &service, "alpha", "sample-v1").await;
+    let local = read(&folder, "local.txt").replace("fifth: original", "fifth: operator");
+    write(&folder, "local.txt", local);
+    commit_all(&folder, "local edit");
+    let selector = world.select("alpha", "sample-v1");
+    let start = service
+        .post(
+            "/v1/upgrades",
+            &with(selector.clone(), json!({"reanswer": true})),
+        )
+        .await;
+    assert_eq!(start.json["state"], "questions", "{}", start.json);
+    let done = service
+        .post(
+            "/v1/upgrades/answers",
+            &with(
+                selector.clone(),
+                json!({"session": start.json["session"],
+                "submission": submission(&start, json!({"label": "changed"}))}),
+            ),
+        )
+        .await;
+    assert_eq!(done.json["state"], "completed", "{}", done.json);
+    let applied = service
+        .post(
+            "/v1/upgrades/apply",
+            &with(selector, json!({"session": done.json["session"]})),
+        )
+        .await;
+    assert_eq!(applied.json["outcome"], "written", "{}", applied.json);
+    assert_eq!(applied.json["recordPath"], ".toha.json");
+    let record: Value = serde_json::from_str(&read(&folder, ".toha.json")).unwrap();
+    assert!(record.to_string().contains("changed"), "{record}");
+    assert!(record.to_string().contains(&world.v1), "{record}");
+    assert!(read(&folder, "local.txt").contains("fifth: operator"));
+    service.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn declared_versions_control_downgrades_and_round_trip_through_line_two() {
     const SCHEMA: &str = "https://wyrd.foo/toha/schemas/applied-record/2";

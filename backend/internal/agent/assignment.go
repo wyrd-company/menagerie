@@ -138,7 +138,8 @@ func isAnother(tx *agentstore.Tx, given agentprotocol.Assignment) (bool, error) 
 // the controller has to have its selection.
 var changesBinding = map[string]bool{
 	agentprotocol.OperationStart: true, agentprotocol.OperationRebuild: true, agentprotocol.OperationUpgrade: true,
-	agentprotocol.OperationApplyBranch: true, agentprotocol.OperationApplyPolicies: true,
+	agentprotocol.OperationChangeAnswers: true,
+	agentprotocol.OperationApplyBranch:   true, agentprotocol.OperationApplyPolicies: true,
 }
 
 // record is a workspace's applied record, nil for none that can be read.

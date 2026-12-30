@@ -27,7 +27,7 @@ const (
 	secret    = "SYNTHETICSECRET"
 )
 
-const goodConfig = "T3CODE_SERVER_USER=nobody\nT3CODE_SERVER_HOME=/home/sample\n"
+const goodConfig = "T3CODE_SERVER_USER=nobody\nT3CODE_SERVER_HOME=/home/sample\nT3CODE_SERVER_PORT=3773\n"
 
 const goodOutput = `{"id":"0","credential":"SAMPLETOKEN123","label":"menagerie","scopes":[],"expiresAt":"2030-01-02T03:04:05.777Z"}`
 
@@ -82,7 +82,7 @@ func (h *harness) container(files map[string]string) string {
 	created, err := h.client.ContainerCreate(h.ctx, &container.Config{
 		Image:  testImage,
 		Cmd:    []string{"sleep", "600"},
-		Labels: map[string]string{runLabel: h.run},
+		Labels: map[string]string{runLabel: h.run, "caddy_0": "t3.sample.example.test", "caddy_0.reverse_proxy": "{{upstreams 3773}}"},
 	}, nil, nil, nil, "")
 	if err != nil {
 		h.t.Fatal(err)
@@ -141,6 +141,9 @@ func TestMintRunsTheFeaturesCommandAsItsServiceUser(t *testing.T) {
 	}
 	if token.Token != "SAMPLETOKEN123" || token.ExpiresAt != "2030-01-02T03:04:05.777Z" {
 		t.Errorf("token = %+v", token)
+	}
+	if token.URL != "https://t3.sample.example.test/pair#token=SAMPLETOKEN123" {
+		t.Errorf("URL = %q", token.URL)
 	}
 	want := "nobody\n"
 	got := h.readFile(id, "/tmp/invocation")

@@ -28,6 +28,23 @@ paths:
               schema:
                 type: string
                 const: "ok\n"
+  /api/version:
+    get:
+      operationId: getVersion
+      summary: The version of Menagerie that serves this API.
+      responses:
+        "200":
+          description: The version, which is the controller's on an install with several hosts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                additionalProperties: false
+                properties:
+                  version:
+                    type: string
+                    minLength: 1
   /api/workspaces:
     get:
       operationId: listWorkspaces
@@ -1202,7 +1219,7 @@ components:
                   $ref: "#/components/schemas/JobState"
     T3CodePairingToken:
       type: object
-      required: [token, expiresAt]
+      required: [token, expiresAt, url]
       additionalProperties: false
       properties:
         token:
@@ -1211,6 +1228,13 @@ components:
         expiresAt:
           type: string
           format: date-time
+        url:
+          type: [string, "null"]
+          format: uri
+          description: >-
+            The address that pairs a client: the workspace's T3 Code address with
+            the token in its fragment. Null when the container's labels name no
+            address.
     Template:
       type: object
       required: [id, name, address, currentVersion, runnerImage, credential, workspaces, unusableOn, newestVersion, versions, currentMoved, lastCheck]
@@ -1451,7 +1475,7 @@ components:
       properties:
         operation:
           type: string
-          enum: [start, stop, rebuild, create, upgrade, commit, apply-branch, delete, apply-policies, move-backup, remove-copy]
+          enum: [start, stop, rebuild, create, upgrade, change-answers, commit, apply-branch, delete, apply-policies, move-backup, remove-copy]
         workspace:
           type: string
           description: For remove-copy, the name of the folder, which a workspace of another host has.
@@ -1471,7 +1495,7 @@ components:
         templateId:
           type: string
           description: >-
-            Required by create, and refused on upgrade: a registered
+            Required by create, and refused on upgrade and change-answers: a registered
             template's id, whose current version and commit the create's job
             pins. An upgrade applies the current version of the workspace's
             own template.
@@ -2007,6 +2031,7 @@ components:
                 - template-not-registered
                 - version-not-newer
                 - upgrade-not-needed
+                - applied-version-unknown
                 - template-version-moved
                 - job-not-found
                 - job-not-waiting

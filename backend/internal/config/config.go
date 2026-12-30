@@ -299,12 +299,13 @@ type JobLimits struct {
 
 // OperationLimits is one optional limit per operation.
 type OperationLimits struct {
-	Start   Duration `yaml:"start"`
-	Stop    Duration `yaml:"stop"`
-	Rebuild Duration `yaml:"rebuild"`
-	Create  Duration `yaml:"create"`
-	Upgrade Duration `yaml:"upgrade"`
-	Commit  Duration `yaml:"commit"`
+	Start         Duration `yaml:"start"`
+	Stop          Duration `yaml:"stop"`
+	Rebuild       Duration `yaml:"rebuild"`
+	Create        Duration `yaml:"create"`
+	Upgrade       Duration `yaml:"upgrade"`
+	ChangeAnswers Duration `yaml:"change-answers"`
+	Commit        Duration `yaml:"commit"`
 	// ApplyBranch limits apply-branch jobs.
 	ApplyBranch   Duration `yaml:"apply-branch"`
 	Delete        Duration `yaml:"delete"`
@@ -315,7 +316,7 @@ type OperationLimits struct {
 
 // ByName maps each operation name to its limit, empty included.
 func (o OperationLimits) ByName() map[string]Duration {
-	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup, "remove-copy": o.RemoveCopy}
+	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "change-answers": o.ChangeAnswers, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup, "remove-copy": o.RemoveCopy}
 }
 
 // Alerts names the webhook that receives job alerts.

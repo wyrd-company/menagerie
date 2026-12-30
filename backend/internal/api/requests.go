@@ -54,6 +54,9 @@ const (
 	KindTemplateNotRegistered = "template-not-registered"
 	KindUpgradeNotNeeded      = "upgrade-not-needed"
 	KindTemplateVersionMoved  = "template-version-moved"
+	// KindAppliedVersionUnknown refuses to change the answers of a workspace whose template
+	// version is not one of its template's.
+	KindAppliedVersionUnknown = "applied-version-unknown"
 	// KindBackupRepositoryUnchanged refuses a move to the repository the
 	// workspace already backs up to.
 	KindBackupRepositoryUnchanged = "backup-repository-unchanged"
@@ -83,6 +86,7 @@ var operations = map[string]func(tx *store.Tx, req jobRequest) (agentprotocol.Pa
 	agentprotocol.OperationCommit:        existing(commit),
 	agentprotocol.OperationApplyBranch:   existing(applyBranch),
 	agentprotocol.OperationUpgrade:       existing(upgrade),
+	agentprotocol.OperationChangeAnswers: existing(changeAnswers),
 	agentprotocol.OperationMoveBackup:    existing(moveBackup),
 	agentprotocol.OperationDelete:        deletion,
 	agentprotocol.OperationCreate:        create,
@@ -98,7 +102,7 @@ func checkRequest(req JobRequest) error {
 		return refuse(http.StatusBadRequest, KindInvalidWorkspaceName, "a workspace name has at most 255 characters")
 	}
 	switch req.Operation {
-	case agentprotocol.OperationCreate, agentprotocol.OperationUpgrade, agentprotocol.OperationApplyBranch:
+	case agentprotocol.OperationCreate, agentprotocol.OperationUpgrade, agentprotocol.OperationChangeAnswers, agentprotocol.OperationApplyBranch:
 		if _, err := backup.Branch(req.Workspace); err != nil {
 			return refuse(http.StatusBadRequest, KindInvalidWorkspaceName, "%v", err)
 		}
@@ -108,6 +112,8 @@ func checkRequest(req JobRequest) error {
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "templateId is required")
 	case req.Operation == agentprotocol.OperationUpgrade && req.TemplateID != "":
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "an upgrade takes no templateId: it applies the current version of the workspace's template")
+	case req.Operation == agentprotocol.OperationChangeAnswers && req.TemplateID != "":
+		return refuse(http.StatusBadRequest, KindInvalidRequest, "a change of answers takes no templateId: it keeps the workspace's template and version")
 	case req.Operation == agentprotocol.OperationApplyBranch && req.Branch == "":
 		return refuse(http.StatusBadRequest, KindInvalidRequest, "branch is required")
 	case req.Operation == agentprotocol.OperationRemoveCopy && req.Host == "":
@@ -253,18 +259,7 @@ func backupRepository(tx *store.Tx, id string) (store.BackupRepository, error) {
 // version is that version or a newer one, so no upgrade applies an older
 // version, and while that version's tag has moved.
 func upgrade(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
-	id, err := tx.WorkspaceTemplate(req.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	if id == "" {
-		return nil, refuse(http.StatusConflict, KindTemplateNotRegistered, "workspace %s has no registered template; register the template its applied record names, which joins it", req.Workspace)
-	}
-	template, err := tx.Template(id)
-	if err != nil {
-		return nil, err
-	}
-	last, err := tx.AppliedVersion(req.Workspace)
+	template, last, err := registered(tx, req.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +270,43 @@ func upgrade(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
 		return nil, moved(template)
 	}
 	return agentprotocol.UpgradeParameters{Template: pinned(template), Reanswer: req.Reanswer}, nil
+}
+
+// changeAnswers asks the questions of the version the workspace has again, whatever the
+// template's current version is. It is refused when that version is not known or is no
+// longer one of the template's, since the template service reads the template at its tag.
+func changeAnswers(tx *store.Tx, req jobRequest) (agentprotocol.Parameters, error) {
+	template, last, err := registered(tx, req.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(template.Versions, func(v store.Version) bool { return v.Version == last.Version })
+	if last.Version == "" || i < 0 {
+		return nil, refuse(http.StatusConflict, KindAppliedVersionUnknown, "the version of template %s that workspace %s has is not one of the template's known versions; upgrade the workspace, with every question asked again, to change its answers", template.ID, req.Workspace)
+	}
+	// The applied commit pins the version, so the template service refuses a tag moved since.
+	version := agentprotocol.PinnedVersion{Version: last.Version, Tag: template.Versions[i].Tag, Commit: &template.Versions[i].Commit}
+	if last.Commit != "" {
+		version.Commit = &last.Commit
+	}
+	return agentprotocol.ChangeAnswersParameters{Template: version}, nil
+}
+
+// registered is a workspace's registered template and the version last applied from it.
+func registered(tx *store.Tx, name string) (store.Template, store.AppliedVersion, error) {
+	id, err := tx.WorkspaceTemplate(name)
+	if err != nil {
+		return store.Template{}, store.AppliedVersion{}, err
+	}
+	if id == "" {
+		return store.Template{}, store.AppliedVersion{}, refuse(http.StatusConflict, KindTemplateNotRegistered, "workspace %s has no registered template; register the template its applied record names, which joins it", name)
+	}
+	template, err := tx.Template(id)
+	if err != nil {
+		return store.Template{}, store.AppliedVersion{}, err
+	}
+	last, err := tx.AppliedVersion(name)
+	return template, last, err
 }
 
 // applyBranch gives the agent the versions that the applied record of the branch

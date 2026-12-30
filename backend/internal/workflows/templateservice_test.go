@@ -1020,7 +1020,26 @@ func TestRegisterCreateTagAndUpgradeThroughTheTemplateService(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, `"currentVersion":"1.1.0"`) {
 		t.Fatalf("template upgrade: %d %s", status, body)
 	}
-	job, asked := a.drive(t, "upgrade", "alpha", "", map[string]any{"extra": "added"})
+	// The template is newer now, and changing the answers keeps the workspace's version.
+	job, asked := a.drive(t, "change-answers", "alpha", "", map[string]any{"label": "changed"})
+	if snap := job.Snapshot(); snap.State != jobs.Succeeded {
+		evidence(t, job)
+		t.Fatalf("change of answers %+v %+v", snap, snap.Error)
+	}
+	if !reflect.DeepEqual(asked, [][]string{{"label"}}) {
+		t.Fatalf("a change of answers asked %v", asked)
+	}
+	if result, err := os.ReadFile(filepath.Join(folder, "result.txt")); err != nil || string(result) != "label: changed\n" {
+		t.Fatalf("result %q %v", result, err)
+	}
+	if applied, err := applied.Read(folder); err != nil || applied.Ref != "1.0.0" || applied.Commit != v100 {
+		t.Fatalf("applied %+v %v", applied, err)
+	}
+	if status, body := a.send(t, http.MethodGet, "/api/workspaces", ""); status != 200 ||
+		!strings.Contains(body, `"appliedVersion":"1.0.0","appliedCommit":"`+v100+`","needsUpgrade":true,"name":"alpha"`) {
+		t.Fatalf("list after the change of answers: %d %s", status, body)
+	}
+	job, asked = a.drive(t, "upgrade", "alpha", "", map[string]any{"extra": "added"})
 	if snap := job.Snapshot(); snap.State != jobs.Succeeded {
 		evidence(t, job)
 		t.Fatalf("upgrade %+v %+v", snap, snap.Error)

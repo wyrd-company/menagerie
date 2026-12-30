@@ -1,0 +1,44 @@
+package t3code
+
+import "testing"
+
+func TestAddressIsTheSiteThatRoutesToTheServersPort(t *testing.T) {
+	for name, tc := range map[string]struct {
+		labels map[string]string
+		want   string
+	}{
+		"one of several sites": {map[string]string{
+			"caddy_0": "other.example.test", "caddy_0.reverse_proxy": "{{upstreams 80}}",
+			"caddy_1": "t3.example.test", "caddy_1.import": "internal_tls", "caddy_1.reverse_proxy": "{{upstreams 3773}}",
+		}, "https://t3.example.test"},
+		"a site alone":          {map[string]string{"caddy": "t3.example.test", "caddy.reverse_proxy": "{{ upstreams http 3773 }}"}, "https://t3.example.test"},
+		"an imported snippet":   {map[string]string{"caddy": "t3.example.test", "caddy.import": "sample {{upstreams 3773}}"}, "https://t3.example.test"},
+		"http and a port":       {map[string]string{"caddy": "http://t3.example.test:8080", "caddy.reverse_proxy": "{{upstreams 3773}}"}, "http://t3.example.test:8080"},
+		"a wildcard and a name": {map[string]string{"caddy": "*.example.test, t3.example.test", "caddy.reverse_proxy": "{{upstreams 3773}}"}, "https://t3.example.test"},
+		"only a wildcard":       {map[string]string{"caddy": "*.example.test", "caddy.reverse_proxy": "{{upstreams 3773}}"}, ""},
+		"only a port":           {map[string]string{"caddy": ":443", "caddy.reverse_proxy": "{{upstreams 3773}}"}, ""},
+		"another port":          {map[string]string{"caddy": "t3.example.test", "caddy.reverse_proxy": "{{upstreams 37730}}"}, ""},
+		"only some paths":       {map[string]string{"caddy": "example.test", "caddy.handle_path": "/t3/*", "caddy.handle_path.reverse_proxy": "{{upstreams 3773}}"}, ""},
+		"another proxy":         {map[string]string{"traefik.http.routers.t3.rule": "Host(`t3.example.test`)"}, ""},
+		"no labels":             {nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := ""
+			if u := address(tc.labels, "3773"); u != nil {
+				got = u.String()
+			}
+			if got != tc.want {
+				t.Errorf("address = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if u := address(map[string]string{"caddy": "t3.example.test", "caddy.reverse_proxy": "{{upstreams}}"}, ""); u != nil {
+		t.Errorf("a server without a port has the address %s", u)
+	}
+}
+
+func TestPairingURLIsT3CodesPairingLink(t *testing.T) {
+	if got := pairingURL(*siteURL("t3.example.test"), "SAMPLE+TOKEN"); got != "https://t3.example.test/pair#token=SAMPLE%2BTOKEN" {
+		t.Errorf("pairing URL %q", got)
+	}
+}

@@ -1,6 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { getVersion } from "./api/client.ts";
 import { paths, useRoute } from "./router.ts";
 import { CreateWorkspace } from "./screens/CreateWorkspace.tsx";
+import { ChangeAnswers } from "./screens/ChangeAnswers.tsx";
 import { UpgradeWorkspace } from "./screens/UpgradeWorkspace.tsx";
 import { PoliciesScreen } from "./screens/Policies.tsx";
 import { TemplatesScreen } from "./screens/Templates.tsx";
@@ -19,6 +21,7 @@ const titles = {
   backups: "Backup repositories",
   create: "New workspace",
   upgrade: "Upgrade",
+  answers: "Change answers",
   missing: "Not found",
 };
 
@@ -28,9 +31,15 @@ export function App() {
   const route = useRoute();
   const hosts = useHosts(route.screen);
   const waiting = hosts.data?.pending.length ?? 0;
+  const [version, setVersion] = useState<string | null>(null);
 
   useEffect(() => {
-    const name = route.screen === "upgrade" ? `Upgrade ${route.workspace}` : titles[route.screen];
+    getVersion().then(setVersion, () => undefined);
+  }, []);
+
+  useEffect(() => {
+    const name =
+      "workspace" in route ? `${titles[route.screen]} ${route.workspace}` : titles[route.screen];
     document.title = `${name} · Menagerie`;
   }, [route]);
 
@@ -99,6 +108,9 @@ export function App() {
         {route.screen === "upgrade" ? (
           <UpgradeWorkspace key={route.workspace} workspace={route.workspace} jobId={route.jobId} />
         ) : null}
+        {route.screen === "answers" ? (
+          <ChangeAnswers key={route.workspace} workspace={route.workspace} jobId={route.jobId} />
+        ) : null}
         {route.screen === "missing" ? (
           <section className="screen">
             <h1>Not found</h1>
@@ -113,6 +125,7 @@ export function App() {
         <a href={REPORT_ISSUE_URL} target="_blank" rel="noopener noreferrer">
           Report an issue
         </a>
+        {version ? <span className="muted">Menagerie {version}</span> : null}
       </footer>
     </div>
   );

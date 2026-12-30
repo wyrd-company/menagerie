@@ -232,6 +232,11 @@ export async function mintT3CodePairingToken(workspace: string): Promise<T3CodeP
   );
 }
 
+/** The version of Menagerie that serves this interface. */
+export async function getVersion(): Promise<string> {
+  return (await json<{ version: string }>("/api/version")).version;
+}
+
 export async function listJobs(): Promise<Job[]> {
   return (await json<{ jobs: Job[] }>("/api/jobs")).jobs;
 }

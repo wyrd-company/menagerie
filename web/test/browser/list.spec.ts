@@ -44,7 +44,10 @@ test("shows a T3 Code pairing token on its row until it is dismissed", async ({ 
   ).toBeDisabled();
   await alpha.getByRole("button", { name: "T3 Code token" }).click();
   const token = alpha.getByRole("group", { name: "T3 Code pairing token" });
-  await expect(token.locator("code")).toHaveText("SAMPLETOKEN123");
+  await expect(token.locator("code")).toHaveText([
+    "https://t3.sample-alpha.example.test/pair#token=SAMPLETOKEN123",
+    "SAMPLETOKEN123",
+  ]);
   await expect(token.locator("time")).toHaveAttribute("datetime", /Z$/);
   await expectNoHorizontalScroll(page);
   await shot(page, "list-t3-code-token");
@@ -54,6 +57,19 @@ test("shows a T3 Code pairing token on its row until it is dismissed", async ({ 
   // The page holds no token across a reload.
   await page.reload();
   await expect(page.getByText("SAMPLETOKEN123")).toHaveCount(0);
+});
+
+test("shows the token alone when the container names no T3 Code address", async ({
+  page,
+  request,
+}) => {
+  await control(request, "options", { t3CodeAddress: false });
+  await page.goto("/");
+  const alpha = entry(page, "sample-alpha");
+  await alpha.getByRole("button", { name: "T3 Code token" }).click();
+  const token = alpha.getByRole("group", { name: "T3 Code pairing token" });
+  await expect(token.locator("code")).toHaveText("SAMPLETOKEN123");
+  await expect(token.getByRole("button", { name: "Copy URL" })).toHaveCount(0);
 });
 
 test("says on the row when a workspace has no T3 Code", async ({ page, request }) => {
