@@ -18,13 +18,17 @@ var (
 	// site is a caddy-docker-proxy label that names a site: "caddy", or "caddy_0" when a
 	// container has several.
 	site = regexp.MustCompile(`^caddy(_[0-9]+)?$`)
-	// upstreams is the template with which a directive names a port of its own container.
-	upstreams = regexp.MustCompile(`\{\{\s*upstreams(?:\s+https?)?\s+([0-9]+)\s*\}\}`)
+	// proxies is a label's name, after its site, of a reverse proxy directly in the site. The
+	// numbers order several, or tell them apart.
+	proxies = regexp.MustCompile(`^([0-9]+_)?reverse_proxy(_[0-9]+)?$`)
+	// upstream is a reverse proxy of every path to a port of its own container. A matcher
+	// before the template would limit it to some of them.
+	upstream = regexp.MustCompile(`^\s*\{\{\s*upstreams(?:\s+https?)?\s+([0-9]+)\s*\}\}\s*$`)
 )
 
 // address is where a browser reaches the port of a container, from the labels that
-// caddy-docker-proxy routes by: the first site with a directive of its own that sends to
-// the port. It is nil when no label says so, as with another proxy.
+// caddy-docker-proxy routes by: the first site that sends every path to the port. It is nil
+// when no label says so, as with another proxy.
 func address(labels map[string]string, port string) *url.URL {
 	if port == "" {
 		return nil
@@ -42,16 +46,11 @@ func address(labels map[string]string, port string) *url.URL {
 	return nil
 }
 
-// routes reports whether a directive directly in the site sends to the port. A nested one
-// can serve only some of the site's paths.
+// routes reports whether a site sends every path to the port.
 func routes(labels map[string]string, site, port string) bool {
 	for label, value := range labels {
-		directive, ok := strings.CutPrefix(label, site+".")
-		if !ok || strings.Contains(directive, ".") {
-			continue
-		}
-		for _, match := range upstreams.FindAllStringSubmatch(value, -1) {
-			if match[1] == port {
+		if name, ok := strings.CutPrefix(label, site+"."); ok && proxies.MatchString(name) {
+			if match := upstream.FindStringSubmatch(value); match != nil && match[1] == port {
 				return true
 			}
 		}
@@ -59,11 +58,15 @@ func routes(labels map[string]string, site, port string) bool {
 	return false
 }
 
-// siteURL is a Caddy site address as a URL, https unless it says otherwise, or nil for one
-// that names no single host.
+// siteURL is a Caddy site address as a URL, or nil for one that names no single host. As in
+// Caddy, an address without a scheme is https unless its port is 80.
 func siteURL(name string) *url.URL {
 	if !strings.Contains(name, "://") {
-		name = "https://" + name
+		if strings.HasSuffix(name, ":80") {
+			name = "http://" + name
+		} else {
+			name = "https://" + name
+		}
 	}
 	u, err := url.Parse(name)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || strings.ContainsAny(u.Host, "*{}") || strings.Trim(u.Path, "/") != "" {

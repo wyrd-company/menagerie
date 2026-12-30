@@ -532,11 +532,11 @@ func TestAnotherVersionOfTheProtocolIsShown(t *testing.T) {
 			t.Fatal(err)
 		}
 		needs(e, false)
-		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, 2)
+		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, agentprotocol.Version+1)
 		if err := e.dials(e.other); err != nil {
 			t.Fatal(err)
 		}
-		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, 2)
+		controller.ProtocolDiffers(e.hosts, agentsession.Peer{Name: e.name, Fingerprint: e.this.fingerprint}, agentprotocol.Version+1)
 		time.Sleep(200 * time.Millisecond)
 		needs(e, false)
 	})

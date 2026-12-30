@@ -76,7 +76,7 @@ description: >-
   `POST /api/workspaces/{name}/t3-code-pairing-tokens` mints a
   [T3 Code pairing token](../terms/t3-code-pairing-token.yml) in the
   workspace's running container and answers 201 with `{"token","expiresAt","url"}`
-  and `Cache-Control: no-store`. `url` is the address that pairs a client, `<address>/pair#token=<token>`, or null when the container names no address. The address is that of the first site, in label order, that the container's caddy-docker-proxy labels send to the server's port in `config.env`: a label `caddy` or `caddy_<n>` with a host name, and a directive directly in that site with `{{upstreams <port>}}`. A site is https unless it says `http://`, and one that names only a wildcard or a port gives no address. The service reads the service user and home
+  and `Cache-Control: no-store`. `url` is the address that pairs a client, `<address>/pair#token=<token>`, or null when the container names no address. The address is that of the first site, in label order, that the container's caddy-docker-proxy labels send to the server's port in `config.env`: a label `caddy` or `caddy_<n>` with a host name, and a `reverse_proxy` directly in that site whose whole value is `{{upstreams <port>}}`, so that every path goes there. One with a matcher, one nested in another directive and an imported snippet do not count. A site is https unless it says `http://` or names port 80, and one that names only a wildcard or a port gives no address. The service reads the service user and home
   from `/usr/local/lib/t3code-server/config.env`, which the t3code-server
   Feature writes, through the Docker library. It then runs
   `/usr/local/bin/t3 auth pairing create --base-dir <home>/.t3 --label

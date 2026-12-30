@@ -148,17 +148,19 @@ test("changes a workspace's answers and keeps its template version", async ({ pa
   await shot(page, "change-answers-start");
   await page.getByRole("button", { name: "Begin interview" }).click();
   await expect(page).toHaveURL(/\/workspaces\/sample-alpha\/answers\?job=job-/);
+  await expect(page.getByText("sample-kit@v1")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Label 2" })).toHaveValue("two");
-  await page
-    .getByRole("group", { name: /^Region/ })
-    .getByRole("radio", { name: "north" })
-    .check();
-  await page
-    .getByLabel(/^Settings document/)
-    .fill('{"$schema":"https://schemas.example.test/sample-settings/1","name":"sample"}');
+  await expect(page.getByLabel(/^Title/)).toHaveValue("Sample project");
+  await shot(page, "change-answers-interview");
+  await page.getByLabel(/^Title/).fill("Another project");
   await page.getByRole("button", { name: "Send answers" }).click();
   const job = page.getByRole("region", { name: "Change answers job" });
   await expect(job.locator(".outcome")).toContainText("Completed.");
+  const sent = (await (await request.get("/__fixture/requests")).json()).answers[0];
+  expect(JSON.parse(sent.last).answers).toMatchObject({
+    title: "Another project",
+    labels: ["one", "two"],
+  });
   const { workspaces } = await (await request.get("/api/workspaces")).json();
   expect(workspaces.find((w: { name: string }) => w.name === "sample-alpha").appliedVersion).toBe(
     "1.0.0",

@@ -61,12 +61,31 @@ async function runCreate(job: FixtureJob) {
   interview(job, "questions", document("create-batch-1.json"));
 }
 
+/** The questions of version 1, which the workspace has, with its recorded answers as the defaults. */
+function recordedAnswers() {
+  const batch = JSON.parse(document("create-batch-1.json")) as {
+    schema: { properties: Record<string, { default?: unknown }> };
+  };
+  const { title, labels, settings } = batch.schema.properties;
+  title!.default = "Sample project";
+  labels!.default = ["one", "two"];
+  settings!.default = {
+    $schema: "https://schemas.example.test/sample-settings/1",
+    name: "sample",
+  };
+  return JSON.stringify(batch);
+}
+
 async function runUpgrade(world: World, job: FixtureJob) {
   setState(job, "running", "backup");
   log(job, "committed tracked changes");
   log(job, "pushed backup branch");
   await tick();
   setState(job, "waiting-for-answers", "interview");
+  if (job.operation === "change-answers") {
+    interview(job, "questions", recordedAnswers());
+    return;
+  }
   const name =
     world.options.upgradeDocument === "raw"
       ? "upgrade-batch-1.json"
