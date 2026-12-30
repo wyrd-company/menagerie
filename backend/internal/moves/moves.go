@@ -175,9 +175,18 @@ func (m *Moves) step(of sides) agent.Operation {
 		}
 		return func(ctx context.Context, run *jobs.Run) error {
 			j.Run = run
-			return agent.ContainerFailure(do(ctx, &j))
+			return ends(ctx, do(ctx, &j))
 		}, nil
 	}
+}
+
+// ends has the kind of a step that failed, which is agent-restarted when this process ends.
+func ends(ctx context.Context, err error) error {
+	if err != nil && context.Cause(ctx) == context.Canceled {
+		// Whoever stops one job, or its time limit, gives another cause.
+		return &jobs.Failure{Kind: agentprotocol.KindAgentRestarted, Err: fmt.Errorf("the agent stopped during this step: %w", err)}
+	}
+	return agent.ContainerFailure(err)
 }
 
 func (m *Moves) job(command agentprotocol.StartJob, with agentprotocol.MoveParameters) (job, error) {

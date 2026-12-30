@@ -71,15 +71,15 @@ test("shows why a copy of a moving workspace stays, and whose the workspace is",
   expect(row.getByRole("button", { name: "Remove copy" })).toHaveFocus();
 });
 
-test("keeps a host that is away from losing its copies", () => {
+test("keeps the copies of a host that is away, and lets the host be removed with them", async () => {
   open(() => undefined, host("build", { connected: false, copies: [copy("sample")] }));
   const row = within(screen.getByRole("listitem", { name: "Old copy of sample on build" }));
   expect(row.getByRole("button", { name: "Remove copy" })).toBeDisabled();
   expect(row.getByRole("button", { name: "Remove copy" })).toHaveAccessibleDescription(
     "build has to be connected to remove it.",
   );
-  expect(screen.getByRole("button", { name: "Remove host" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Remove host" })).toHaveAccessibleDescription(
-    "Remove this host’s copies before removing the host.",
+  await userEvent.click(screen.getByRole("button", { name: "Remove host" }));
+  expect(screen.getByRole("group", { name: "Remove build" })).toHaveTextContent(
+    "The folder sample stays on build.",
   );
 });

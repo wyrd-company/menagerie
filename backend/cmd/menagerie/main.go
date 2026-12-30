@@ -765,11 +765,9 @@ func jobLimits(cfg *config.Config) jobs.Limits {
 			limits.Operations[name] = d.Value()
 		}
 	}
-	// Each step of a move is a job here. Only the copy has the move's limit, and none by default,
-	// because how long it takes depends on the workspace's size. The others build and start.
-	limits.Operations[agentprotocol.OperationMoveCopy] = l.Operations.ByName()["move"].Value()
-	if start := l.Operations.Start; start != "" {
-		limits.Operations[agentprotocol.OperationMoveBuild], limits.Operations[agentprotocol.OperationMoveStart] = start.Value(), start.Value()
+	// The controller limits a move as a whole. Its steps have the limits of their phases.
+	for _, step := range agentprotocol.MoveSteps {
+		limits.Operations[step] = 0
 	}
 	for name, d := range l.Phases {
 		limits.Phases[name] = d.Value()

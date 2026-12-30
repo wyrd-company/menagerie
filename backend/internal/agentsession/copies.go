@@ -34,13 +34,20 @@ type opensCopies interface {
 	openCopy(ctx context.Context, id string) (Stream, error)
 }
 
+// wrapsConnection is a connection over another one, as the network of a test is.
+type wrapsConnection interface{ Unwrap() io.ReadWriteCloser }
+
 // OpenCopy opens the agent's side of the copy with an ID, which the controller joins with that
 // of the other host. It is closed when that one is, and when the session's connection ends.
 func (s *Session) OpenCopy(ctx context.Context, id string) (Stream, error) {
 	if err := s.carries(); err != nil {
 		return nil, err
 	}
-	conn, ok := s.link.conn.(opensCopies)
+	under := s.link.conn
+	for wrapped, ok := under.(wrapsConnection); ok; wrapped, ok = under.(wrapsConnection) {
+		under = wrapped.Unwrap()
+	}
+	conn, ok := under.(opensCopies)
 	if !ok {
 		return nil, errors.New("this connection carries no copies")
 	}

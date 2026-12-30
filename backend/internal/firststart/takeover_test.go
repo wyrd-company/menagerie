@@ -526,7 +526,7 @@ func (e *elsewhere) joined(h *host, was facts, report store.TakeoverReport, take
 			e.Errorf("%s is there: %t", path, err == nil)
 		}
 	}
-	for path, version := range map[string]int{h.controller() + ".taken-over": 10, h.controller() + ".before-split": 8} {
+	for path, version := range map[string]int{h.controller() + ".taken-over": store.SchemaVersion, h.controller() + ".before-split": 8} {
 		if v := versionOf(e, path); v != version {
 			e.Errorf("%s has schema version %d", path, v)
 		}

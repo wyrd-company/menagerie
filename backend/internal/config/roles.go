@@ -24,11 +24,15 @@ const (
 	agentRole      = "workspace-root"
 )
 
-// The keys of each role. Every key of the document is in one of the two.
+// The keys of each role, and those that both have. Every key of the document is in one of the
+// three.
 var (
 	controllerKeys = []string{controllerRole, "listen", "agents", "template-versions", "alerts"}
-	agentKeys      = []string{"controller", agentRole, "wyrwood-directory", "template-service", "runner-image", "registry-credentials", "local-env", "job-limits",
+	agentKeys      = []string{"controller", agentRole, "wyrwood-directory", "template-service", "runner-image", "registry-credentials", "local-env",
 		"workspace-socket", "auto-commit", "github-apps", "github-app", "provisioning", "workspace-repository"}
+	// The controller limits a move, whose steps are jobs of two hosts, and an agent all its other
+	// jobs. A process with one role does not read the limits of the other.
+	sharedKeys = []string{"job-limits"}
 )
 
 // roles are those of a process. The keys that the document gives decide them, also one

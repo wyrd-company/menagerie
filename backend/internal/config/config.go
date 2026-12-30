@@ -312,11 +312,14 @@ type OperationLimits struct {
 	ApplyPolicies Duration `yaml:"apply-policies"`
 	MoveBackup    Duration `yaml:"move-backup"`
 	RemoveCopy    Duration `yaml:"remove-copy"`
+	// Move limits a move until it switches. The controller reads it, and a move without it has no
+	// limit, whatever Default is: how long it takes depends on the size of the workspace.
+	Move Duration `yaml:"move"`
 }
 
 // ByName maps each operation name to its limit, empty included.
 func (o OperationLimits) ByName() map[string]Duration {
-	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "change-answers": o.ChangeAnswers, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup, "remove-copy": o.RemoveCopy}
+	return map[string]Duration{"start": o.Start, "stop": o.Stop, "rebuild": o.Rebuild, "create": o.Create, "upgrade": o.Upgrade, "change-answers": o.ChangeAnswers, "commit": o.Commit, "apply-branch": o.ApplyBranch, "delete": o.Delete, "apply-policies": o.ApplyPolicies, "move-backup": o.MoveBackup, "remove-copy": o.RemoveCopy, "move": o.Move}
 }
 
 // Alerts names the webhook that receives job alerts.

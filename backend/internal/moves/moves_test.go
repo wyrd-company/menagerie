@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 
@@ -72,6 +73,9 @@ type two struct {
 
 	mu      sync.Mutex
 	waiting map[string]agentsession.Stream
+	// slow has no byte of a copy pass, and opened are the streams that cuts closes.
+	slow   bool
+	opened []agentsession.Stream
 }
 
 // host is a host with a Docker Engine that a test looks into.
@@ -79,9 +83,11 @@ type host struct {
 	t    *two
 	name string
 	*Moves
-	root   *workspace.Root
-	data   *agentstore.Store
-	jobs   *jobs.Manager
+	root *workspace.Root
+	data *agentstore.Store
+	jobs *jobs.Manager
+	// stops ends the host's process.
+	stops  func()
 	engine *engine
 }
 
@@ -415,13 +421,52 @@ func (t *two) host(name string) *host {
 		OpenCopy: t.join,
 	})
 	ctx, stop := context.WithCancel(context.Background())
+	h.stops = stop
 	h.jobs = jobs.NewManager(ctx, jobs.Options{Place: agent.Places(data, root)})
 	t.Cleanup(func() { stop(); h.jobs.Wait(); _ = data.Close() })
 	return h
 }
 
+// cuts closes the streams of a copy once both sides have one, or after a while.
+func (t *two) cuts() {
+	for range 200 {
+		time.Sleep(10 * time.Millisecond)
+		t.mu.Lock()
+		opened := t.opened
+		t.mu.Unlock()
+		if len(opened) == 2 {
+			for _, s := range opened {
+				_ = s.Close()
+			}
+			return
+		}
+	}
+}
+
+// stuck is a stream that carries nothing until it is closed.
+type stuck struct {
+	agentsession.Stream
+	closed chan struct{}
+	once   *sync.Once
+}
+
+func (s stuck) Read([]byte) (int, error)    { <-s.closed; return 0, io.EOF }
+func (s stuck) Write(p []byte) (int, error) { <-s.closed; return 0, io.ErrClosedPipe }
+func (s stuck) Close() error                { s.once.Do(func() { close(s.closed) }); return s.Stream.Close() }
+
 // join stands for the controller.
-func (t *two) join(_ context.Context, id string) (agentsession.Stream, error) {
+func (t *two) join(ctx context.Context, id string) (agentsession.Stream, error) {
+	s, err := t.joined(ctx, id)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.slow && err == nil {
+		s = stuck{s, make(chan struct{}), &sync.Once{}}
+		t.opened = append(t.opened, s)
+	}
+	return s, err
+}
+
+func (t *two) joined(_ context.Context, id string) (agentsession.Stream, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if s := t.waiting[id]; s != nil {
@@ -961,6 +1006,34 @@ func TestACopyThatIsStoppedGoesOnLater(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(m.destination.root.Path(), ".menagerie-*")); len(left) > 0 {
 		t.Errorf("the copy left %v", left)
+	}
+}
+
+// TestWhyACopyEnded is what the controller tells a loss from a failure by.
+func TestWhyACopyEnded(t *testing.T) {
+	for name, c := range map[string]struct {
+		during func(m *two)
+		want   string
+	}{
+		"its process stops":  {func(m *two) { m.destination.stops() }, agentprotocol.KindAgentRestarted},
+		"the stream is lost": {func(m *two) { go m.cuts() }, agentprotocol.KindCopyEnded},
+		"it is cancelled": {func(m *two) {
+			go m.destination.jobs.Stop(sample, agentprotocol.OperationMoveCopy, jobs.Error{Kind: "cancelled", Message: "sample"})
+		}, "cancelled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newTwo(t)
+			// Large enough that it does not end by itself before.
+			if err := os.WriteFile(filepath.Join(m.source.root.Path(), sample, "large"), make([]byte, 64<<20), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			m.source.must(agentprotocol.OperationMoveStop)
+			m.slow = true
+			m.destination.engine.during = func() { c.during(m) }
+			if _, received := m.copy(nil, false); received == nil || !strings.HasPrefix(received.Error(), c.want+":") {
+				t.Errorf("the copy ended with %v, not %s", received, c.want)
+			}
+		})
 	}
 }
 

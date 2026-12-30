@@ -101,6 +101,16 @@ type Snapshot struct {
 	// Limit is the limit that ends first; nil when none applies and once
 	// the job has ended.
 	Limit *Limit `json:"limit"`
+	// Move is what a move does, which is a job of the controller. It is nil for every other job.
+	Move *Move `json:"move"`
+}
+
+// Move is a move of a workspace from one host to another.
+type Move struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	// WaitingFor is the side whose host the move waits for, nil while it waits for none.
+	WaitingFor *string `json:"waitingFor"`
 }
 
 // Runner performs a job's work. It runs on a goroutine owned by the

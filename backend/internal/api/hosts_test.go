@@ -128,9 +128,9 @@ func TestAHostIsApprovedReplacedAndRemovedThroughTheAPI(t *testing.T) {
 			t.Errorf("%s %s: %d %s, not %d %s with %q", method, path, resp.StatusCode, got, status, kind, message)
 		}
 	}
-	const own = `{"name":"own","fingerprint":null,"connected":false,"reportedAt":null,"updateNeeded":false,"menagerieVersion":null,"architecture":null,"freeBytes":null,"credentials":null,"workspaces":[],"nameTaken":[],"takeover":null}`
+	const own = `{"name":"own","fingerprint":null,"connected":false,"reportedAt":null,"updateNeeded":false,"menagerieVersion":null,"architecture":null,"freeBytes":null,"credentials":null,"workspaces":[],"nameTaken":[],"copies":[],"takeover":null}`
 	silent := func(fingerprint string, workspaces string) string {
-		return own + "\n" + `{"name":"site-b","fingerprint":"` + fingerprint + `","connected":false,"reportedAt":null,"updateNeeded":false,"menagerieVersion":null,"architecture":null,"freeBytes":null,"credentials":null,"workspaces":[` + workspaces + `],"nameTaken":[],"takeover":null}`
+		return own + "\n" + `{"name":"site-b","fingerprint":"` + fingerprint + `","connected":false,"reportedAt":null,"updateNeeded":false,"menagerieVersion":null,"architecture":null,"freeBytes":null,"credentials":null,"workspaces":[` + workspaces + `],"nameTaken":[],"copies":[],"takeover":null}`
 	}
 	waits := func(name, fingerprint string, replaces bool) string {
 		return fmt.Sprintf(`{"name":%q,"fingerprint":%q,"address":"127.0.0.1","replaces":%t}`, name, fingerprint, replaces)

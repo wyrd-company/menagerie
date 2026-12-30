@@ -20,11 +20,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/docker/docker/api/types/mount"
 
-	"github.com/wyrd-company/menagerie/backend/internal/agent"
 	"github.com/wyrd-company/menagerie/backend/internal/agentprotocol"
 	"github.com/wyrd-company/menagerie/backend/internal/jobs"
 	"github.com/wyrd-company/menagerie/backend/internal/throwaway"
@@ -52,9 +52,9 @@ func (m *Moves) copies(_ context.Context, command agentprotocol.StartJob) (jobs.
 	return func(ctx context.Context, run *jobs.Run) error {
 		j.Run = run
 		if with.Side == agentprotocol.SideSource {
-			return agent.ContainerFailure(m.send(ctx, &j, with))
+			return ends(ctx, m.send(ctx, &j, with))
 		}
-		return agent.ContainerFailure(m.receive(ctx, &j, with))
+		return ends(ctx, m.receive(ctx, &j, with))
 	}, nil
 }
 
@@ -161,10 +161,12 @@ func (m *Moves) carry(ctx context.Context, j *job, side string, with agentprotoc
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	joined := make(chan struct{})
+	var cut bool
 	go func() {
 		defer close(joined)
-		if err := m.join(ctx, socket, with.CopyID); err != nil {
-			stop(err)
+		var err error
+		if cut, err = m.join(ctx, socket, with.CopyID); err != nil {
+			stop(&jobs.Failure{Kind: agentprotocol.KindCopyEnded, Err: err})
 		}
 	}()
 	said := &tail{to: j.Log("copy: ")}
@@ -179,16 +181,20 @@ func (m *Moves) carry(ctx context.Context, j *job, side string, with agentprotoc
 		Stdout: out, Stderr: said, Log: j.Log(""),
 	})
 	_ = socket.Close()
-	switch cause := context.Cause(ctx); {
-	case cause != nil:
-		err = fails(KindCopyFailed, "the copy was interrupted: %w", cause)
-	case err == nil && code != 0:
-		err = fails(KindCopyFailed, "the copy failed with code %d: %s", code, said.last())
-	}
-	if err != nil {
+	cause := context.Cause(ctx)
+	if cause != nil || err != nil {
 		stop(err)
 	}
 	<-joined
+	switch {
+	case cause != nil:
+		err = fails(kindOf(cause), "the copy was interrupted: %w", cause)
+	case err == nil && code != 0 && cut:
+		// What rsync says of a stream that ended is not why it did.
+		err = fails(agentprotocol.KindCopyEnded, "the other side ended the copy: %s", said.last())
+	case err == nil && code != 0:
+		err = fails(KindCopyFailed, "the copy failed with code %d: %s", code, said.last())
+	}
 	if err != nil {
 		return err
 	}
@@ -216,33 +222,45 @@ func listen(folder string) (net.Listener, error) {
 	return socket, nil
 }
 
+// kindOf is the kind that why a copy was stopped has.
+func kindOf(cause error) string {
+	var failure *jobs.Failure
+	if errors.As(cause, &failure) {
+		return failure.Kind
+	}
+	return KindCopyFailed
+}
+
 // join carries bytes between the one connection of the container and this host's side of the copy,
-// until the container has closed it or ctx ends.
-func (m *Moves) join(ctx context.Context, socket net.Listener, id string) error {
+// until the container has closed it or ctx ends. cut says that the other side ended first.
+func (m *Moves) join(ctx context.Context, socket net.Listener, id string) (cut bool, err error) {
 	defer context.AfterFunc(ctx, func() { _ = socket.Close() })()
 	inside, err := socket.Accept()
 	if err != nil {
-		return nil // The container ended without it, and says why.
+		return false, nil // The container ended without it, and says why.
 	}
 	defer inside.Close()
 	stream, err := m.opts.OpenCopy(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer stream.Close()
 	defer context.AfterFunc(ctx, func() { _, _ = inside.Close(), stream.Close() })()
 	var wg sync.WaitGroup
+	var insideEnded, streamFirst atomic.Bool
 	wg.Go(func() {
 		// When the other host says no more, the container has to hear it.
 		_, _ = io.CopyBuffer(struct{ io.Writer }{inside}, struct{ io.Reader }{stream}, make([]byte, 256<<10))
+		streamFirst.Store(!insideEnded.Load())
 		_ = inside.(*net.UnixConn).CloseWrite()
 	})
 	_, _ = io.CopyBuffer(struct{ io.Writer }{stream}, struct{ io.Reader }{inside}, make([]byte, 256<<10))
+	insideEnded.Store(true)
 	// The container has said all, and it does not listen any more.
 	_ = stream.CloseWrite()
 	_ = stream.Close()
 	wg.Wait()
-	return nil
+	return streamFirst.Load(), nil
 }
 
 // tail passes on what a program says of its errors, and keeps the last of it.

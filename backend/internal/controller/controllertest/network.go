@@ -169,6 +169,10 @@ type conn struct {
 	once         sync.Once
 }
 
+// Unwrap is the connection that the copies beside the session go over. They are not lost with a
+// line, and end when the agent ends them.
+func (c *conn) Unwrap() io.ReadWriteCloser { return c.pipe }
+
 func (c *conn) Write(p []byte) (int, error) {
 	if !c.network.passes(agentprotocol.Agent, p) {
 		_ = c.pipe.Close()

@@ -49,7 +49,8 @@ func (s *Store) RecordAlert(ctx context.Context, a Alert, process string) error 
 
 // KeepJobs forgets what is recorded of a host's jobs but for those of this process of its agent,
 // which knows them until it ends: their alerts, and what became of their requests. No event and
-// no request of another comes again. It changes nothing for an agent whose key is not the host's
+// no request of another comes again. The jobs of moves are the controller's, and their alerts stay
+// as long as they do. It changes nothing for an agent whose key is not the host's
 // any more.
 func (s *Store) KeepJobs(ctx context.Context, host, key, process string) error {
 	return s.Update(ctx, func(t *Tx) error {
@@ -57,7 +58,7 @@ func (s *Store) KeepJobs(ctx context.Context, host, key, process string) error {
 			return err
 		}
 		for _, table := range []string{"job_alerts", "recorded_jobs"} {
-			if _, err := t.exec(`DELETE FROM `+table+` WHERE host = ? AND process != ?`, host, process); err != nil {
+			if _, err := t.exec(`DELETE FROM `+table+` WHERE host = ? AND process != ? AND job NOT IN (SELECT id FROM moves)`, host, process); err != nil {
 				return err
 			}
 		}

@@ -1143,7 +1143,7 @@ func TestWhatIsACopy(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					holder, err := controller.Copy(tx, "site-b", "alpha")
+					holder, _, err := controller.Copy(tx, "site-b", "alpha")
 					var refusal *agentprotocol.Error
 					if c.is != (err == nil) || c.is && holder != id || !c.is && (!errors.As(err, &refusal) || refusal.Kind != controller.KindUnknownCopy) {
 						r.Errorf("it is of %q, %v, and %q has the name", holder, err, id)
@@ -1160,8 +1160,8 @@ func (r *rig) removal(host string) (hears chan error) {
 	hears = make(chan error, 1)
 	go func() {
 		_, err := r.hosts.Start(r.Context(), controller.Command{Workspace: "alpha", Host: host, Operation: agentprotocol.OperationRemoveCopy, Prepare: func(tx *store.Tx, asked store.Create) (agentprotocol.Parameters, error) {
-			_, err := controller.Copy(tx, asked.Host, "alpha")
-			return agentprotocol.RemoveCopyParameters{Volumes: []string{}}, err
+			_, volumes, err := controller.Copy(tx, asked.Host, "alpha")
+			return agentprotocol.RemoveCopyParameters{Volumes: volumes}, err
 		}})
 		hears <- err
 	}()

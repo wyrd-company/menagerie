@@ -457,8 +457,9 @@ function HostEntry({
   const [removing, setRemoving] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const own = host.connected && host.fingerprint === null;
-  // A host with a workspace or a copy on it cannot be removed.
-  const holds = host.workspaces.length > 0 || host.copies.length > 0;
+  // A host with a workspace on it cannot be removed. What moves left there stays.
+  const holds = host.workspaces.length > 0;
+  const left = [...host.nameTaken, ...host.copies.map((copy) => copy.workspace)];
   const removingId = `remove:${host.name}`;
 
   async function remove(trigger: HTMLButtonElement) {
@@ -583,11 +584,11 @@ function HostEntry({
             ) : (
               <p>Menagerie forgets this host and its key. To connect it again, approve its key.</p>
             )}
-            {host.nameTaken.length ? (
+            {left.length ? (
               <p>
-                {host.nameTaken.length === 1
-                  ? `The folder ${host.nameTaken[0]} stays`
-                  : `The folders ${host.nameTaken.join(", ")} stay`}{" "}
+                {left.length === 1
+                  ? `The folder ${left[0]} stays`
+                  : `The folders ${left.join(", ")} stay`}{" "}
                 on {host.name}. After you remove this host, Menagerie can no longer back up or
                 delete the files there.
               </p>
@@ -619,11 +620,7 @@ function HostEntry({
         ) : null}
         {!own && holds ? (
           <p id={`remove-${host.name}-help`}>
-            {!host.copies.length
-              ? "Delete this host’s workspaces before removing the host."
-              : host.workspaces.length
-                ? "Delete this host’s workspaces and remove its copies before removing the host."
-                : "Remove this host’s copies before removing the host."}
+            Delete this host’s workspaces before removing the host.
           </p>
         ) : null}
       </div>

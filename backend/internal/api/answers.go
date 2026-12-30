@@ -78,6 +78,10 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 		s.writeRequestError(w, controller.ErrNoJob)
 		return
 	}
+	if job.Operation() == controller.OperationMove {
+		s.cancelMove(w, r)
+		return
+	}
 	err := controller.ErrNotWaiting
 	if job.Operation() == agentprotocol.OperationCreate {
 		err = s.opts.Hosts.Cancel(r.Context(), id)
@@ -85,7 +89,7 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 	var refused *agentprotocol.Error
 	switch {
 	case errors.Is(err, controller.ErrNotWaiting), errors.As(err, &refused) && refused.Kind == "job-not-waiting":
-		writeError(w, http.StatusConflict, apiError{Kind: "job-not-waiting", Message: "only a create waiting for answers can be cancelled"})
+		writeError(w, http.StatusConflict, apiError{Kind: "job-not-waiting", Message: "only a create waiting for answers and a move can be cancelled"})
 	case err != nil:
 		s.writeRequestError(w, err)
 	default:
