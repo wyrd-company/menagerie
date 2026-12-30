@@ -103,7 +103,7 @@ describe("the move page", () => {
           files: null,
           refusals: [
             { kind: "no-space", message: "build has 1 GB free, and the folder has 120 GB" },
-            { kind: "writer", message: "the container db mounts the volume data" },
+            { kind: "network-missing", message: "the host has no Docker network db" },
           ],
         }),
       },
@@ -113,7 +113,7 @@ describe("the move page", () => {
     expect(alert).toHaveTextContent("sample cannot move to build.");
     expect(within(alert).getAllByRole("listitem")).toHaveLength(2);
     expect(alert).toHaveTextContent("build has 1 GB free");
-    expect(alert).toHaveTextContent("the container db mounts the volume data");
+    expect(alert).toHaveTextContent("the host has no Docker network db");
     expect(moveButton()).toBeNull();
     expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
   });

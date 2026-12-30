@@ -67,7 +67,6 @@ type Runtime interface {
 	Needs(ctx context.Context, folder string, p devcontainer.Progress) (devcontainer.Needs, error)
 	Missing(ctx context.Context, sources, networks []string, p devcontainer.Progress) (noSources, noNetworks []string, err error)
 	ContainerHolder(ctx context.Context, name string) (folder string, found bool, err error)
-	FolderUsers(ctx context.Context, folder string, p devcontainer.Progress) ([]devcontainer.Other, error)
 	VolumeUsers(ctx context.Context, folder, name string, p devcontainer.Progress) ([]devcontainer.Other, error)
 	Volume(ctx context.Context, name string) (*devcontainer.Volume, error)
 	MakeVolume(ctx context.Context, name, workspace string) error

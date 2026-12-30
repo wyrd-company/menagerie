@@ -78,11 +78,6 @@ func (m *Moves) planSource(ctx context.Context, p agentprotocol.PlanMove, name, 
 	if b := p.Assignment.BackupRepository; b != nil && gitcreds.Lacks(gitcreds.Choices(ctx, m.opts.Credentials), gitcreds.Assigned(b.Credential)) {
 		refuse("host-lacks-credential", "the workspace's host does not offer the credential of backup repository %s, and the move begins with a backup", b.Name)
 	}
-	used, err := m.inUse(ctx, folder, nil, quiet{})
-	if err != nil {
-		return out, err
-	}
-	out.Refusals = append(out.Refusals, used...)
 	needs, own, external, err := m.volumes(ctx, folder, quiet{})
 	if err != nil {
 		refuse(KindUnreadable, "the workspace's definition cannot be read: %s", err)
@@ -152,24 +147,6 @@ func (m *Moves) volumes(ctx context.Context, folder string, p devcontainer.Progr
 		own = append(own, v)
 	}
 	return needs, own, external, nil
-}
-
-// inUse refuses while a container that is none of the workspace runs with its folder, or with the
-// volume when there is one: it could write to it during the copy.
-func (m *Moves) inUse(ctx context.Context, folder string, volume *string, p devcontainer.Progress) (out []agentprotocol.Error, err error) {
-	what, users := "the workspace's folder", []devcontainer.Other(nil)
-	if volume == nil {
-		users, err = m.opts.Runtime.FolderUsers(ctx, folder, p)
-	} else {
-		what = "volume " + *volume
-		users, err = m.opts.Runtime.VolumeUsers(ctx, folder, *volume, p)
-	}
-	for _, o := range users {
-		if o.Running {
-			out = append(out, refusal(KindInUse, "container %s runs and mounts %s, so it could write there during the copy; stop it first", o.Name, what))
-		}
-	}
-	return out, err
 }
 
 func (m *Moves) planDestination(ctx context.Context, p agentprotocol.PlanMove, name, folder string) (out agentprotocol.PlanMoveResult, err error) {

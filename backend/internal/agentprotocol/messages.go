@@ -768,8 +768,8 @@ type Needs struct {
 type Volume struct {
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
-	// UsedBy are the running containers, none of the workspace's, that mount it. They could write
-	// to it during a copy.
+	// UsedBy are the running containers, none of the workspace's, that mount it. They stop no
+	// move.
 	UsedBy []string `json:"usedBy"`
 }
 

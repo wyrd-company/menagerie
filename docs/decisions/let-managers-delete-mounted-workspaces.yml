@@ -4,6 +4,7 @@ relationships:
   contextualizes:
     - menagerie
     - workspace-api
+    - workspace-moves
 description: >-
   A running container can bind-mount the host root, the workspace or a path inside it. Deleting the workspace removes files the container can see through those mounts.
 considered-options:

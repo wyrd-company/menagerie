@@ -281,6 +281,32 @@ func (s *site) releases(h rigHost, name string) {
 	}
 }
 
+// watched runs a container that mounts the workspace root, as a collector of a host's logs does, and
+// a volume. No move is refused for it.
+func (s *site) watched(h rigHost, of, volume string) (stop func()) {
+	s.Helper()
+	ctx, docker := context.Background(), s.engines[h.Name]
+	info, err := docker.ContainerInspect(ctx, of)
+	if err != nil {
+		s.Fatal(err)
+	}
+	made, err := docker.ContainerCreate(ctx, &container.Config{Image: info.Image, Entrypoint: []string{"sleep"}, Cmd: []string{"infinity"}},
+		&container.HostConfig{Binds: []string{rigRoot + ":/host:ro", volume + ":/volume"}}, nil, nil, "")
+	if err != nil {
+		s.Fatal(err)
+	}
+	stop = sync.OnceFunc(func() {
+		if err := docker.ContainerRemove(ctx, made.ID, container.RemoveOptions{Force: true}); err != nil {
+			s.Error(err)
+		}
+	})
+	s.Cleanup(stop)
+	if err := docker.ContainerStart(ctx, made.ID, container.StartOptions{}); err != nil {
+		s.Fatal(err)
+	}
+	return stop
+}
+
 // TestHostsMove moves a workspace with what no backup has of it to the other host and back, and
 // looks all the while that it never runs on both.
 func TestHostsMove(t *testing.T) {
@@ -297,6 +323,7 @@ func TestHostsMove(t *testing.T) {
 	s.runs("rebuild", name)
 	id := s.is(name, first, second)
 	(&imageContainer{t: t, docker: s.engines[first.Name], id: id}).exec("root", "sh", "-c", "echo in the volume > /data/kept")
+	unwatched := s.watched(first, id, volume)
 	refusals, body := s.plan(name, second)
 	if len(refusals) > 0 || !strings.Contains(body, `"name":"`+volume+`"`) {
 		t.Fatalf("the plan is %s", body)
@@ -315,6 +342,12 @@ func TestHostsMove(t *testing.T) {
 	s.ends(s.moves(name, second, volume), jobs.Succeeded)
 	works(second, first)
 	s.equal(name, first, second)
+	if info, err := s.engines[first.Name].ContainerList(context.Background(), container.ListOptions{}); err != nil || !slices.ContainsFunc(info, func(c container.Summary) bool {
+		return slices.ContainsFunc(c.Mounts, func(m container.MountPoint) bool { return m.Source == rigRoot })
+	}) {
+		t.Errorf("the container that mounts the workspace root did not run through the move: %v", err)
+	}
+	unwatched()
 	if id, _ := s.container(first, name); id != "" {
 		t.Errorf("%s still has the container %s", first.Name, id)
 	}

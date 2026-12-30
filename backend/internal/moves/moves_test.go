@@ -105,7 +105,6 @@ type engine struct {
 	made       int
 	volumes    map[string]string
 	folders    map[string]string // of each volume
-	users      []devcontainer.Other
 	volumeUser map[string][]devcontainer.Other
 	needs      devcontainer.Needs
 	lacks      []agentprotocol.Error
@@ -261,12 +260,6 @@ func (e *engine) Missing(_ context.Context, sources, networks []string, _ devcon
 
 func (e *engine) ContainerHolder(_ context.Context, name string) (string, bool, error) {
 	return "/elsewhere", name == "taken", nil
-}
-
-func (e *engine) FolderUsers(context.Context, string, devcontainer.Progress) ([]devcontainer.Other, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.users, nil
 }
 
 func (e *engine) VolumeUsers(_ context.Context, _, name string, _ devcontainer.Progress) ([]devcontainer.Other, error) {
@@ -837,14 +830,10 @@ func TestAStartIsBegunAnew(t *testing.T) {
 	}
 }
 
-func TestNothingElseWritesDuringACopy(t *testing.T) {
-	writer := []devcontainer.Other{{Name: "writer", Running: true}}
+func TestTheWorkspaceDoesNotRunDuringItsCopy(t *testing.T) {
 	for name, prepare := range map[string]func(*two){
-		"a container mounts the folder before": func(m *two) { m.source.engine.users = writer },
-		"one begins during the copy": func(m *two) {
-			m.source.engine.during = func() { m.source.engine.mu.Lock(); m.source.engine.users = writer; m.source.engine.mu.Unlock() }
-		},
-		"the workspace was started by hand": func(m *two) { m.source.engine.make(true) },
+		"it was started by hand before": func(m *two) { m.source.engine.make(true) },
+		"it is started during the copy": func(m *two) { m.source.engine.during = func() { m.source.engine.make(true) } },
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newTwo(t)
@@ -1269,12 +1258,11 @@ func TestAPlanNamesEveryReason(t *testing.T) {
 	if got := kinds(destination); !slices.Equal(got, want) {
 		t.Errorf("the destination refuses for %v, not %v", got, want)
 	}
-	m.source.engine.users = []devcontainer.Other{{Name: "writer", Running: true}}
 	m.source.engine.needs.Refused = []string{"/srv:/srv:z"}
 	if source, err = m.source.Plan(t.Context(), agentprotocol.PlanMove{MoveID: moveID, Side: "source", Assignment: assignment(oldID)}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := kinds(source), []string{KindInUse, KindMountRefused}; !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
+	if got, want := kinds(source), []string{KindMountRefused}; !slices.Equal(got, want) {
 		t.Errorf("the source refuses for %v, not %v", got, want)
 	}
 }

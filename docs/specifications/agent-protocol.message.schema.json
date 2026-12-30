@@ -2154,7 +2154,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The running containers, none of the workspace's, that mount it. A plan that copies the volume is refused while there is one."
+          "description": "The running containers, none of the workspace's, that mount it. They stop no move."
         }
       },
       "required": [
